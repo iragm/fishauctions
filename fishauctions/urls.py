@@ -94,5 +94,6 @@ urlpatterns = [
 
 # Same pages Django would serve by default, but a failed render logs the real
 # traceback instead of Django silently falling back (see auctions/error_views.py).
+handler403 = "auctions.error_views.error_403"
 handler404 = "auctions.error_views.error_404"
 handler500 = "auctions.error_views.error_500"

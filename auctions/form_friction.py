@@ -88,6 +88,32 @@ def read_abandon_token(token: str) -> str:
         return ""
 
 
+def record_form_failure(request, form_name, form):
+    """One ``FormFailure`` row for a rejected submission, numbered by this person's run on that form.
+
+    The mixin calls it, and so does ``blockers.BlockerMiddleware`` for every other form view.
+    """
+    from auctions.friction_models import FormFailure
+
+    session = getattr(request, "session", None)
+    attempts = (session.get(SESSION_KEY) or {}) if session is not None else {}
+    attempt = int(attempts.get(form_name, 0)) + 1
+    if session is not None:
+        attempts[form_name] = min(attempt, MAX_ATTEMPTS_RECORDED + 1)
+        session[SESSION_KEY] = attempts
+    if attempt > MAX_ATTEMPTS_RECORDED:
+        return None
+    user, session_id = _who(request, create_session=True)
+    return FormFailure.objects.create(
+        form_name=form_name,
+        url=(request.path or "")[:600],
+        user=user,
+        session_id=session_id,
+        field_errors=error_codes(form),
+        attempt=attempt,
+    )
+
+
 class FormFrictionMixin:
     """Record rejected submissions, abandonments, and whether the person eventually got through."""
 
@@ -125,27 +151,9 @@ class FormFrictionMixin:
         return type(form).__name__[:100]
 
     def _record_form_failure(self, form):
-        from auctions.friction_models import FormFailure
-
-        request = self.request
-        form_name = self.friction_form_name(form)
-        session = getattr(request, "session", None)
-        attempts = (session.get(SESSION_KEY) or {}) if session is not None else {}
-        attempt = int(attempts.get(form_name, 0)) + 1
-        if session is not None:
-            attempts[form_name] = min(attempt, MAX_ATTEMPTS_RECORDED + 1)
-            session[SESSION_KEY] = attempts
-        if attempt > MAX_ATTEMPTS_RECORDED:
-            return None
-        user, session_id = _who(request, create_session=True)
-        return FormFailure.objects.create(
-            form_name=form_name,
-            url=(request.path or "")[:600],
-            user=user,
-            session_id=session_id,
-            field_errors=error_codes(form),
-            attempt=attempt,
-        )
+        # Tells blockers.BlockerMiddleware this rejection is already on file.
+        self.request.form_failure_recorded = True
+        return record_form_failure(self.request, self.friction_form_name(form), form)
 
     def _resolve_form_failures(self, form):
         from auctions.friction_models import FormFailure

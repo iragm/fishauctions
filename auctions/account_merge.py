@@ -66,6 +66,7 @@ REPOINTED = frozenset(
         "auctions.AuctionHistory.user",
         "auctions.AuctionRandomOption.user",
         "auctions.BapAward.awarded_by",
+        "auctions.Blocker.user",
         "auctions.Club.brevo_connected_by",
         "auctions.Club.google_calendar_connected_by",
         "auctions.Club.mailchimp_connected_by",

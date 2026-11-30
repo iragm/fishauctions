@@ -16962,6 +16962,10 @@ NOT_A_SKILL: dict[str, str] = {
         "what it records is a person giving up in a browser; an assistant placing or not placing a bid "
         "is a different thing, and place_bid already covers the placing."
     ),
+    "ScriptErrorBeacon": (
+        "The browser reporting that a script on our page broke. It records what went wrong in somebody's "
+        "browser, for the owner to fix; an assistant has no browser running our scripts to report from."
+    ),
     "FormAbandonedBeacon": (
         "The page reporting that somebody edited a form and left without saving it. It is a "
         "measurement of what a person did in a browser, fired by that browser as the page goes "

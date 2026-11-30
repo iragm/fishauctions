@@ -84,6 +84,8 @@
         that lands before the parser finishes. Its own Bootstrap fallback covers the other half:
         asked to confirm before Bootstrap has loaded, it uses the browser's confirm().{% endcomment %}
         {% block core_js %}
+        {# First and not deferred, so it hears every later script's errors. See auctions/blockers.py. #}
+        <script type="text/javascript" src="{% static 'js/script_errors.js' %}" data-url="{% url 'script_error' %}" data-csrf="{{ csrf_token }}"></script>
         <script type="text/javascript" src="{% static 'js/vendor/jquery.min.js' %}"></script>
         {# 3.5.1 needed for focus to go to select2 dropdowns https://github.com/select2/select2/issues/5993 #}
         <script type="text/javascript" src="{% static 'js/vendor/bootstrap.bundle.min.js' %}" defer></script>

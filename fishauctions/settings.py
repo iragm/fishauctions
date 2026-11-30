@@ -287,7 +287,13 @@ MIDDLEWARE = [
     # After AuthenticationMiddleware: it needs request.user to tell a visitor from a member.
     "auctions.middleware.ShortAnonymousSessionMiddleware",
     "auctions.middleware.PrivatePageMiddleware",
+    # Records 403s and rejected forms for the blocker review; see auctions/blockers.py.
+    "auctions.blockers.BlockerMiddleware",
 ]
+# Django's default storage, also recording every messages.error() as a blocker.
+MESSAGE_STORAGE = "auctions.blockers.RecordingMessageStorage"
+# Django's own page, after noting why on the request for BlockerMiddleware.
+CSRF_FAILURE_VIEW = "auctions.error_views.csrf_failure"
 
 ROOT_URLCONF = "fishauctions.urls"
 

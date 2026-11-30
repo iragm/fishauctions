@@ -36,7 +36,7 @@ from django.views.generic.edit import (
     FormView,
 )
 
-from auctions import help_guides, help_stats
+from auctions import blockers, help_guides, help_stats
 from auctions.filters import (
     AuctionFilter,
     LotFilter,
@@ -153,6 +153,8 @@ class SupportView(FormView):
             )
             return super().form_valid(form)
 
+        # Somebody stuck enough to write: the blocker review reads every one.
+        blockers.record(self.request, "support", "support form", form.cleaned_data["message"])
         # Off the account when signed in, off the form otherwise. See ContactForm.
         name = form.sender_name
         email = form.sender_email
