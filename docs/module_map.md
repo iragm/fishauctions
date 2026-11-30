@@ -91,6 +91,9 @@ this only quotes its opening sentence.
 - **`bidding.py`** (441 lines)
   Bidding logic for lots.
   `check_bidding_permissions`, `reset_lot_end_time`, `bid_on_lot`, `place_bid_and_broadcast`
+- **`blockers.py`** (187 lines)
+  Record every wall a person hits that no other table sees, so the weekly blocker review can act on it.
+  `skipped`, `record`, `code_site`, `calling_site`, `raising_site`, `RecordingMessageStorage`, `BlockerMiddleware`, `script_error_wanted`
 - **`brevo.py`** (573 lines)
   One-way Django -> Brevo sync for clubs, built like auctions/mailchimp.py.
 - **`cares.py`** (349 lines)
@@ -153,9 +156,9 @@ this only quotes its opening sentence.
   `mailing_address`
 - **`email_routing.py`** (174 lines)
   `email_routing_enabled`, `email_routing_domain`, `build_routed_sender_address`, `sender_with_display_name`, `admin_routing_email`, `resolve_donation_alias`, `resolve_routing_info`, `resolve_routed_recipient`
-- **`error_views.py`** (67 lines)
+- **`error_views.py`** (84 lines)
   Error handlers that surface otherwise-swallowed tracebacks.
-  `wants_page`, `error_404`, `error_500`
+  `wants_page`, `error_404`, `error_500`, `error_403`, `csrf_failure`
 - **`feature_emails.py`** (508 lines)
   Telling people about a part of the site they aren't using, once per feature, a few times a year at most.
   `Kind`, `add_src`, `start_date`, `daily_cap`, `takes_cards`, `quiet_people`, `paused`, `check_reactions`, `send_feature_emails`
@@ -167,17 +170,17 @@ this only quotes its opening sentence.
 - **`fishbase.py`** (59 lines)
   Where the species list comes from.
   `parquet_url`, `available_versions`
-- **`form_friction.py`** (169 lines)
+- **`form_friction.py`** (177 lines)
   The view mixin that writes :class:`auctions.friction_models.FormFailure` rows.
-  `error_codes`, `abandon_token`, `read_abandon_token`, `FormFrictionMixin`
+  `error_codes`, `abandon_token`, `read_abandon_token`, `record_form_failure`, `FormFrictionMixin`
 - **`forms.py`** (6770 lines)
   Every form on the site.
 - **`free_text_usage.py`** (212 lines)
   What clubs type into invoice adjustment notes and custom lot fields, grouped by common terms.
   `Row`, `Group`, `phrase`, `terms`, `group_by_term`, `top_terms`, `section`, `adjustments`, `custom_fields`
-- **`friction_models.py`** (104 lines)
+- **`friction_models.py`** (143 lines)
   Where people get stuck: one row per rejected form submission.
-  `FormFailure`, `AbandonedBid`
+  `FormFailure`, `AbandonedBid`, `Blocker`
 - **`geocoding.py`** (67 lines)
   Turning a typed address into a point on the map.
   `configured`, `geocode`
@@ -241,11 +244,11 @@ this only quotes its opening sentence.
 - **`notifications.py`** (317 lines)
   Email to mobile-push routing.
   `push_configured`, `user_prefers_push`, `user_has_app_push`, `notify_user`, `notify_running_total`, `send_fcm_message`, `send_fcm_data_message`
-- **`palette_actions.py`** (17306 lines)
+- **`palette_actions.py`** (17310 lines)
   The things the command palette's assist, and ``/mcp/``, are allowed to do.
 - **`palette_assist.py`** (2319 lines)
   Natural-language orchestration for the command palette.
-- **`palette_routes.py`** (2125 lines)
+- **`palette_routes.py`** (2126 lines)
   Every named URL, as a :class:`Route` the palette assistant can reach or an :data:`EXCLUDED` entry
 - **`passkit_views.py`** (188 lines)
   Apple PassKit web service: the endpoints installed Wallet passes talk to.
@@ -403,6 +406,9 @@ this only quotes its opening sentence.
 - **`test_blank_email.py`** (49 lines)
   An account with no email address matches nobody by email.
   `BlankEmailTests`
+- **`test_blockers.py`** (220 lines)
+  Every wall a person hits is recorded (:mod:`auctions.blockers`) and read back by ``user_blockers``.
+  `NeedsAName`, `BlockerTestCase`, `RefusalTests`, `ForbiddenTests`, `FormRejectTests`, `SupportTests`, `ScriptErrorTests`, `ReportTests`
 - **`test_bulk_add_lots.py`** (1271 lines)
   The bulk add-lots table, its per-row save, and the CSV import view.
   `BulkAddLotsAutoTests`, `UpdateAuctionStatsCommandTestCase`, `LotsByUserViewTest`, `ImportLotsFromCSVViewTests`
@@ -869,7 +875,7 @@ this only quotes its opening sentence.
 - **`uptime.py`** (142 lines)
   When the server and each container last started, and the longest stretch with no page views.
   `host_booted`, `container_started`, `record_start`, `longest_quiet`, `uptime`
-- **`urls.py`** (1407 lines)
+- **`urls.py`** (1408 lines)
   Every URL on the site, and the one place a new one has to be declared.
 - **`usability_report.py`** (276 lines)
   The usability measurements for the dashboard.
@@ -1044,8 +1050,8 @@ The site's Model Context Protocol server, and the tool catalogue behind it.
 
 - **`admin.py`** (3823 lines)
   ``/mcp/admin/``: the site as its superusers' agents read it, and the changes they may only propose.
-- **`admin_reports.py`** (1661 lines)
-  Seventeen reports on ``/mcp/admin/`` that each settle one growth decision, read-only and with nobody named.
+- **`admin_reports.py`** (1774 lines)
+  Eighteen reports on ``/mcp/admin/`` that each settle one growth decision, read-only and with nobody named.
 - **`admin_species.py`** (1100 lines)
   The species list's upkeep on ``/mcp/admin/``: five reads, and nine changes only a proposal makes.
 - **`auth.py`** (410 lines)
@@ -1188,7 +1194,7 @@ Every view on the site, split by the part of it the view belongs to.
 - **`admin_checklist.py`** (1053 lines)
   The admin setup checklist: the one page that says what a new site still needs.
   `AdminSetupChecklistView`
-- **`ajax.py`** (845 lines)
+- **`ajax.py`** (883 lines)
   The small endpoints pages call: POST targets, HTMx fragments and moderation actions.
 - **`auction_admin.py`** (1292 lines)
   Setting an auction up and running the room: pickup locations, users, check-in.
@@ -1274,7 +1280,7 @@ Every view on the site, split by the part of it the view belongs to.
   Auction night: setting winners, the lot queue, and volunteers.
 - **`site_admin.py`** (507 lines)
   The superuser's dashboard: traffic, signups, referrers, the user map.
-- **`site_pages.py`** (827 lines)
+- **`site_pages.py`** (829 lines)
   Pages that belong to the site rather than to an auction or club: the FAQ, support, requests, the promo site,
 - **`speakers.py`** (807 lines)
   The speaker directory: who will come and talk to a club, and what about.
@@ -1316,7 +1322,7 @@ This will make sure the app is always imported when
 - **`firebase_config.py`** (88 lines)
   Parse the public Firebase client-config files that ship with the mobile build.
   `load_android_config`, `load_ios_config`, `load_firebase_client_config`
-- **`settings.py`** (1333 lines)
+- **`settings.py`** (1339 lines)
   Django settings for fishauctions. Reads .env; variables are documented in .env.example.
 - **`static_storage.py`** (52 lines)
   Content-hashed names for `/static/`, tolerant of the two things that would break a deploy.
@@ -1324,7 +1330,7 @@ This will make sure the app is always imported when
 - **`test_runner.py`** (112 lines)
   The test runner: the cheap password hasher, mail kept in memory, and the timezone reset between tests.
   `test_settings`, `reset_timezone_between_tests`, `apply_test_settings`, `FastParallelTestSuite`, `FastTestRunner`
-- **`urls.py`** (98 lines)
+- **`urls.py`** (99 lines)
 - **`uvicorn_worker.py`** (15 lines)
   Custom gunicorn worker that runs uvicorn on the stdlib asyncio loop.
   `AsyncioUvicornWorker`

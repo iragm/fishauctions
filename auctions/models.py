@@ -88,7 +88,7 @@ from .email_routing import (
     email_routing_enabled,
     sender_with_display_name,
 )
-from .friction_models import AbandonedBid, FormFailure  # noqa: F401
+from .friction_models import AbandonedBid, Blocker, FormFailure  # noqa: F401
 from .helper_functions import bin_data, get_currency_symbol, placed_timezone, static_html
 from .html_sanitize import sanitize_summernote_html
 from .model_caching import CachedPropertiesMixin, InvalidatesRelatedCache

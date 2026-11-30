@@ -11,6 +11,9 @@ A 500 caused by the database or Redis being unreachable is sent as a 503 instead
 a bug on one page, and the 503 is what tells the emergency page's service worker (`offline/worker.js`)
 to show `/offline/` in its place. The page itself is the same 500 page, which links there.
 
+``error_403`` and ``csrf_failure`` only note on the request why it was refused, for
+``blockers.BlockerMiddleware`` to record, and then serve Django's own response.
+
 A 404 for anything other than a page (``/favicon.ico``, a missing image or script) is plain text.
 The 404 page renders ``base.html`` and so ``{{ csrf_token }}``; for a first-time visitor, whose
 favicon request goes out before the page's own response has set a cookie, that set a second
@@ -23,7 +26,7 @@ import sys
 import redis
 from django.db import InterfaceError, OperationalError
 from django.http import HttpResponseNotFound, HttpResponseServerError
-from django.views import defaults
+from django.views import csrf, defaults
 
 logger = logging.getLogger("auctions.errorpages")
 
@@ -65,3 +68,17 @@ def error_500(request):
         # Raising here would leave the ASGI handler to emit its own bare
         # "Internal Server Error" -- return the same thing but with the cause logged.
         return HttpResponseServerError("Internal Server Error", content_type="text/plain")
+
+
+def error_403(request, exception=None):
+    from auctions.blockers import raising_site
+
+    request.blocker_reason = "permission denied at " + (raising_site(exception) or "unknown")
+    request.blocker_message = str(exception or "")[:300]
+    return defaults.permission_denied(request, exception)
+
+
+def csrf_failure(request, reason=""):
+    request.blocker_reason = "csrf"
+    request.blocker_message = str(reason or "")[:300]
+    return csrf.csrf_failure(request, reason=reason)

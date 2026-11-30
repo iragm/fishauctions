@@ -1,4 +1,4 @@
-"""Seventeen reports on ``/mcp/admin/`` that each settle one growth decision, read-only and with nobody named.
+"""Eighteen reports on ``/mcp/admin/`` that each settle one growth decision, read-only and with nobody named.
 
 Each answers a question the owner would otherwise decide by feel, and says so in its description:
 
@@ -15,6 +15,7 @@ Each answers a question the owner would otherwise decide by feel, and says so in
 ``feature_adoption_by_club``  which integrations each active club uses
 ``auction_setup_time``   creation to first lot, copied or fresh, and what gets changed after a copy
 ``read_feedback``        post-auction survey comments newer than a cursor, oldest first, nobody named
+``user_blockers``        refusals, 403s, script errors, rejected forms and support messages, grouped
 ``club_first_touch``     where each new club's creator first arrived from, by their first signed-in view
 ``outreach_outcomes``    clubs contacted 60+ days ago that then ran a real auction, by club health stage
 ``tools_vs_retention``   whether clubs using more club tools are still running auctions
@@ -1424,6 +1425,104 @@ def feature_email_results(request, params: dict[str, Any]) -> dict[str, Any]:
 
 # --- the catalogue ----------------------------------------------------------------------------------
 
+
+# --- blockers ---------------------------------------------------------------------------------------
+
+#: Support messages a report hands back in full; the rest are counted.
+SUPPORT_MESSAGES = 30
+
+
+def user_blockers(request, params: dict[str, Any]) -> dict[str, Any]:
+    """Every wall people hit that the other reports don't see (:mod:`auctions.blockers`), grouped, plus
+    rejected forms from every form view; superusers left out."""
+    from auctions.friction_models import Blocker, FormFailure
+
+    from .admin import redact
+
+    days = _days(params, default=7, most=90)
+    since = _since(days)
+    rows = (
+        Blocker.objects.filter(timestamp__gte=since)
+        .exclude(user__is_superuser=True)
+        .order_by("timestamp")
+        .values_list("kind", "key", "url", "message", "user_id", "session_id", "timestamp")[:MAX_ROWS]
+    )
+    groups: dict[tuple[str, str], dict[str, Any]] = {}
+    support = []
+    counts: Counter = Counter()
+    for index, (kind, key, url, message, user_id, session_id, when) in enumerate(rows):
+        counts[kind] += 1
+        text = fence(redact(message or "")[:300])
+        if kind == "support":
+            support.append({"on": when.date().isoformat(), "page": path_family(url), "message": text})
+            continue
+        group = groups.setdefault(
+            (kind, key),
+            {"kind": kind, "where": key, "times": 0, "people": set(), "pages": Counter(), "said": text, "last": when},
+        )
+        group["times"] += 1
+        group["people"].add(f"u{user_id}" if user_id else session_id or f"row{index}")
+        group["pages"][path_family(url)] += 1
+        group["last"] = when
+    walls = [
+        {
+            "kind": group["kind"],
+            "where": group["where"],
+            "times": group["times"],
+            "people": len(group["people"]),
+            "pages": [page for page, _n in group["pages"].most_common(3)],
+            "example": group["said"],
+            "last": group["last"].date().isoformat(),
+        }
+        for group in sorted(groups.values(), key=lambda g: (-len(g["people"]), -g["times"]))
+    ]
+    rejects: dict[tuple[str, str], dict[str, Any]] = {}
+    failures = (
+        FormFailure.objects.filter(timestamp__gte=since, kind="rejected")
+        .exclude(user__is_superuser=True)
+        .values_list("form_name", "field_errors", "user_id", "session_id", "resolved", "url")[:MAX_ROWS]
+    )
+    for index, (form_name, field_errors, user_id, session_id, resolved, url) in enumerate(failures):
+        fields = ", ".join(f"{name}:{'/'.join(codes)}" for name, codes in sorted((field_errors or {}).items()))
+        row = rejects.setdefault(
+            (form_name, fields),
+            {
+                "form": form_name,
+                "fields": fields or "(none)",
+                "times": 0,
+                "people": set(),
+                "unresolved": 0,
+                "page": path_family(url),
+            },
+        )
+        row["times"] += 1
+        row["people"].add(f"u{user_id}" if user_id else session_id or f"row{index}")
+        row["unresolved"] += 0 if resolved else 1
+    form_rows = [
+        {**row, "people": len(row["people"])}
+        for row in sorted(rejects.values(), key=lambda r: (-len(r["people"]), -r["times"]))
+    ]
+    counts["form_reject"] = sum(row["times"] for row in form_rows)
+    limit = max(1, min(_int(params, "limit", 50) or 50, 200))
+    summary = (
+        f"In {days} days: {counts['refusal']} refusals, {counts['forbidden']} 403s, {counts['script']} script "
+        f"errors, {counts['form_reject']} rejected forms, {counts['support']} support messages. "
+        "Each one is a blocker, even once."
+    )
+    return _ok(
+        summary,
+        days=days,
+        counts={kind: counts[kind] for kind in ("refusal", "forbidden", "script", "form_reject", "support")},
+        walls=walls[:limit],
+        rejected_forms=form_rows[:limit],
+        support_messages=support[-SUPPORT_MESSAGES:],
+        note=(
+            "where is the line of code that said no, the 403's reason, or the script and line. Messages "
+            "are what the site or the person wrote, redacted; paraphrase them."
+        ),
+    )
+
+
 _DAYS = "integer, optional, default {default}, at most {most}. How far back to look."
 
 
@@ -1484,6 +1583,20 @@ READS: list[Action] = [
         params={"days": _days_param(30, 90)},
         danger=DANGER_SAFE,
         resolver=dead_ends,
+    ),
+    Action(
+        name="user_blockers",
+        description=(
+            "Every wall people hit that other reports miss: messages where the site said no (by the line "
+            "of code), 403s, browser script errors on our pages, support-form messages, and rejected "
+            "forms on every form view, grouped with how many people. Superusers left out. What to fix next."
+        ),
+        params={
+            "days": _days_param(7, 90),
+            "limit": "integer, optional, default 50, at most 200.",
+        },
+        danger=DANGER_SAFE,
+        resolver=user_blockers,
     ),
     Action(
         name="help_search_misses",

@@ -41,6 +41,7 @@ from user_agents import parse
 from webpush import send_user_notification
 from webpush.models import PushInformation
 
+from auctions import blockers
 from auctions.client_ip import client_ip
 from auctions.crawlers import is_automated_browser, is_crawler, is_scraper_network
 from auctions.filters import (
@@ -393,6 +394,43 @@ class FormAbandonedBeacon(APIView):
         )
         session[ABANDON_SESSION_KEY] = [*already, form_name][-40:]
         return JsonResponse({"recorded": True}, status=201)
+
+
+#: Script errors one address may report in a minute; the page itself sends at most a few per load.
+SCRIPT_ERRORS_PER_ADDRESS_PER_MINUTE = 20
+
+
+class ScriptErrorBeacon(APIView):
+    """Record a browser script error on one of our pages, posted by ``script_errors.js``.
+
+    Unauthenticated, like the form beacon, so it trusts nothing: only errors from our own scripts are
+    kept (``blockers.script_error_wanted``), every field is cut short, and the address is rate limited
+    before ``blockers.record`` drops repeats. 204 either way.
+    """
+
+    authentication_classes = [SessionAuthentication]
+    permission_classes = [AllowAny]
+
+    def post(self, request):
+        source = str(request.POST.get("source", ""))[:300]
+        if not blockers.script_error_wanted(source, request.get_host()):
+            return HttpResponse(status=204)
+        if beacon_over_the_limit(request, "script-error", SCRIPT_ERRORS_PER_ADDRESS_PER_MINUTE):
+            return HttpResponse(status=204)
+        message = str(request.POST.get("message", ""))[:300]
+        try:
+            line = max(0, min(int(request.POST.get("line", 0) or 0), 10_000_000))
+        except (TypeError, ValueError):
+            line = 0
+        script = page_view_path(source, request.get_host())
+        blockers.record(
+            request,
+            "script",
+            f"{script}:{line}",
+            message,
+            url=page_view_path(str(request.POST.get("url", ""))[:600], request.get_host()),
+        )
+        return HttpResponse(status=204)
 
 
 class AbandonedBidBeacon(APIView):
