@@ -26,13 +26,13 @@ this only quotes its opening sentence.
 - **`account_adapter.py`** (46 lines)
   Site-specific allauth account adapter: which address its rate limits count against, and who its
   `FishAuctionsAccountAdapter`
-- **`account_deletion.py`** (458 lines)
+- **`account_deletion.py`** (461 lines)
   Account deletion: what "delete my account" means here, and the machinery for it.
   `deletion_due_date`, `blacklist_refresh_tokens`, `request_deletion`, `cancel_deletion`, `deletion_summary`, `delete_account`, `process_due_deletions`
 - **`account_export.py`** (311 lines)
   "Download my data": everything this site holds about one person, as one JSON file.
   `export`, `filename`
-- **`account_merge.py`** (427 lines)
+- **`account_merge.py`** (428 lines)
   Merging two accounts one person owns: what moves, what is dropped, and the request that gates it.
   `MergeRefused`, `find_user`, `pending_request`, `pending_against`, `request_merge`, `cancel_request`, `decline_request`, `merge_summary`, `accept_merge`, `merge_accounts`
 - **`account_nav.py`** (201 lines)
@@ -91,9 +91,9 @@ this only quotes its opening sentence.
 - **`bidding.py`** (441 lines)
   Bidding logic for lots.
   `check_bidding_permissions`, `reset_lot_end_time`, `bid_on_lot`, `place_bid_and_broadcast`
-- **`blockers.py`** (187 lines)
+- **`blockers.py`** (264 lines)
   Record every wall a person hits that no other table sees, so the weekly blocker review can act on it.
-  `skipped`, `record`, `code_site`, `calling_site`, `raising_site`, `RecordingMessageStorage`, `BlockerMiddleware`, `script_error_wanted`
+  `skipped`, `record`, `purge_old`, `code_site`, `calling_site`, `raising_site`, `RecordingMessageStorage`, `BlockerMiddleware`, `script_error_wanted`
 - **`brevo.py`** (573 lines)
   One-way Django -> Brevo sync for clubs, built like auctions/mailchimp.py.
 - **`cares.py`** (349 lines)
@@ -156,7 +156,7 @@ this only quotes its opening sentence.
   `mailing_address`
 - **`email_routing.py`** (174 lines)
   `email_routing_enabled`, `email_routing_domain`, `build_routed_sender_address`, `sender_with_display_name`, `admin_routing_email`, `resolve_donation_alias`, `resolve_routing_info`, `resolve_routed_recipient`
-- **`error_views.py`** (84 lines)
+- **`error_views.py`** (87 lines)
   Error handlers that surface otherwise-swallowed tracebacks.
   `wants_page`, `error_404`, `error_500`, `error_403`, `csrf_failure`
 - **`feature_emails.py`** (508 lines)
@@ -323,7 +323,7 @@ this only quotes its opening sentence.
   `script_tag`, `club_url`, `auction_summary`, `auction_description`, `auction_event`, `club_events`
 - **`tables.py`** (1836 lines)
   The ``django_tables2`` tables behind every list on the site.
-- **`tasks.py`** (2046 lines)
+- **`tasks.py`** (2054 lines)
   Celery tasks for the auctions app. Many wrap the management command of the same name.
 - **`template_a11y.py`** (93 lines)
   Two accessibility rules a template cannot break twice, checked against template source.
@@ -406,9 +406,9 @@ this only quotes its opening sentence.
 - **`test_blank_email.py`** (49 lines)
   An account with no email address matches nobody by email.
   `BlankEmailTests`
-- **`test_blockers.py`** (220 lines)
+- **`test_blockers.py`** (275 lines)
   Every wall a person hits is recorded (:mod:`auctions.blockers`) and read back by ``user_blockers``.
-  `NeedsAName`, `BlockerTestCase`, `RefusalTests`, `ForbiddenTests`, `FormRejectTests`, `SupportTests`, `ScriptErrorTests`, `ReportTests`
+  `NeedsAName`, `BlockerTestCase`, `RefusalTests`, `ForbiddenTests`, `FormRejectTests`, `SupportTests`, `ScriptErrorTests`, `ReportTests`, `CapAndRetentionTests`
 - **`test_bulk_add_lots.py`** (1271 lines)
   The bulk add-lots table, its per-row save, and the CSV import view.
   `BulkAddLotsAutoTests`, `UpdateAuctionStatsCommandTestCase`, `LotsByUserViewTest`, `ImportLotsFromCSVViewTests`
@@ -1050,7 +1050,7 @@ The site's Model Context Protocol server, and the tool catalogue behind it.
 
 - **`admin.py`** (3823 lines)
   ``/mcp/admin/``: the site as its superusers' agents read it, and the changes they may only propose.
-- **`admin_reports.py`** (1774 lines)
+- **`admin_reports.py`** (1783 lines)
   Eighteen reports on ``/mcp/admin/`` that each settle one growth decision, read-only and with nobody named.
 - **`admin_species.py`** (1100 lines)
   The species list's upkeep on ``/mcp/admin/``: five reads, and nine changes only a proposal makes.
@@ -1313,7 +1313,7 @@ This will make sure the app is always imported when
   `LogWebsocketExceptions`
 - **`asgi_old.py`** (25 lines)
   ASGI config for fishauctions project.
-- **`celery.py`** (321 lines)
+- **`celery.py`** (326 lines)
   Celery configuration: the app, its beat schedule, and the self-scheduling tasks started at boot.
   `use_django_logging`, `start_auction_stats_task`, `start_bap_recalculation_tasks`, `record_container_start`, `debug_task`
 - **`custom_scheduler.py`** (53 lines)

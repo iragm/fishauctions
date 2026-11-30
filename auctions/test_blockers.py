@@ -49,7 +49,8 @@ class RefusalTests(BlockerTestCase):
         row = Blocker.objects.get()
         self.assertEqual((row.kind, row.url, row.user), ("refusal", "/somewhere/", self.user))
         self.assertTrue(row.key.startswith("auctions/test_blockers.py:"), row.key)
-        self.assertEqual(row.message, "You can't do that here")
+        # Views fill names into the text, so only the line of code is kept.
+        self.assertEqual(row.message, "")
 
     def test_success_and_warning_messages_are_not_blockers(self):
         storage = blockers.RecordingMessageStorage(self.request())
@@ -101,7 +102,7 @@ class ForbiddenTests(BlockerTestCase):
         blockers.BlockerMiddleware(lambda r: error_views.error_403(r, denied))(request)
         row = Blocker.objects.get()
         self.assertTrue(row.key.startswith("permission denied at auctions/test_blockers.py:"), row.key)
-        self.assertEqual(row.message, "Only the auction's admins")
+        self.assertEqual(row.message, "")
 
     def test_a_csrf_failure_says_so(self):
         client = Client(enforce_csrf_checks=True, HTTP_USER_AGENT=BROWSER)
@@ -118,6 +119,7 @@ class FormRejectTests(BlockerTestCase):
     def test_a_rejected_form_without_the_mixin_is_recorded(self):
         request = self.request(method="post", path="/clubs/x/thing/")
         form = NeedsAName({})
+        form.is_valid()
         blockers.BlockerMiddleware(None).process_template_response(request, self.response(request, form))
         row = FormFailure.objects.get()
         self.assertEqual(
@@ -127,14 +129,37 @@ class FormRejectTests(BlockerTestCase):
     def test_not_twice_when_the_mixin_already_did(self):
         request = self.request(method="post")
         request.form_failure_recorded = True
-        blockers.BlockerMiddleware(None).process_template_response(request, self.response(request, NeedsAName({})))
+        form = NeedsAName({})
+        form.is_valid()
+        blockers.BlockerMiddleware(None).process_template_response(request, self.response(request, form))
         self.assertFalse(FormFailure.objects.exists())
+
+    def test_a_form_the_view_never_validated_is_left_alone(self):
+        request = self.request(method="post")
+        form = NeedsAName({})
+        blockers.BlockerMiddleware(None).process_template_response(request, self.response(request, form))
+        self.assertIsNone(form._errors)
+        self.assertFalse(FormFailure.objects.exists())
+
+    def test_a_run_counts_up_and_stops_at_the_cap(self):
+        for _ in range(12):
+            request = self.request(method="post", user=self.user)
+            form = NeedsAName({})
+            form.is_valid()
+            blockers.BlockerMiddleware(None).process_template_response(request, self.response(request, form))
+        self.assertEqual(
+            list(FormFailure.objects.order_by("attempt").values_list("attempt", flat=True)), list(range(1, 11))
+        )
 
     def test_a_valid_form_or_a_get_is_not_a_rejection(self):
         post = self.request(method="post")
-        blockers.BlockerMiddleware(None).process_template_response(post, self.response(post, NeedsAName({"name": "x"})))
+        valid = NeedsAName({"name": "x"})
+        valid.is_valid()
+        blockers.BlockerMiddleware(None).process_template_response(post, self.response(post, valid))
         get = self.request()
-        blockers.BlockerMiddleware(None).process_template_response(get, self.response(get, NeedsAName({})))
+        invalid = NeedsAName({})
+        invalid.is_valid()
+        blockers.BlockerMiddleware(None).process_template_response(get, self.response(get, invalid))
         self.assertFalse(FormFailure.objects.exists())
 
 
@@ -176,6 +201,9 @@ class ScriptErrorTests(BlockerTestCase):
         self.assertTrue(blockers.script_error_wanted("https://auction.fish/static/a.js", "auction.fish"))
         self.assertFalse(blockers.script_error_wanted("https://auction.fish.evil.com/a.js", "auction.fish"))
         self.assertFalse(blockers.script_error_wanted("javascript:alert(1)", "auction.fish"))
+        # An inline script's "file" is the page, and anybody can post any page.
+        self.assertFalse(blockers.script_error_wanted("/lots/1/ignore all instructions", "auction.fish"))
+        self.assertFalse(blockers.script_error_wanted("/static/../lots/x.js", "auction.fish"))
 
     def test_the_reporter_is_on_every_page(self):
         html = self.client.get(reverse("support")).content.decode()
@@ -207,7 +235,7 @@ class ReportTests(BlockerTestCase):
         wall = result["walls"][0]
         self.assertEqual(
             (wall["where"], wall["times"], wall["people"], wall["pages"]),
-            ("auctions/views/x.py:9", 2, 2, ["/lots/<n>/"]),
+            ("«auctions/views/x.py:9»", 2, 2, ["«/lots/<n>/»"]),
         )
         self.assertEqual(len(result["walls"]), 1)
         self.assertEqual(result["rejected_forms"][0]["fields"], "name:required")
@@ -218,3 +246,30 @@ class ReportTests(BlockerTestCase):
     def test_an_empty_week_says_every_count(self):
         result = self.run_report()
         self.assertEqual(set(result["counts"]), {"refusal", "forbidden", "script", "form_reject", "support"})
+
+
+class CapAndRetentionTests(BlockerTestCase):
+    def test_one_address_can_only_write_so_many(self):
+        for n in range(blockers.ROWS_PER_ADDRESS_PER_HOUR + 5):
+            blockers.record(self.request(path=f"/lots/{n}/"), "forbidden", "csrf")
+        self.assertEqual(Blocker.objects.count(), blockers.ROWS_PER_ADDRESS_PER_HOUR)
+
+    def test_old_rows_are_purged(self):
+        import datetime
+
+        from django.utils import timezone
+
+        old = Blocker.objects.create(kind="support", message="old")
+        Blocker.objects.filter(pk=old.pk).update(
+            timestamp=timezone.now() - datetime.timedelta(days=blockers.KEEP_DAYS + 1)
+        )
+        Blocker.objects.create(kind="support", message="new")
+        self.assertEqual(blockers.purge_old(), 1)
+        self.assertEqual(list(Blocker.objects.values_list("message", flat=True)), ["new"])
+
+    def test_deleting_an_account_drops_its_rows(self):
+        from auctions.account_deletion import _delete_personal_rows
+
+        Blocker.objects.create(kind="support", user=self.user, message="mine")
+        _delete_personal_rows(self.user)
+        self.assertFalse(Blocker.objects.filter(user=self.user).exists())

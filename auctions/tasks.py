@@ -508,6 +508,14 @@ def purge_square_offsite_payments(self):
 
 
 @shared_task(bind=True, ignore_result=True)
+def purge_blockers(self):
+    """Forget blocker rows past retention (auctions/blockers.py): some hold what a person wrote to support."""
+    from auctions import blockers
+
+    blockers.purge_old()
+
+
+@shared_task(bind=True, ignore_result=True)
 def sendnotifications(self):
     """Send notifications about watched items."""
     call_command("sendnotifications")

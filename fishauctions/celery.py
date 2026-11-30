@@ -75,6 +75,11 @@ app.conf.beat_schedule = {
         "task": "auctions.tasks.purge_square_offsite_payments",
         "schedule": 86400.0,  # Run every 24 hours
     },
+    # Blocker rows (auctions/blockers.py) past retention.
+    "purge_blockers": {
+        "task": "auctions.tasks.purge_blockers",
+        "schedule": 86400.0,  # Run every 24 hours
+    },
     # Club lifecycle rollup and the outreach queue; nothing it measures moves faster than daily.
     "refresh_club_health": {
         "task": "auctions.tasks.refresh_club_health",

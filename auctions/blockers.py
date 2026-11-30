@@ -7,20 +7,26 @@ existed (``MCPCall`` failures, help and palette misses, survey comments, 404s in
 
 - **Refusals.** :class:`RecordingMessageStorage` is ``MESSAGE_STORAGE``, so every
   ``messages.error()`` on the site is recorded without touching its call site. ``key`` is the line of
-  code that said it, which groups the same "no" however its text was filled in.
+  code that said it, which groups the same "no" however its text was filled in. The text itself is
+  not kept: views fill names into it, and the line of code says what it was.
 - **403s.** :class:`BlockerMiddleware` records every 403 response. ``error_views.error_403`` and
   ``error_views.csrf_failure`` leave the reason on the request: where ``PermissionDenied`` was raised,
-  or that the CSRF check failed.
-- **Form rejects everywhere.** The same middleware writes a ``FormFailure`` for a POST answered with a
-  ``TemplateResponse`` whose form has errors, unless ``FormFrictionMixin`` already did. Those runs are
-  never marked resolved: only the mixin sees the success.
-- **Browser script errors**, posted by ``static/js/script_errors.js`` to ``ScriptErrorBeacon``.
+  or that the CSRF check failed (with Django's fixed reason).
+- **Form rejects on class-based views.** The same middleware writes a ``FormFailure`` for a POST
+  answered with a ``TemplateResponse`` whose form the view validated and found wanting, unless
+  ``FormFrictionMixin`` already did. A function view's ``render()`` is out of its reach. Those rows
+  are never marked resolved (only the mixin sees the success), and ``attempt`` counts this person's
+  rejects of that form in the last :data:`FORM_RUN_SECONDS`.
+- **Browser script errors** from files under ``STATIC_URL``, posted by ``static/js/script_errors.js``
+  to ``ScriptErrorBeacon``.
 - **Support messages**: ``SupportView`` records each real one (not the honeypot, a blocked sender or
   one over the hourly limit).
 
-Recording never breaks the page: every write is inside ``try``. Crawlers, ``/static/``, ``/media/``,
-Django's own admin and ``/mcp/`` (``MCPCall`` covers it) are skipped, and one person repeating the same
-thing on the same page is one row an hour.
+Recording never breaks the page: all of it is inside ``try``. Crawlers, ``/static/``, ``/media/``,
+Django's own admin and ``/mcp`` (``MCPCall`` covers it) are skipped. One person repeating the same thing
+on the same page is one row an hour, one address writes at most :data:`ROWS_PER_ADDRESS_PER_HOUR`, and
+the whole site at most :data:`ROWS_PER_HOUR`, so nobody can fill the table. ``purge_blockers`` in the
+daily cleanup drops rows after :data:`KEEP_DAYS`.
 """
 
 from __future__ import annotations
@@ -39,9 +45,14 @@ from django.template.response import SimpleTemplateResponse
 logger = logging.getLogger(__name__)
 
 #: Paths nobody reads as a page of ours, or that something else already records.
-SKIPPED_PREFIXES = ("/static/", "/media/", "/admin/", "/mcp/", "/favicon")
+SKIPPED_PREFIXES = ("/static/", "/media/", "/admin/", "/mcp", "/favicon")
 #: One row per person, kind, key and page in this many seconds.
 REPEAT_SECONDS = 60 * 60
+ROWS_PER_ADDRESS_PER_HOUR = 60
+ROWS_PER_HOUR = 2000
+KEEP_DAYS = 400
+#: A middleware-recorded form reject counts as part of the same run for this long.
+FORM_RUN_SECONDS = 30 * 60
 MESSAGE_CHARS = 2000
 #: Where the code that said no lives; anything outside it (Django, a library) is the messenger.
 _THIS_FILE = Path(__file__).resolve()
@@ -63,14 +74,28 @@ def skipped(request) -> bool:
     return path.startswith(SKIPPED_PREFIXES) or is_crawler(request)
 
 
-def record(request, kind: str, key: str, message: str = "", url: str | None = None):
-    """One ``Blocker`` row, or ``None`` when it is skipped, a repeat, or the write failed."""
+def _site_wide_cap_reached() -> bool:
+    key = "blocker:site-hour"
+    if cache.add(key, 1, timeout=60 * 60):
+        return False
+    try:
+        return cache.incr(key) > ROWS_PER_HOUR
+    except ValueError:
+        return False
+
+
+def record(request, kind: str, key, message: str = "", url: str | None = None):
+    """One ``Blocker`` row, or ``None`` when it is skipped, a repeat, over a cap, or the write failed.
+
+    ``key`` may be a callable, so working it out (walking the stack) is inside the ``try`` too.
+    """
     try:
         if request is None or skipped(request):
             return None
         from auctions.friction_models import Blocker
-        from auctions.rate_limit import rate_limit_address
+        from auctions.rate_limit import over_the_limit, rate_limit_address
 
+        key = (key() if callable(key) else key) or ""
         user, session_id = _who(request)
         path = (url if url is not None else request.path or "")[:600]
         who = f"u{user.pk}" if user else (session_id or rate_limit_address(request))
@@ -78,9 +103,11 @@ def record(request, kind: str, key: str, message: str = "", url: str | None = No
         digest = hashlib.md5(f"{kind}\n{key}\n{path}\n{who}".encode(), usedforsecurity=False).hexdigest()
         if not cache.add(f"blocker:{digest}", 1, timeout=REPEAT_SECONDS):
             return None
+        if over_the_limit(request, "blocker", ROWS_PER_ADDRESS_PER_HOUR, 60 * 60) or _site_wide_cap_reached():
+            return None
         return Blocker.objects.create(
             kind=kind,
-            key=(key or "")[:200],
+            key=key[:200],
             url=path,
             message=str(message or "")[:MESSAGE_CHARS],
             user=user,
@@ -89,6 +116,17 @@ def record(request, kind: str, key: str, message: str = "", url: str | None = No
     except Exception:
         logger.exception("could not record a %s blocker", kind)
         return None
+
+
+def purge_old() -> int:
+    """Drop rows older than :data:`KEEP_DAYS`; the daily cleanup calls it."""
+    from datetime import timedelta
+
+    from django.utils import timezone
+
+    from auctions.friction_models import Blocker
+
+    return Blocker.objects.filter(timestamp__lt=timezone.now() - timedelta(days=KEEP_DAYS)).delete()[0]
 
 
 def code_site(frames) -> str:
@@ -130,16 +168,19 @@ class RecordingMessageStorage(FallbackStorage):
     def add(self, level, message, extra_tags=""):
         super().add(level, message, extra_tags)
         if level >= constants.ERROR:
-            record(self.request, "refusal", calling_site(), str(message))
+            # No text: views fill names into it. The line of code says what it was.
+            record(self.request, "refusal", calling_site)
 
 
 def _rejected_forms(response):
     context = getattr(response, "context_data", None) or {}
     seen = set()
     for value in context.values():
-        if isinstance(value, BaseForm) and value.is_bound and id(value) not in seen:
+        # _errors is None until the view validates: reading .errors then would validate it here,
+        # adding queries and errors to a form the view only meant to show.
+        if isinstance(value, BaseForm) and value.is_bound and value._errors is not None and id(value) not in seen:
             seen.add(id(value))
-            if value.errors:
+            if value._errors:
                 yield value
 
 
@@ -164,24 +205,60 @@ class BlockerMiddleware:
         try:
             if skipped(request):
                 return response
-            from auctions.form_friction import record_form_failure
-
             for form in _rejected_forms(response):
-                record_form_failure(request, type(form).__name__[:100], form)
+                _record_reject(request, type(form).__name__[:100], form)
                 request.form_failure_recorded = True
         except Exception:
             logger.exception("could not record a rejected form on %s", request.path)
         return response
 
 
+def _record_reject(request, form_name, form):
+    """A ``FormFailure`` like the mixin's, but counting the run in the cache for
+    :data:`FORM_RUN_SECONDS`: with no success to see, a session counter would only ever grow."""
+    from auctions.form_friction import MAX_ATTEMPTS_RECORDED, _who, error_codes
+    from auctions.friction_models import FormFailure
+
+    user, session_id = _who(request, create_session=True)
+    who = f"u{user.pk}" if user else session_id
+    if not who:
+        return None
+    digest = hashlib.md5(f"{form_name}\n{who}".encode(), usedforsecurity=False).hexdigest()
+    run = f"blocker:form-run:{digest}"
+    if cache.add(run, 1, timeout=FORM_RUN_SECONDS):
+        attempt = 1
+    else:
+        try:
+            attempt = cache.incr(run)
+        except ValueError:
+            attempt = 1
+    if attempt > MAX_ATTEMPTS_RECORDED:
+        return None
+    return FormFailure.objects.create(
+        form_name=form_name,
+        url=(request.path or "")[:600],
+        user=user,
+        session_id=session_id,
+        field_errors=error_codes(form),
+        attempt=attempt,
+    )
+
+
 def script_error_wanted(source: str, host: str) -> bool:
-    """Whether a browser error came from our own scripts: not an extension, not another site's
-    script (whose errors a browser hides as "Script error."), not a page served from elsewhere."""
+    """Whether a browser error came from one of our own script files under ``STATIC_URL``: not an
+    extension, not another site's script (whose errors a browser hides as "Script error."), not an
+    inline script, whose "file" is a page URL anybody can make up."""
+    from urllib.parse import urlsplit
+
+    from django.conf import settings
+
+    static = "/" + urlsplit(settings.STATIC_URL or "static/").path.lstrip("/")
     if not source:
         return False
-    if source.startswith("/"):
-        return True
-    for scheme in ("https://", "http://"):
-        if source.startswith(scheme):
-            return source[len(scheme) :].split("/")[0].split(":")[0] == host.split(":")[0]
-    return False
+    parts = urlsplit(source)
+    if parts.scheme and parts.scheme not in ("http", "https"):
+        return False
+    if parts.netloc and parts.netloc.split(":")[0].lower() != host.split(":")[0].lower():
+        return False
+    path = parts.path
+    return path.startswith(static) and path.endswith(".js") and ".." not in path

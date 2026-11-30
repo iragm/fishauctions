@@ -71,10 +71,13 @@ def error_500(request):
 
 
 def error_403(request, exception=None):
-    from auctions.blockers import raising_site
+    try:
+        from auctions.blockers import raising_site
 
-    request.blocker_reason = "permission denied at " + (raising_site(exception) or "unknown")
-    request.blocker_message = str(exception or "")[:300]
+        # Where it was raised, not its text: views put names in it.
+        request.blocker_reason = "permission denied at " + (raising_site(exception) or "unknown")
+    except Exception:
+        logger.exception("could not tell where a 403 was raised")
     return defaults.permission_denied(request, exception)
 
 

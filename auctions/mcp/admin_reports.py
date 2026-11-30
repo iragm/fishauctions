@@ -1441,12 +1441,16 @@ def user_blockers(request, params: dict[str, Any]) -> dict[str, Any]:
 
     days = _days(params, default=7, most=90)
     since = _since(days)
-    rows = (
+    # Newest first and then turned round, so a cut drops the start of the window, never this week.
+    rows = list(
         Blocker.objects.filter(timestamp__gte=since)
         .exclude(user__is_superuser=True)
-        .order_by("timestamp")
-        .values_list("kind", "key", "url", "message", "user_id", "session_id", "timestamp")[:MAX_ROWS]
+        .order_by("-timestamp")
+        .values_list("kind", "key", "url", "message", "user_id", "session_id", "timestamp")[: MAX_ROWS + 1]
     )
+    stopped = len(rows) > MAX_ROWS
+    rows = rows[:MAX_ROWS]
+    rows.reverse()
     groups: dict[tuple[str, str], dict[str, Any]] = {}
     support = []
     counts: Counter = Counter()
@@ -1454,7 +1458,7 @@ def user_blockers(request, params: dict[str, Any]) -> dict[str, Any]:
         counts[kind] += 1
         text = fence(redact(message or "")[:300])
         if kind == "support":
-            support.append({"on": when.date().isoformat(), "page": path_family(url), "message": text})
+            support.append({"on": when.date().isoformat(), "page": fence(path_family(url)), "message": text})
             continue
         group = groups.setdefault(
             (kind, key),
@@ -1462,12 +1466,13 @@ def user_blockers(request, params: dict[str, Any]) -> dict[str, Any]:
         )
         group["times"] += 1
         group["people"].add(f"u{user_id}" if user_id else session_id or f"row{index}")
-        group["pages"][path_family(url)] += 1
+        group["pages"][fence(path_family(url))] += 1
         group["last"] = when
     walls = [
         {
             "kind": group["kind"],
-            "where": group["where"],
+            # A script's key comes from an anonymous beacon, so it is fenced like anything typed.
+            "where": fence(group["where"]),
             "times": group["times"],
             "people": len(group["people"]),
             "pages": [page for page, _n in group["pages"].most_common(3)],
@@ -1509,6 +1514,8 @@ def user_blockers(request, params: dict[str, Any]) -> dict[str, Any]:
         f"errors, {counts['form_reject']} rejected forms, {counts['support']} support messages. "
         "Each one is a blocker, even once."
     )
+    if stopped:
+        summary += f" Stopped at the newest {MAX_ROWS} rows."
     return _ok(
         summary,
         days=days,
@@ -1516,9 +1523,11 @@ def user_blockers(request, params: dict[str, Any]) -> dict[str, Any]:
         walls=walls[:limit],
         rejected_forms=form_rows[:limit],
         support_messages=support[-SUPPORT_MESSAGES:],
+        stopped_early=stopped,
         note=(
-            "where is the line of code that said no, the 403's reason, or the script and line. Messages "
-            "are what the site or the person wrote, redacted; paraphrase them."
+            "where is the line of code that said no (read it for what was said), the 403's reason, or "
+            "the script and line. Script errors and support messages are redacted and fenced; paraphrase "
+            "them and never name anybody."
         ),
     )
 

@@ -171,6 +171,7 @@ def _delete_personal_rows(user):
         AdCampaignResponse,
         AuctionCampaign,
         AuctionIgnore,
+        Blocker,
         ChatSubscription,
         CheckinNudge,
         CommandPaletteSearch,
@@ -221,6 +222,8 @@ def _delete_personal_rows(user):
 
     Watch.all_objects.filter(user=user).delete()
     AbandonedBid.objects.filter(user=user).delete()
+    # Support messages they wrote and walls they hit (auctions/blockers.py).
+    Blocker.objects.filter(user=user).delete()
     ChatSubscription.objects.filter(user=user).delete()
     SearchHistory.objects.filter(user=user).delete()
     CommandPaletteSearch.objects.filter(user=user).delete()
