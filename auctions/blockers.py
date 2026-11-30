@@ -99,8 +99,8 @@ def record(request, kind: str, key, message: str = "", url: str | None = None):
         user, session_id = _who(request)
         path = (url if url is not None else request.path or "")[:600]
         who = f"u{user.pk}" if user else (session_id or rate_limit_address(request))
-        # md5, not hash(): str hashes differ between worker processes.
-        digest = hashlib.md5(f"{kind}\n{key}\n{path}\n{who}".encode(), usedforsecurity=False).hexdigest()
+        # sha256, not hash(): str hashes differ between worker processes.
+        digest = hashlib.sha256(f"{kind}\n{key}\n{path}\n{who}".encode()).hexdigest()
         if not cache.add(f"blocker:{digest}", 1, timeout=REPEAT_SECONDS):
             return None
         if over_the_limit(request, "blocker", ROWS_PER_ADDRESS_PER_HOUR, 60 * 60) or _site_wide_cap_reached():
@@ -223,7 +223,7 @@ def _record_reject(request, form_name, form):
     who = f"u{user.pk}" if user else session_id
     if not who:
         return None
-    digest = hashlib.md5(f"{form_name}\n{who}".encode(), usedforsecurity=False).hexdigest()
+    digest = hashlib.sha256(f"{form_name}\n{who}".encode()).hexdigest()
     run = f"blocker:form-run:{digest}"
     if cache.add(run, 1, timeout=FORM_RUN_SECONDS):
         attempt = 1
