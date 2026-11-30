@@ -82,7 +82,9 @@ mailchimp-marketing
 djangorestframework
 djangorestframework-simplejwt
 google-auth
-firebase-admin
+# >=7: firebase-admin 7.x pins httpx==0.28.1, so once httpx 0.29 exists pip-compile
+# would otherwise fall back to firebase-admin 6.x. httpx stays at 0.28.1 until it allows 0.29.
+firebase-admin>=7
 numpy
 scipy
 pyarrow
