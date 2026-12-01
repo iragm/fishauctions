@@ -91,9 +91,8 @@ this only quotes its opening sentence.
 - **`bidding.py`** (441 lines)
   Bidding logic for lots.
   `check_bidding_permissions`, `reset_lot_end_time`, `bid_on_lot`, `place_bid_and_broadcast`
-- **`blockers.py`** (264 lines)
+- **`blockers.py`** (282 lines)
   Record every wall a person hits that no other table sees, so the weekly blocker review can act on it.
-  `skipped`, `record`, `purge_old`, `code_site`, `calling_site`, `raising_site`, `RecordingMessageStorage`, `BlockerMiddleware`, `script_error_wanted`
 - **`brevo.py`** (573 lines)
   One-way Django -> Brevo sync for clubs, built like auctions/mailchimp.py.
 - **`cares.py`** (349 lines)
@@ -811,6 +810,9 @@ this only quotes its opening sentence.
 - **`test_structured_data.py`** (63 lines)
   The auction page's schema.org Event (``auctions/structured_data.py``): the fields Google asks for.
   `AuctionEventTests`
+- **`test_struggles.py`** (173 lines)
+  ``organizer_struggles`` and ``buyer_struggles`` (:mod:`auctions.mcp.admin_struggles`), and refused bids as blockers.
+  `StruggleTestCase`, `OrganizerTests`, `BuyerTests`, `RefusedBidTests`
 - **`test_support.py`** (57 lines)
   Support code shared by the test modules. Holds no tests of its own.
   `isolated_cache`, `mcp_only_page`
@@ -1048,12 +1050,15 @@ The library: documents people upload, read into text, and searched from ``/libra
 
 The site's Model Context Protocol server, and the tool catalogue behind it.
 
-- **`admin.py`** (3823 lines)
+- **`admin.py`** (3824 lines)
   ``/mcp/admin/``: the site as its superusers' agents read it, and the changes they may only propose.
 - **`admin_reports.py`** (1783 lines)
   Eighteen reports on ``/mcp/admin/`` that each settle one growth decision, read-only and with nobody named.
 - **`admin_species.py`** (1100 lines)
   The species list's upkeep on ``/mcp/admin/``: five reads, and nine changes only a proposal makes.
+- **`admin_struggles.py`** (605 lines)
+  Where people struggle, read out of what auctions already record: two reads on ``/mcp/admin/``.
+  `organizer_struggles`, `buyer_struggles`
 - **`auth.py`** (410 lines)
   Who is calling ``/mcp/``, and what they may do.
 - **`cimd.py`** (75 lines)
@@ -1209,7 +1214,7 @@ Every view on the site, split by the part of it the view belongs to.
   The breeder award program: settings, overrides, awards and the lots behind them.
 - **`base.py`** (1224 lines)
   Shared view machinery: the mixins that decide who may see a page.
-- **`browse.py`** (1008 lines)
+- **`browse.py`** (1011 lines)
   The lot lists people browse, and what they do to a lot without opening it.
 - **`bulk_actions.py`** (510 lines)
   The bulk buttons on the auction admin pages: mark paid, set won, enable bidding.

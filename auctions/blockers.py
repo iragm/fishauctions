@@ -19,6 +19,9 @@ existed (``MCPCall`` failures, help and palette misses, survey comments, 404s in
   rejects of that form in the last :data:`FORM_RUN_SECONDS`.
 - **Browser script errors** from files under ``STATIC_URL``, posted by ``static/js/script_errors.js``
   to ``ScriptErrorBeacon``.
+- **Refused bids.** ``views.PlaceBid`` answers a refused bid with a 200 and a message, so neither
+  of the above sees it: :func:`record_refused_bid` keys it ``bid: <reason>``, the reason being our
+  own wording with amounts and anything after a colon (a ban reason somebody typed) taken out.
 - **Support messages**: ``SupportView`` records each real one (not the honeypot, a blocked sender or
   one over the hourly limit).
 
@@ -33,6 +36,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import re
 import sys
 from pathlib import Path
 
@@ -116,6 +120,20 @@ def record(request, kind: str, key, message: str = "", url: str | None = None):
     except Exception:
         logger.exception("could not record a %s blocker", kind)
         return None
+
+
+_AMOUNT = re.compile(r"[$]?\d[\d,]*(?:\.\d+)?")
+
+
+def bid_reason(message: str) -> str:
+    """``"You have to bid at least $12"`` -> ``"You have to bid at least <n>"``: our wording, nothing typed."""
+    text = str(message or "").split(":", 1)[0]
+    return " ".join(_AMOUNT.sub("<n>", text).split())[:150]
+
+
+def record_refused_bid(request, message: str):
+    """A bid the site refused, as a refusal keyed by its reason. The message itself is not kept."""
+    return record(request, "refusal", lambda: "bid: " + bid_reason(message))
 
 
 def purge_old() -> int:
