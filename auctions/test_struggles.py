@@ -12,7 +12,8 @@ from django.utils import timezone
 from auctions import blockers
 from auctions.friction_models import AbandonedBid, Blocker
 from auctions.mcp import admin, admin_struggles
-from auctions.models import AuctionHistory, Bid, LotHistory, TapToPayAttempt, VoiceCommandLog
+from auctions.models import AuctionHistory, Bid, Lot, LotHistory, TapToPayAttempt, VoiceCommandLog
+from auctions.services import remove_bid
 from auctions.test_support import isolated_cache
 from auctions.tests import StandardTestCase
 
@@ -57,15 +58,14 @@ class OrganizerTests(StruggleTestCase):
     def test_history_signals_are_counted_with_nobody_named(self):
         self.history("Cleared the winner on lot 12 to make it unsold")
         self.history("Cleared the winner on lot 13 to make it unsold", user=self.admin_user)
-        self.history("Ignored errors and set lot 14 as sold")
+        # What selling.py writes, two spaces and all.
+        self.history("Ignored errors and set  lot 14 as sold")
         for _ in range(admin_struggles.REEDIT_TIMES):
             self.history("Edited lot 7: Winner", changed_fields={"auctiontos_winner": {"from": "a", "to": "b"}})
         self.history("Edited lot 8 Lot name", changed_fields={"lot_name": {"from": "a", "to": "b"}})
         self.history("Added lot 9 Secret Fish Name")
         self.history("Deleted lot 9")
         self.history("Removed an adjustment from invoice for Jo Bloggs", applies_to="INVOICES")
-        self.history("Set 3 invoices from paid to open", applies_to="INVOICES")
-        self.history("Set 3 invoices from open to ready", applies_to="INVOICES")
         result = self.run_read(admin_struggles.organizer_struggles)
         undone = self.signal(result, "sale_undone")
         self.assertEqual((undone["times"], undone["people"], undone["auctions"]), (2, 2, 1))
@@ -75,11 +75,17 @@ class OrganizerTests(StruggleTestCase):
         self.assertEqual((reedited["times"], reedited["fields"]), (1, ["auctiontos_winner"]))
         self.assertEqual(self.signal(result, "lot_deleted_soon")["times"], 1)
         self.assertEqual(self.signal(result, "adjustment_removed")["times"], 1)
-        sent_back = self.signal(result, "invoices_sent_back")
-        self.assertEqual((sent_back["times"], sent_back["moves"]), (1, {"paid to open": 1}))
         text = json.dumps(result)
         for secret in ("Jo Bloggs", "Secret Fish", self.user.username, self.online_auction.title):
             self.assertNotIn(secret, text)
+
+    def test_an_invoice_sent_back_through_the_real_button(self):
+        self.client.force_login(self.admin_user)
+        for status in ("PAID", "DRAFT", "UNPAID"):
+            response = self.client.post(f"/api/payinvoice/{self.invoiceB.pk}/{status}")
+            self.assertEqual(response.status_code, 200)
+        sent_back = self.signal(self.run_read(admin_struggles.organizer_struggles), "invoices_sent_back")
+        self.assertEqual((sent_back["times"], sent_back["moves"]), (1, {"paid to open": 1}))
 
     def test_a_lot_deleted_long_after_adding_is_not_a_mistake(self):
         self.history("Added lot 9 Fish", ago=timedelta(days=3))
@@ -90,8 +96,17 @@ class OrganizerTests(StruggleTestCase):
         self.history("Edited", applies_to="RULES", changed_fields={"is_online": {"from": True, "to": False}})
         self.history("Edited", applies_to="RULES", changed_fields={"lot_entry_fee": {"from": 1, "to": 2}})
         self.history("Edited", applies_to="RULES", changed_fields={"is_online": {"from": False, "to": True}})
+        # A foreign key: "from" is a pk, "to" a name, so only a return to an earlier "to" is caught.
+        for before, after in ((5, "Hall"), (7, "Barn"), (9, "Hall")):
+            self.history("Edited", applies_to="RULES", changed_fields={"location": {"from": before, "to": after}})
+        for _ in range(2):
+            self.history(
+                "Edited",
+                applies_to="RULES",
+                changed_fields={"paypal_secret": {"from": "[redacted]", "to": "[redacted]"}},
+            )
         changed_back = self.signal(self.run_read(admin_struggles.organizer_struggles), "rules_changed_back")
-        self.assertEqual((changed_back["times"], changed_back["fields"]), (1, ["is_online"]))
+        self.assertEqual((changed_back["times"], sorted(changed_back["fields"])), (2, ["is_online", "location"]))
 
     def test_superusers_count_only_as_the_owner_fixing_it(self):
         self.history("Cleared the winner on lot 12 to make it unsold", user=self.owner, applies_to="LOTS")
@@ -121,6 +136,11 @@ class OrganizerTests(StruggleTestCase):
         self.assertEqual(self.signal(result, "voice_unmatched")["times"], 1)
         self.assertNotIn("something", json.dumps(result))
 
+    def test_printing_isnt_reported_quiet_for_one_auction(self):
+        result = self.run_read(admin_struggles.organizer_struggles, {"auction": self.online_auction.slug})
+        self.assertNotIn("print_failed", result["quiet"])
+        self.assertIn("print_failed", self.run_read(admin_struggles.organizer_struggles)["quiet"])
+
 
 class BuyerTests(StruggleTestCase):
     def test_an_empty_week_lists_every_signal_as_quiet(self):
@@ -141,15 +161,32 @@ class BuyerTests(StruggleTestCase):
         self.assertEqual((typed["times"], typed["people"], typed["bid_later"]), (2, 1, 1))
         self.assertEqual(self.signal(result, "bid_confirm_cancelled")["bid_later"], 0)
 
-    def test_removed_bids_and_unanswered_questions(self):
-        Bid.objects.create(user=self.user, lot_number=self.lot, amount=5, is_deleted=True)
-        self.lot.user = self.admin_user
-        self.lot.save()
-        LotHistory.objects.create(lot=self.lot, user=self.user_with_no_lots, message="Is it healthy? call 555-0100")
-        LotHistory.objects.create(lot=self.lotB, user=self.user_with_no_lots, message="How big?")
-        LotHistory.objects.create(lot=self.lotB, user=self.online_auction.created_by, message="2 inches")
+    def test_removed_bids_count_only_real_removals(self):
+        own = Bid.objects.create(user=self.user_with_no_lots, lot_number=self.unsoldLot, amount=5)
+        other = Bid.objects.create(user=self.userB, lot_number=self.unsoldLot, amount=6)
+        remove_bid(own, by=self.user_with_no_lots)
+        remove_bid(other, by=self.admin_user)
+        # A ban or a merge soft-deletes bids too; that isn't anybody struggling.
+        Bid.objects.create(user=self.userB, lot_number=self.lot, amount=5, is_deleted=True)
+        removed = self.signal(self.run_read(admin_struggles.buyer_struggles), "bid_removed")
+        self.assertEqual((removed["times"], removed["removed_by"]), (2, {"bidder": 1, "someone else": 1}))
+
+    def test_unanswered_questions(self):
+        old = timezone.now() - timedelta(days=2)
+
+        def say(lot, user, message, when=old):
+            row = LotHistory.objects.create(lot=lot, user=user, message=message)
+            LotHistory.objects.filter(pk=row.pk).update(timestamp=when)
+
+        say(self.lot, self.user_with_no_lots, "Is it healthy? call 555-0100")
+        say(self.lotB, self.user_with_no_lots, "How big?")
+        # The seller has no account on the lot, only through the auction's record of them.
+        Lot.objects.filter(pk=self.lotB.pk).update(auctiontos_seller=self.tosB, user=None)
+        say(self.lotB, self.userB, "2 inches", when=old + timedelta(hours=1))
+        say(self.lotC, self.user_with_no_lots, "Any more?")
+        say(self.lotC, self.admin_user, "Yes", when=old + timedelta(hours=1))
+        say(self.unsoldLot, self.user_with_no_lots, "Still there?", when=timezone.now())
         result = self.run_read(admin_struggles.buyer_struggles)
-        self.assertEqual(self.signal(result, "bid_removed")["times"], 1)
         self.assertEqual(self.signal(result, "question_unanswered")["times"], 1)
         self.assertNotIn("healthy", json.dumps(result))
 
@@ -163,6 +200,7 @@ class RefusedBidTests(StruggleTestCase):
     def test_reason_drops_amounts_and_typed_text(self):
         self.assertEqual(blockers.bid_reason("You have to bid at least $1,012.50"), "You have to bid at least <n>")
         self.assertEqual(blockers.bid_reason("This lot has been removed: sold to Jo"), "This lot has been removed")
+        self.assertEqual(blockers.bid_reason("Wait 1 minute"), blockers.bid_reason("Wait 5 minutes"))
 
     def test_a_refused_bid_is_a_refusal(self):
         self.client.force_login(self.user_with_no_lots)

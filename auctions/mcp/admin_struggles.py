@@ -3,9 +3,10 @@
 ``user_blockers`` (:mod:`auctions.blockers`) catches the moment the site says no. Most struggle here
 never meets a "no": the site lets an organizer sell a lot, and then they undo it; it saves a rule, and
 then they put it back; it takes a bid, and then the bid is removed. Each of those is already a row
-(``AuctionHistory``, ``InvoiceAdjustment``, ``TapToPayAttempt``, ``RemotePrintJob``,
-``VoiceCommandLog``, ``AbandonedBid``, ``Bid``, ``LotHistory``), so these reads record nothing new and
-only group what is there:
+(``AuctionHistory``, ``TapToPayAttempt``, ``RemotePrintJob``, ``VoiceCommandLog``, ``AbandonedBid``,
+``Bid``, ``LotHistory``), so these reads mostly group what is there. Three history rows were added for
+them: a single invoice's status change carries its old and new status in ``changed_fields``, and
+``services.remove_bid`` writes a row saying whether the bidder or somebody else removed the bid.
 
 =======================  ==========================================================================
 ``organizer_struggles``  people running an auction: sales undone or forced past an error, lots edited
@@ -14,10 +15,11 @@ only group what is there:
                          fixing somebody else's auction, Tap to Pay and phone printing that failed,
                          voice answers corrected or not understood
 ``buyer_struggles``      people bidding and selling: bids started and not placed (and whether they bid
-                         later), bids removed, and chat questions on a lot that its seller never answered
+                         later), bids removed, and chat questions on a lot nobody running it answered
 =======================  ==========================================================================
 
-A refused bid is a ``Blocker`` refusal keyed ``bid: <reason>`` (``views.PlaceBid``), so it shows in
+A refused bid is a ``Blocker`` refusal keyed ``bid: <reason>`` (``views.PlaceBid`` and the palette's
+``place_bid``), so it shows in
 ``user_blockers`` with the other refusals, not here.
 
 Every signal comes back, a zero included, with a fixed paraphrase of what it means and one concrete
@@ -30,7 +32,12 @@ code writes (:data:`ACTION_PATTERNS`), and only the pattern's name and counts le
 from ``changed_fields`` keys, which are model field names. Superusers' own actions are left out of
 every signal except ``owner_fixed_it``, which is about them.
 
-**Every read is bounded** by ``days`` and :data:`MAX_ROWS` per table, and says when it stopped early.
+``rules_changed_back`` compares stored values, and ``history.changed_field_summary`` stores a foreign
+key's "from" as its pk and its "to" as its name, so a related setting is caught only once it returns to
+a value it was *set to* earlier in the window: the count is a floor. Redacted values never match.
+
+**Every read is bounded** by ``days`` (on indexed timestamps) and :data:`MAX_ROWS` per table, and says
+when it stopped early.
 """
 
 from __future__ import annotations
@@ -40,32 +47,42 @@ from collections import Counter, defaultdict
 from datetime import timedelta
 from typing import Any
 
+from django.db.models import Q
 from django.utils import timezone
 
+from auctions.history import REDACTED
 from auctions.palette_actions import DANGER_SAFE, Action, _error, _ok, _str
 
 #: The most rows any one table is read for one answer.
-MAX_ROWS = 50_000
+MAX_ROWS = 20_000
 #: A lot edited this many times in the window counts as edited over and over.
 REEDIT_TIMES = 3
 #: A lot deleted within this long of being added counts as added by mistake.
 DELETED_SOON = timedelta(days=1)
 #: Fields named per signal.
 TOP_FIELDS = 8
+#: A chat question younger than this hasn't had a fair chance to be answered.
+ANSWER_GRACE = timedelta(days=1)
+#: Abandoned-bid pairs looked up per query.
+PAIRS_PER_QUERY = 500
 
 #: What our own code writes into ``AuctionHistory.action``, matched from the start. Only the name of the
 #: pattern, and a lot number used to pair rows, ever leave this module.
 ACTION_PATTERNS = {
     "sale_undone": re.compile(r"^Cleared the winner on lot "),
-    "sale_forced": re.compile(r"^Ignored errors and set lot "),
+    # selling.py writes two spaces here ("set " + " lot").
+    "sale_forced": re.compile(r"^Ignored errors and set\s+lot "),
     "lot_edited": re.compile(r"^Edited lot (?P<lot>\S+?):?(?: |$)"),
     "lot_added": re.compile(r"^Added lot (?P<lot>\S+)"),
     "lot_deleted": re.compile(r"^Deleted lot (?P<lot>\S+)"),
     "adjustment_removed": re.compile(r"^Removed an adjustment from invoice"),
-    "invoices_moved": re.compile(r"^Set \d+ invoices from (?P<old>\w+) to (?P<new>\w+)"),
+    # services.remove_bid's row, and the palette's ("Removed a bid of $5 on lot 12 ...").
+    "bid_removed": re.compile(r"^Removed a bid (?:of \S+ )?on lot "),
 }
-#: Invoice stages in order, by the words the bulk action writes. Moving left is sending invoices back.
-INVOICE_STAGES = {"open": 0, "ready": 1, "paid": 2}
+#: Invoice stages in order. Moving left is sending an invoice back. The bulk actions only move forward;
+#: ``InvoicePaid`` (the button and the palette) stores the move in ``changed_fields["status"]``.
+INVOICE_STAGES = {"DRAFT": 0, "UNPAID": 1, "PAID": 2}
+INVOICE_LABELS = {"DRAFT": "open", "UNPAID": "ready", "PAID": "paid"}
 
 #: The paraphrase and the next step for every signal, so a quiet signal still says what it would mean.
 ORGANIZER_SIGNALS: dict[str, tuple[str, str]] = {
@@ -100,9 +117,9 @@ ORGANIZER_SIGNALS: dict[str, tuple[str, str]] = {
         "or discount-versus-charge is easy to get wrong.",
     ),
     "invoices_sent_back": (
-        "Invoices were moved back a stage in bulk (paid to ready or open, ready to open).",
-        "Check what the bulk invoice actions do next to each other (auctions/views/bulk_actions.py); "
-        "suggest_feature a confirm or an undo where the wrong button sits close to the right one.",
+        "An invoice was moved back a stage (paid to ready or open, ready to open).",
+        "Check the invoice status buttons (invoice_buttons.html, views/ajax.py InvoicePaid): a paid invoice "
+        "reopened usually means it was marked paid too early; suggest_feature a confirm or a clearer label.",
     ),
     "owner_fixed_it": (
         "A site owner changed an auction somebody else created: the organizer needed a hand.",
@@ -152,12 +169,13 @@ BUYER_SIGNALS: dict[str, tuple[str, str]] = {
         "unclear: suggest_feature to reword it.",
     ),
     "bid_removed": (
-        "A bid was removed after it was placed (by the bidder, the seller or an organizer).",
-        "Removed bids are mistakes: suggest_feature for a clearer amount check before a bid is placed "
-        "if most removals are within minutes of the bid.",
+        "A bid was removed after it was placed, by the bidder or by somebody running the auction.",
+        "Removals by the bidder are usually a mistyped amount: suggest_feature for a clearer amount check "
+        "before the bid is placed. Removals by somebody else are a seller or organizer fixing it for them.",
     ),
     "question_unanswered": (
-        "Somebody asked about a lot in its chat and neither its seller nor the organizer answered in the window.",
+        "Somebody asked about a lot in its chat and neither its seller nor anybody running the auction "
+        "answered within a day.",
         "suggest_feature to make sure the seller is told (LotNotifications, chat email), or write help "
         "on how sellers see questions.",
     ),
@@ -238,7 +256,7 @@ def _history_signals(since, auction) -> tuple[list[dict[str, Any]], bool]:
     edit_people: dict[tuple, set] = defaultdict(set)
     edit_fields: dict[tuple, Counter] = defaultdict(Counter)
     added: dict[tuple, Any] = {}
-    first_value: dict[tuple, Any] = {}
+    values_seen: dict[tuple, list] = {}
     changed_back_fields: Counter = Counter()
     owner_areas: Counter = Counter()
     sent_back: Counter = Counter()
@@ -264,23 +282,26 @@ def _history_signals(since, auction) -> tuple[list[dict[str, Any]], bool]:
             posted = added.pop((auction_id, match["lot"]), None)
             if posted and when - posted <= DELETED_SOON:
                 hit("lot_deleted_soon", auction_id, user_id)
-        elif match := ACTION_PATTERNS["invoices_moved"].match(action):
-            old, new = INVOICE_STAGES.get(match["old"].lower()), INVOICE_STAGES.get(match["new"].lower())
+        status = changed.get("status") if applies_to == "INVOICES" and isinstance(changed, dict) else None
+        if isinstance(status, dict):
+            old, new = INVOICE_STAGES.get(status.get("from")), INVOICE_STAGES.get(status.get("to"))
             if old is not None and new is not None and new < old:
                 hit("invoices_sent_back", auction_id, user_id)
-                sent_back[f"{match['old'].lower()} to {match['new'].lower()}"] += 1
+                sent_back[f"{INVOICE_LABELS[status['from']]} to {INVOICE_LABELS[status['to']]}"] += 1
         if applies_to == "RULES" and isinstance(changed, dict):
             for field, change in changed.items():
                 if not isinstance(change, dict):
                     continue
                 key = (auction_id, field)
-                if key not in first_value:
-                    first_value[key] = change.get("from")
-                elif change.get("to") == first_value[key]:
+                to = change.get("to")
+                earlier = values_seen.setdefault(key, [change.get("from")])
+                if to != REDACTED and to in earlier:
                     hit("rules_changed_back", auction_id, user_id)
                     changed_back_fields[field] += 1
-                    # Counted once per setting until it is changed again.
-                    first_value[key] = change.get("to")
+                    # Counted once per return; the trail starts again from here.
+                    values_seen[key] = [to]
+                else:
+                    earlier.append(to)
     reedit_fields: Counter = Counter()
     for key, count in edits.items():
         if count >= REEDIT_TIMES:
@@ -371,28 +392,26 @@ def _device_signals(since, auction) -> tuple[list[dict[str, Any]], bool]:
         ),
     ]
 
-    # A print job names no auction, so it is only counted when no auction was asked for.
-    jobs = RemotePrintJob.objects.filter(
-        created_at__gte=since,
-        status__in=(
-            RemotePrintJob.STATUS_FAILED,
-            RemotePrintJob.STATUS_UNREACHABLE,
-        ),
-    ).exclude(user__is_superuser=True)
-    rows, cut = ([], False) if auction else _capped(jobs, ("user_id", "status"), "-created_at")
-    stopped |= cut
-    statuses = Counter(status for _user, status in rows)
-    signals.append(
-        _signal(
-            "print_failed",
-            ORGANIZER_SIGNALS,
-            len(rows),
-            set(),
-            {_person(user) for user, _status in rows},
-            statuses=dict(statuses),
-            note="Print jobs name no auction." if rows else "",
+    # A print job names no auction, so with one auction asked for it isn't measured at all, rather than
+    # reported quiet.
+    if not auction:
+        jobs = RemotePrintJob.objects.filter(
+            created_at__gte=since,
+            status__in=(RemotePrintJob.STATUS_FAILED, RemotePrintJob.STATUS_UNREACHABLE),
+        ).exclude(user__is_superuser=True)
+        rows, cut = _capped(jobs, ("user_id", "status"), "-created_at")
+        stopped |= cut
+        signals.append(
+            _signal(
+                "print_failed",
+                ORGANIZER_SIGNALS,
+                len(rows),
+                set(),
+                {_person(user) for user, _status in rows},
+                statuses=dict(Counter(status for _user, status in rows)),
+                note="Print jobs name no auction." if rows else "",
+            )
         )
-    )
 
     voice = VoiceCommandLog.objects.filter(createdon__gte=since).exclude(user__is_superuser=True)
     if auction:
@@ -464,7 +483,7 @@ def organizer_struggles(request, params: dict[str, Any]) -> dict[str, Any]:
 def buyer_struggles(request, params: dict[str, Any]) -> dict[str, Any]:
     """Struggle signals from bidding and selling: bids not placed, bids removed, questions unanswered."""
     from auctions.friction_models import AbandonedBid
-    from auctions.models import Bid, LotHistory
+    from auctions.models import AuctionHistory, AuctionTOS, Bid, LotHistory
 
     auction, problem = _auction(params)
     if problem:
@@ -480,13 +499,15 @@ def buyer_struggles(request, params: dict[str, Any]) -> dict[str, Any]:
     rows, cut = _capped(abandoned, ("lot_id", "lot__auction_id", "user_id", "stage", "updatedon"), "-updatedon")
     stopped |= cut
     last_bid: dict[tuple, Any] = {}
-    if rows:
-        # Whether each of them bid on that lot after giving up, live bids or removed ones.
-        bids = Bid.objects.filter(
-            lot_number_id__in={row[0] for row in rows},
-            user_id__in={row[2] for row in rows},
-            last_bid_time__gte=since,
-        ).values_list("lot_number_id", "user_id", "last_bid_time")[: MAX_ROWS * 2]
+    pairs = sorted({(row[0], row[2]) for row in rows})
+    for start in range(0, len(pairs), PAIRS_PER_QUERY):
+        # Only the (lot, person) pairs that gave up, live bids or removed ones.
+        match = Q()
+        for lot_id, user_id in pairs[start : start + PAIRS_PER_QUERY]:
+            match |= Q(lot_number_id=lot_id, user_id=user_id)
+        bids = Bid.objects.filter(match, last_bid_time__gte=since).values_list(
+            "lot_number_id", "user_id", "last_bid_time"
+        )
         for lot_id, user_id, when in bids:
             key = (lot_id, user_id)
             last_bid[key] = max(when, last_bid.get(key, when))
@@ -511,19 +532,28 @@ def buyer_struggles(request, params: dict[str, Any]) -> dict[str, Any]:
             )
         )
 
-    removed = Bid.objects.filter(is_deleted=True, bid_time__gte=since).exclude(user__is_superuser=True)
+    # Read off the auction's history, not Bid.is_deleted: bans, deactivated lots and account merges also
+    # set that, and none of them is somebody struggling.
+    removals = AuctionHistory.objects.filter(
+        timestamp__gte=since, applies_to="LOTS", action__startswith="Removed a bid "
+    ).exclude(user__is_superuser=True)
     if auction:
-        removed = removed.filter(lot_number__auction=auction)
-    rows, cut = _capped(removed, ("lot_number__auction_id", "user_id", "lot_number_id"), "-bid_time")
+        removals = removals.filter(auction=auction)
+    rows, cut = _capped(removals, ("auction_id", "user_id", "action", "changed_fields"), "-timestamp")
     stopped |= cut
+    rows = [row for row in rows if ACTION_PATTERNS["bid_removed"].match(row[2] or "")]
+    by = Counter(
+        ((fields or {}).get("bid") or {}).get("from", "someone else") if isinstance(fields, dict) else "someone else"
+        for _a, _u, _action, fields in rows
+    )
     signals.append(
         _signal(
             "bid_removed",
             BUYER_SIGNALS,
             len(rows),
-            {a for a, _u, _l in rows},
-            {_person(u) for _a, u, _l in rows},
-            lots=len({lot for _a, _u, lot in rows}),
+            {a for a, *_r in rows},
+            {_person(u) for _a, u, *_r in rows},
+            removed_by=dict(by),
         )
     )
 
@@ -531,24 +561,44 @@ def buyer_struggles(request, params: dict[str, Any]) -> dict[str, Any]:
     if auction:
         chat = chat.filter(lot__auction=auction)
     rows, cut = _capped(
-        chat, ("lot_id", "lot__auction_id", "lot__user_id", "lot__auction__created_by_id", "user_id"), "timestamp"
+        chat,
+        (
+            "lot_id",
+            "lot__auction_id",
+            "lot__user_id",
+            "lot__auctiontos_seller__user_id",
+            "lot__auction__created_by_id",
+            "user_id",
+            "user__is_superuser",
+            "timestamp",
+        ),
+        "timestamp",
     )
     stopped |= cut
+    running: dict[Any, set] = defaultdict(set)
+    for auction_id, user_id in AuctionTOS.objects.filter(
+        auction_id__in={row[1] for row in rows if row[1]}, is_admin=True, user__isnull=False
+    ).values_list("auction_id", "user_id"):
+        running[auction_id].add(user_id)
     waiting: dict[int, tuple] = {}
-    for lot_id, auction_id, seller_id, organizer_id, user_id in rows:
-        # The seller or the auction's organizer saying anything answers it. A seller with no account
-        # can't see the chat at all, so their lots' questions wait unless the organizer steps in.
-        if user_id and user_id in (seller_id, organizer_id):
+    for lot_id, auction_id, seller_id, tos_seller_id, organizer_id, user_id, is_superuser, when in rows:
+        if not user_id:
+            continue
+        # The seller (by account or by the auction's own record of them), the organizer, an auction admin
+        # or the site owner saying anything answers it.
+        if is_superuser or user_id in (seller_id, tos_seller_id, organizer_id) or user_id in running[auction_id]:
             waiting.pop(lot_id, None)
-        elif user_id and lot_id not in waiting:
-            waiting[lot_id] = (auction_id, user_id)
+        elif lot_id not in waiting:
+            waiting[lot_id] = (auction_id, user_id, when)
+    cutoff = timezone.now() - ANSWER_GRACE
+    waiting = {lot: row for lot, row in waiting.items() if row[2] <= cutoff}
     signals.append(
         _signal(
             "question_unanswered",
             BUYER_SIGNALS,
             len(waiting),
-            {a for a, _u in waiting.values() if a},
-            {_person(u) for _a, u in waiting.values()},
+            {a for a, _u, _w in waiting.values() if a},
+            {_person(u) for _a, u, _w in waiting.values()},
             unit="lots",
         )
     )

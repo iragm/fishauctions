@@ -128,7 +128,10 @@ _AMOUNT = re.compile(r"[$]?\d[\d,]*(?:\.\d+)?")
 def bid_reason(message: str) -> str:
     """``"You have to bid at least $12"`` -> ``"You have to bid at least <n>"``: our wording, nothing typed."""
     text = str(message or "").split(":", 1)[0]
-    return " ".join(_AMOUNT.sub("<n>", text).split())[:150]
+    text = _AMOUNT.sub("<n>", text)
+    # "1 minute" and "5 minutes" are the same refusal.
+    text = re.sub(r"(<n> (?:second|minute|hour|day|week|bid|lot))s\b", r"\1", text)
+    return " ".join(text.split())[:150]
 
 
 def record_refused_bid(request, message: str):

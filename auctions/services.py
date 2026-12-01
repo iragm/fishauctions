@@ -1797,9 +1797,11 @@ def propagate_contact_info(user, userdata, *, acting_user=None):
     return told
 
 
-def remove_bid(bid):
+def remove_bid(bid, by=None):
     """Take a bid back: the page's ``BidDelete`` and the palette's ``remove_bid`` share this, so the lot ends
     up the same whichever did it.
+
+    ``by`` (the person removing it) writes the auction's history row; the palette writes its own.
 
     A lot that already ended (a buy-now, or bids closing before the auction) is reopened with no winner,
     and every bid row that bidder has on it goes, not just the highest. The palette used to delete only
@@ -1827,4 +1829,12 @@ def remove_bid(bid):
         lot.save()
     bid.delete()
     Bid.objects.exclude(is_deleted=True).filter(user=bid.user, lot_number=lot).update(is_deleted=True)
+    if by is not None and lot.auction:
+        lot.auction.create_history(
+            applies_to="LOTS",
+            action=f"Removed a bid on lot {lot.lot_number_display}",
+            user=by,
+            # buyer_struggles tells a bidder taking back their own bid from somebody else removing it.
+            changed_fields={"bid": {"from": "bidder" if by == bid.user else "someone else", "to": "removed"}},
+        )
     return lot

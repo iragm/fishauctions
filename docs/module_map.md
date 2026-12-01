@@ -91,7 +91,7 @@ this only quotes its opening sentence.
 - **`bidding.py`** (441 lines)
   Bidding logic for lots.
   `check_bidding_permissions`, `reset_lot_end_time`, `bid_on_lot`, `place_bid_and_broadcast`
-- **`blockers.py`** (282 lines)
+- **`blockers.py`** (285 lines)
   Record every wall a person hits that no other table sees, so the weekly blocker review can act on it.
 - **`brevo.py`** (573 lines)
   One-way Django -> Brevo sync for clubs, built like auctions/mailchimp.py.
@@ -177,7 +177,7 @@ this only quotes its opening sentence.
 - **`free_text_usage.py`** (212 lines)
   What clubs type into invoice adjustment notes and custom lot fields, grouped by common terms.
   `Row`, `Group`, `phrase`, `terms`, `group_by_term`, `top_terms`, `section`, `adjustments`, `custom_fields`
-- **`friction_models.py`** (143 lines)
+- **`friction_models.py`** (144 lines)
   Where people get stuck: one row per rejected form submission.
   `FormFailure`, `AbandonedBid`, `Blocker`
 - **`geocoding.py`** (67 lines)
@@ -223,7 +223,7 @@ this only quotes its opening sentence.
 - **`model_caching.py`** (79 lines)
   ``@cached_property`` on a model, and the invalidation that makes it safe.
   `InvalidatesRelatedCache`, `CachedPropertiesMixin`
-- **`models.py`** (15997 lines)
+- **`models.py`** (16004 lines)
   The database: 80 models, mostly in one file because 29 of them form a single dependency cycle
 - **`moderation_admin.py`** (175 lines)
   The Django admin for the moderation queue: reports, copyright notices, strikes, and library documents.
@@ -243,7 +243,7 @@ this only quotes its opening sentence.
 - **`notifications.py`** (317 lines)
   Email to mobile-push routing.
   `push_configured`, `user_prefers_push`, `user_has_app_push`, `notify_user`, `notify_running_total`, `send_fcm_message`, `send_fcm_data_message`
-- **`palette_actions.py`** (17310 lines)
+- **`palette_actions.py`** (17314 lines)
   The things the command palette's assist, and ``/mcp/``, are allowed to do.
 - **`palette_assist.py`** (2319 lines)
   Natural-language orchestration for the command palette.
@@ -279,7 +279,7 @@ this only quotes its opening sentence.
   `SampleResult`, `load_fixture`, `auction_has_lots`, `offer_sample_data`, `scaled_price`, `load_sample_data`
 - **`serializers.py`** (871 lines)
   DRF serializers for the club API.
-- **`services.py`** (1830 lines)
+- **`services.py`** (1840 lines)
   Operations that are the same whoever asks: web page, API, app or assistant.
 - **`session_store.py`** (54 lines)
   ``cached_db`` sessions that fall back to the database on a Redis stall and leave Redis after two weeks idle.
@@ -810,7 +810,7 @@ this only quotes its opening sentence.
 - **`test_structured_data.py`** (63 lines)
   The auction page's schema.org Event (``auctions/structured_data.py``): the fields Google asks for.
   `AuctionEventTests`
-- **`test_struggles.py`** (173 lines)
+- **`test_struggles.py`** (211 lines)
   ``organizer_struggles`` and ``buyer_struggles`` (:mod:`auctions.mcp.admin_struggles`), and refused bids as blockers.
   `StruggleTestCase`, `OrganizerTests`, `BuyerTests`, `RefusedBidTests`
 - **`test_support.py`** (57 lines)
@@ -1056,7 +1056,7 @@ The site's Model Context Protocol server, and the tool catalogue behind it.
   Eighteen reports on ``/mcp/admin/`` that each settle one growth decision, read-only and with nobody named.
 - **`admin_species.py`** (1100 lines)
   The species list's upkeep on ``/mcp/admin/``: five reads, and nine changes only a proposal makes.
-- **`admin_struggles.py`** (605 lines)
+- **`admin_struggles.py`** (655 lines)
   Where people struggle, read out of what auctions already record: two reads on ``/mcp/admin/``.
   `organizer_struggles`, `buyer_struggles`
 - **`auth.py`** (410 lines)
@@ -1199,7 +1199,7 @@ Every view on the site, split by the part of it the view belongs to.
 - **`admin_checklist.py`** (1053 lines)
   The admin setup checklist: the one page that says what a new site still needs.
   `AdminSetupChecklistView`
-- **`ajax.py`** (883 lines)
+- **`ajax.py`** (886 lines)
   The small endpoints pages call: POST targets, HTMx fragments and moderation actions.
 - **`auction_admin.py`** (1292 lines)
   Setting an auction up and running the room: pickup locations, users, check-in.

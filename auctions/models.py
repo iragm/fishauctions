@@ -6873,14 +6873,15 @@ class Auction(CachedPropertiesMixin, models.Model):
                 to_deal.append(lot)
         Lot.objects.bulk_update(to_deal, ["custom_random", "label_needs_reprinting"], batch_size=500)
 
-    def create_history(self, applies_to, action="Edited", user=None, form=None):
+    def create_history(self, applies_to, action="Edited", user=None, form=None, changed_fields=None):
         """Record auction history. ``applies_to``: RULES, USERS, INVOICES, LOTS, STATS; ``user`` is the actor
-        or None; ``form`` supplies changed data.
+        or None; ``form`` supplies changed data, or ``changed_fields`` (``{field: {"from", "to"}}``) when
+        there is no form.
         """
         # Don't create history if the auction hasn't been saved yet
         if not self.pk:
             return
-        changed_fields = history.changed_field_summary(form)
+        changed_fields = history.changed_field_summary(form) if form or not changed_fields else changed_fields
         if form:
             action += " "
             for field_name in form.changed_data:
@@ -14015,6 +14016,8 @@ class LotHistory(models.Model):
         verbose_name_plural = "Chat history"
         verbose_name = "Chat history"
         ordering = ["timestamp"]
+        # organizer_struggles and buyer_struggles read a window of days.
+        indexes = [models.Index(fields=["timestamp"], name="lothistory_timestamp")]
 
 
 class AuctionHistory(models.Model):
@@ -14040,6 +14043,10 @@ class AuctionHistory(models.Model):
             ("STATS", "Stats"),
         ),
     )
+
+    class Meta:
+        # organizer_struggles reads a window of days across every auction.
+        indexes = [models.Index(fields=["timestamp"], name="auctionhistory_timestamp")]
 
     def __str__(self):
         if self.user:
