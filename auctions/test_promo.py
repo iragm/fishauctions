@@ -129,6 +129,20 @@ class PromoPhotoTests(StandardTestCase):
             self._sold_lot(seller, seller.username)
         self.assertEqual(self._counted(), [])
 
+    @override_settings(WEBSITE_FOCUS="fish")
+    def test_the_hero_quotes_lots_sold_and_the_share_of_clubs(self):
+        counted = {"lots": 51291, "lots_sold": 46000, "club_share": 27}
+        with patch("auctions.help_stats.site_stats", return_value=counted):
+            response = self.client.get(reverse("promo"))
+        self.assertContains(response, "46,000 lots sold here in the last three years")
+        self.assertContains(response, ">27% of North America")
+        with patch("auctions.help_stats.site_stats", return_value={"lots": 51291}):
+            response = self.client.get(reverse("promo"))
+        self.assertContains(response, "51,291 lots auctioned here in the last three years.")
+        with override_settings(WEBSITE_FOCUS="birds"), patch("auctions.help_stats.site_stats", return_value=counted):
+            response = self.client.get(reverse("promo"))
+        self.assertNotContains(response, "freshwater fish clubs")
+
     def test_the_page_never_counts_them(self):
         with patch("auctions.help_stats._promo_photos") as count, patch("auctions.help_stats.request_refresh"):
             self.client.get(reverse("home"))

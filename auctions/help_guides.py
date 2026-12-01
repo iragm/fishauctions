@@ -186,6 +186,13 @@ GROUPS = (
                 "Asking local businesses to donate, and keeping track of who said yes.",
             ),
             Guide(
+                "fishkeeping-hobby",
+                "How big is the fishkeeping hobby?",
+                "bi-globe-americas",
+                "How many Americans keep fish, how many belong to a fish club, and how long club members stay, from club auction data.",
+                fish_only=True,
+            ),
+            Guide(
                 "club-money",
                 "Club money",
                 "bi-cash-coin",

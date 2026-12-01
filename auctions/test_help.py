@@ -11,7 +11,17 @@ from django.utils.html import escape
 
 from auctions import help_guides, palette_actions, palette_routes
 from auctions.field_adoption import FieldAdoption
-from auctions.models import Auction, AuctionTOS, Club, ClubMember, Lot, LotImage, MobileDevice, User
+from auctions.models import (
+    Auction,
+    AuctionTOS,
+    Club,
+    ClubMember,
+    Lot,
+    LotImage,
+    MobileDevice,
+    PickupLocation,
+    User,
+)
 from auctions.test_support import isolated_cache
 from auctions.tests import StandardTestCase
 
@@ -563,6 +573,92 @@ class HelpStatsTests(StandardTestCase):
         facts = _site_stats(min_lots=1)
         self.assertIn("online_unsold", facts)
         self.assertEqual(_site_stats(min_lots=10**6), {})
+
+    def test_club_reach_counts_north_american_freshwater_clubs_that_sold_lots(self):
+        from auctions.help_stats import _club_reach
+        from auctions.models import GeneralInterest
+
+        freshwater = GeneralInterest.objects.create(name="Freshwater fish")
+        reef = GeneralInterest.objects.create(name="Saltwater")
+
+        def club(name, latitude, longitude, interest=None):
+            made = Club.objects.create(
+                name=name, latitude=latitude, longitude=longitude, outreach_stage=Club.LISTED, active=True
+            )
+            if interest:
+                made.interests.add(interest)
+            return made
+
+        def auction(title, for_club, emails=(), sold=True):
+            made = Auction.objects.create(
+                created_by=self.user, title=title, club=for_club, date_start=timezone.now() - datetime.timedelta(days=5)
+            )
+            location = PickupLocation.objects.create(name="hall", auction=made, pickup_time=timezone.now())
+            for number, email in enumerate(emails):
+                tos = AuctionTOS.objects.create(
+                    auction=made,
+                    pickup_location=location,
+                    email=email,
+                    name="Typed in",
+                    bidder_number=str(700 + number),
+                )
+                Lot.objects.create(
+                    lot_name="sold",
+                    auction=made,
+                    auctiontos_seller=tos,
+                    quantity=1,
+                    winning_price=5 if sold else None,
+                    auctiontos_winner=tos if sold else None,
+                    active=False,
+                )
+            return made
+
+        before = _club_reach(min_clubs=0)["people_ever"]
+        ran = club("Ran one", 44.5, -73.2, freshwater)
+        club("Never ran one", 40.0, -75.0, freshwater)
+        club("No interests", 39.0, -77.0)
+        tried = club("Only a test", 42.0, -71.0, freshwater)
+        quiet = club("Sold nothing", 43.0, -72.0, freshwater)
+        # The fixture's sold lot: one seller and one buyer, both with accounts.
+        self.online_auction.club = ran
+        self.online_auction.save()
+        auction("Spring auction", ran, ["Typed@Example.com", "   "])
+        auction("Fall auction", club("Reef only", 41.0, -74.0, reef), ["typed@example.com "])
+        auction("Abroad", club("Overseas", 52.0, -1.0, freshwater), ["abroad@example.com"])
+        auction("Test auction", tried, ["tester@example.com"])
+        auction("Swap meet", quiet, ["nothing@example.com"], sold=False)
+        auction("No club at all", None, ["noclub@example.com"])
+
+        facts = _club_reach(min_clubs=1)
+        # Ran one, Never ran one, No interests, Only a test and Sold nothing; not the reef or overseas club.
+        self.assertEqual(facts["club_directory"], 5)
+        self.assertEqual(facts["clubs_here"], 1)
+        self.assertEqual(facts["clubs_this_year"], 1)
+        self.assertEqual(facts["club_share"], 20)
+        # Two accounts, the typed email once (twice, in two cases), and the overseas buyer.
+        self.assertEqual(facts["people_this_year"], 4)
+        # Every club's typed-in emails, once each: not the blank one, nor the auction with no club.
+        self.assertEqual(facts["people_ever"], before + 4)
+        self.assertNotIn("club_share", _club_reach(min_clubs=6))
+
+    @override_settings(WEBSITE_FOCUS="fish")
+    def test_the_hobby_guide_quotes_the_counts_and_reads_without_them(self):
+        guide = help_guides.GUIDES["fishkeeping-hobby"]
+        counted = {
+            "club_share": 27,
+            "clubs_here": 48,
+            "club_directory": 178,
+            "clubs_this_year": 31,
+            "people_ever": 6500,
+        }
+        with patch("auctions.help_stats.site_stats", return_value=counted):
+            response = self.client.get(guide.url)
+        self.assertContains(response, "48</strong> of the 178 freshwater fish clubs")
+        self.assertContains(response, "about 43% as many as belong to every US fish club")
+        with patch("auctions.help_stats.site_stats", return_value={}):
+            response = self.client.get(guide.url)
+        self.assertContains(response, "About 11 million American households keep fish.")
+        self.assertNotContains(response, "freshwater fish clubs we know of")
 
     def test_watchers_are_people_in_promoted_online_auctions(self):
         from auctions.help_stats import _watchers

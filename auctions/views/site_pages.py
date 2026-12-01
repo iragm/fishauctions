@@ -310,6 +310,9 @@ class PromoSite(TemplateView):
         context = super().get_context_data(**kwargs)
         context["photos"] = promo_lot_photos()
         context["site"] = help_stats.site_stats()
+        hobby = help_guides.GUIDES["fishkeeping-hobby"]
+        # The share of fish clubs is only quoted on the fish site, where the guide that explains it is.
+        context["hobby_guide"] = hobby if hobby.shown else None
         return context
 
 

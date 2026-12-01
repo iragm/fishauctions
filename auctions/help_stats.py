@@ -200,6 +200,7 @@ def _site_stats(min_lots: int = MIN_LOTS) -> dict:
     n_all, sold_all, _ = combined()
     if n_all >= min_lots:
         facts["lots"] = n_all
+        facts["lots_sold"] = sold_all
     photo_n, photo_sold, photo_avg = combined(photo=True)
     bare_n, bare_sold, bare_avg = combined(photo=False)
     if photo_n >= min_lots and bare_n >= min_lots:
@@ -254,6 +255,90 @@ def _site_stats(min_lots: int = MIN_LOTS) -> dict:
     facts.update(_watchers(min_lots))
     facts.update(_voice(min_lots))
     facts.update(_invoice_opening(min_lots))
+    if n_all >= min_lots:
+        # Only a site with enough sales to quote is one whose reach is worth quoting.
+        facts.update(_club_reach())
+    return facts
+
+
+#: Interests that make a club an auction-running kind of club. Reef and koi clubs rarely run auctions, so
+#: the share the promo page quotes is of freshwater and plant clubs (Ira, 2026-12-01). A club with no
+#: interests at all counts too: most of those are general aquarium societies.
+FRESHWATER_INTERESTS = ("Freshwater fish", "Plants")
+#: North America, as a box from Panama and the Caribbean north, Alaska to Newfoundland. Clubs with no
+#: pin are in neither count.
+NORTH_AMERICA = {"latitude__range": (7, 72), "longitude__range": (-170, -52)}
+#: The fewest clubs, or people, a count of them is quoted from.
+MIN_CLUBS = 20
+
+
+def _club_reach(min_clubs: int = MIN_CLUBS) -> dict:
+    """The "how big is the hobby" guide's counts, also quoted on the promo page.
+
+    ``club_directory``: North American freshwater clubs, those listed in the directory and those that sold
+    lots here. ``clubs_here``: the ones that have run an auction here that sold at least one lot and isn't
+    named like a test (``club_health.is_test_auction``), ``clubs_this_year`` the ones that did in the last
+    year, and ``club_share`` the first as a percent of the directory. ``people_this_year``: different
+    people who bought or sold a lot at such an auction in the last year, one per account, else per email.
+    ``people_ever``: accounts with a verified email, plus emails clubs typed into their auctions that have
+    no account.
+    """
+    from auctions.club_health import is_test_auction
+    from auctions.models import Auction, AuctionTOS, Club, Lot, User
+
+    now = timezone.now()
+    year_ago = now - datetime.timedelta(days=365)
+    sold_lots = Lot.objects.filter(
+        is_deleted=False, banned=False, winning_price__isnull=False, auctiontos_winner__isnull=False
+    )
+    auctions = (
+        Auction.objects.filter(club__isnull=False, is_deleted=False, date_start__lte=now)
+        .filter(Exists(sold_lots.filter(auction=OuterRef("pk"))))
+        .only("pk", "slug", "title", "club_id", "date_start")
+    )
+    real = [auction for auction in auctions if not is_test_auction(auction)]
+    ran = {auction.club_id for auction in real}
+    ran_this_year = {auction.club_id for auction in real if auction.date_start >= year_ago}
+    freshwater = Q(interests__name__in=FRESHWATER_INTERESTS) | Q(interests__isnull=True)
+    listed = Q(active=True, outreach_stage=Club.LISTED)
+    directory = set(
+        Club.objects.filter(**NORTH_AMERICA)
+        .filter(freshwater)
+        .filter(listed | Q(pk__in=ran))
+        .values_list("pk", flat=True)
+        .distinct()
+    )
+    facts: dict = {}
+    if len(directory) >= min_clubs:
+        here = ran & directory
+        facts["clubs_here"] = len(here)
+        facts["clubs_this_year"] = len(ran_this_year & directory)
+        facts["club_directory"] = len(directory)
+        facts["club_share"] = _pct(len(here), len(directory))
+
+    this_year = sold_lots.filter(auction_id__in=[auction.pk for auction in real if auction.date_start >= year_ago])
+    people = set()
+    for side in ("auctiontos_winner", "auctiontos_seller"):
+        for user_id, email in this_year.values_list(f"{side}__user_id", f"{side}__email").order_by():
+            if user_id:
+                people.add(("user", user_id))
+            elif email and email.strip():
+                people.add(("email", email.strip().lower()))
+    if len(people) >= min_clubs:
+        facts["people_this_year"] = len(people)
+
+    accounts = User.objects.filter(is_active=True, emailaddress__verified=True).distinct().count()
+    typed = {
+        email.strip().lower()
+        for email in AuctionTOS.objects.filter(user__isnull=True, auction__club__isnull=False)
+        .exclude(email__isnull=True)
+        .values_list("email", flat=True)
+        .distinct()
+        if email and email.strip()
+    }
+    ever = accounts + len(typed)
+    if ever >= min_clubs:
+        facts["people_ever"] = ever
     return facts
 
 
