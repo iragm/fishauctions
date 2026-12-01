@@ -1,0 +1,47 @@
+{% load help_tags %}
+{% comment %}See HELP.md for the voice. Ira's 2026-12-01 estimate of the size of the US fish hobby. The survey figures and the club estimates are fixed, as of December 2026; every number from this site is help.site, counted daily by help_stats._club_reach and _site_stats, and the sentence it sits in drops out when it isn't counted.{% endcomment %}
+<p>About 11 million American households keep fish. Around 15,000 people belong to a local fish club. Most club auction regulars come for a season or two, around a core that stays for years.</p>
+
+<h2 class="h5 mt-4" id="numbers">The numbers</h2>
+<div class="table-responsive">
+<table class="table table-sm">
+  <thead><tr><th>What</th><th>Best guess</th><th>Range</th></tr></thead>
+  <tbody>
+    <tr><th>US households with fish</th><td>11 million</td><td>3.5 to 12 million</td></tr>
+    <tr><th>Fishkeepers with several tanks, who breed and trade</th><td>1 million</td><td>0.5 to 2 million</td></tr>
+    <tr><th>Active local fish clubs in the US</th><td>260</td><td>200 to 350</td></tr>
+    <tr><th>People in those clubs</th><td>15,000</td><td>8,000 to 30,000</td></tr>
+    <tr><th>People a club knows</th><td>110</td><td>90 to 150</td></tr>
+    <tr><th>People who buy or sell at a monthly club auction</th><td>25</td><td>15 to 45</td></tr>
+  </tbody>
+</table>
+</div>
+<p>So about one fish-keeping household in 700 has someone in a club, and about one serious fishkeeper in 70.</p>
+
+<h2 class="h5 mt-4" id="this-site">What this site sees</h2>
+<ul>
+  {% if help.site.club_share %}<li><strong>{{ help.site.clubs_here }}</strong> of the {{ help.site.club_directory }} freshwater fish clubs we know of in North America have run an auction here ({{ help.site.club_share }}%), {{ help.site.clubs_this_year }} of them in the last year.</li>{% endif %}
+  {% if help.site.lots_sold %}<li><strong>{{ help.site.lots_sold|floatformat:"0g" }}</strong> lots sold here in the last three years.</li>{% endif %}
+  {% if help.site.people_ever %}<li><strong>{{ help.site.people_ever|floatformat:"0g" }}</strong> people have an account here or were added to a club's auction by email, about {% widthratio help.site.people_ever 15000 100 %}% as many as belong to every US fish club put together.</li>{% endif %}
+  {% if help.site.people_this_year %}<li><strong>{{ help.site.people_this_year|floatformat:"0g" }}</strong> people bought or sold at a club auction here in the last year.</li>{% endif %}
+</ul>
+
+<h2 class="h5 mt-4" id="turnover">Who keeps coming</h2>
+<p>One club's eleven monthly auctions, September 2025 to November 2026:</p>
+<ul>
+  <li>54 different people bought or sold. 22 of them came once.</li>
+  <li>12 came to half the meetings or more. They were about half of any one night's room.</li>
+  <li>Each meeting had 3 to 5 people there for the first time.</li>
+  <li>About half of each month's buyers and sellers had been there the month before.</li>
+</ul>
+{% tip %}The club's list of 110 is mostly people who came for a while and drifted off. They already know where you meet.{% endtip %}
+
+<h2 class="h5 mt-4" id="how">How these were worked out</h2>
+<ol>
+  <li><strong>Households</strong> are from the pet industry's own survey: <a href="https://americanpetproducts.org/news/from-bigger-tanks-to-stronger-bonds-fish-reptile-ownership-evolves-in-2025" rel="noopener">APPA, 2025</a>, 10 million freshwater and 2 million saltwater households. The vets' survey (<a href="https://atwork.avma.org/resources/reports-statistics/us-pet-ownership-statistics" rel="noopener">AVMA</a>, 2.7% of households) is the low end.</li>
+  <li><strong>Serious fishkeepers</strong> are assumed to be 5 to 15% of fish-keeping households. No survey asks.</li>
+  <li><strong>Clubs</strong> are counted from this site's <a href="{% url 'clubs' %}">club directory</a>, every website checked in November 2026, less national societies, plus a margin for clubs that are only on Facebook.</li>
+  <li><strong>People per club</strong> come from clubs that keep their member list here or upload it before each auction: their lists hold about 110 people, and 15 to 45 buy or sell on a meeting night. About 70 in between are taken as dues-paying members: 260 clubs of 70, less about 15% who belong to two clubs, is about 15,000.</li>
+  <li><strong>Who keeps coming</strong> counts invoices, so people who came and bought nothing are missing.</li>
+  <li><strong>This site's counts</strong> are recounted every day. They take in Canada and a few national societies, and leave out test auctions and auctions that sold nothing. A club counts as freshwater from the interests on its directory listing; reef and koi clubs rarely hold auctions.</li>
+</ol>

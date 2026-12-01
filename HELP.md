@@ -10,7 +10,8 @@ and what's left. Delete sections once they're done.
   `sitemap.xml`, footer/navbar/app-menu links, `/auctions/<slug>/help/` redirecting to the right
   guide, `search_help` (palette + MCP) searching the guides first, and `test_help.py` failing the
   build when a page or auction rule is in no guide.
-- **Guides:** nineteen: the eight planned, plus `mobile-app`, `payments` (Square and PayPal),
+- **Guides:** the eight planned, plus `fishkeeping-hobby` (the hobby-size estimate), `mobile-app`,
+  `payments` (Square and PayPal),
   `scanning`, `bagging-fish` (from the "Transporting fish" blog post) and `ai-agents`, and the club
   guides split out of `clubs`: `club-membership`, `club-email`, `club-events`,
   `breeder-award-programs`, `club-donations` and `club-money`. Every page, every auction rule and
