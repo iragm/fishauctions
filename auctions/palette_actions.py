@@ -6252,6 +6252,10 @@ def place_bid(request, params: dict[str, Any]) -> dict[str, Any]:
         return _error("A bid has to be more than nothing.")
 
     result = place_bid_and_broadcast(lot, user, amount)
+    if result.get("type") == "ERROR":
+        from . import blockers
+
+        blockers.record_refused_bid(request, result.get("message"))
     message = str(result.get("message") or "")
     if result.get("type") == "ERROR":
         # The lot page's own refusal, passed through.

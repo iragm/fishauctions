@@ -104,6 +104,7 @@ class AbandonedBid(models.Model):
 
     class Meta:
         constraints = [models.UniqueConstraint(fields=["lot", "user"], name="abandoned_bid_one_per_lot")]
+        indexes = [models.Index(fields=["updatedon"], name="abandonedbid_updatedon")]
 
     def __str__(self):
         return f"{self.user} on lot {self.lot_id}: {self.get_stage_display()}"

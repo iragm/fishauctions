@@ -599,6 +599,7 @@ class InvoicePaid(APIView):
         with transaction.atomic():
             invoice = get_object_or_404(Invoice.objects.select_for_update(), pk=invoice.pk)
             invoice.recalculate()
+            old_status = invoice.status
             invoice.status = new_status
             if run_at:
                 invoice.invoice_notification_due = run_at
@@ -633,6 +634,8 @@ class InvoicePaid(APIView):
                     applies_to="INVOICES",
                     action=f"Set invoice for {invoice.auctiontos_user.name} to {invoice.get_status_display()}",
                     user=user,
+                    # Codes, not labels: organizer_struggles reads moves back a stage off this.
+                    changed_fields={"status": {"from": old_status, "to": new_status}},
                 )
             except Exception:
                 logger.exception("create_history failed for invoice %s", invoice.pk)

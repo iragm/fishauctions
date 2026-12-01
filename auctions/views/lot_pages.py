@@ -1263,7 +1263,7 @@ class BidDelete(LoginRequiredMixin, DeleteView):
             history_message = secrets.choice(own_bid_removal_messages).format(user=self.request.user)
         else:
             history_message = f"{self.request.user} has removed {bid.user}'s bid"
-        remove_bid(bid)
+        remove_bid(bid, by=self.request.user)
         LotHistory.objects.create(lot=lot, user=self.request.user, message=history_message, changed_price=True)
         return HttpResponseRedirect(success_url)
 
