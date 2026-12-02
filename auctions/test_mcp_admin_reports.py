@@ -592,9 +592,10 @@ class BeforeSignInTests(Helpers):
     def new_person(self, name):
         return User.objects.create_user(name, f"{name}@example.com", "pw")
 
-    def arrived_then_signed_in(self, person, session, url, referrer="", source=""):
-        self.view(url, session=session, referrer=referrer, source=source)
-        self.view("/signup/", session=session)
+    def arrived_then_signed_in(self, person, session, url, referrer="", source="", minutes_ago=30):
+        self.view(url, session=session, referrer=referrer, source=source, minutes_ago=minutes_ago)
+        self.view("/signup/", session=session, minutes_ago=minutes_ago - 1)
+        User.objects.filter(pk=person.pk).update(date_joined=timezone.now() - datetime.timedelta(minutes=10))
         SignInStitch.objects.create(user=person, session_id=session)
         self.view("/", user=person)
 
@@ -613,13 +614,13 @@ class BeforeSignInTests(Helpers):
         rows = {row["user"]: row for row in result["per_account"]}
         self.assertEqual(
             (rows[seller.pk]["first_page"], rows[seller.pk]["came_from"], rows[seller.pk]["reason"]),
-            ("/auctions/*/lots/", "Google", "sold lots"),
+            ("/auctions/*/lots/", "Google", "added lots to sell"),
         )
         self.assertEqual(rows[payer.pk]["reason"], "a club had them on file before they signed up")
         self.assertEqual(rows[payer.pk]["first_page"], "/invoices/<n>/")
         self.assertNotIn("joined an auction", rows[payer.pk]["did"])
         self.assertEqual(
-            (rows[idle.pk]["reason"], rows[idle.pk]["first_page"]), ("nothing yet", "(not seen before sign-in)")
+            (rows[idle.pk]["reason"], rows[idle.pk]["first_page"]), ("nothing yet", admin_reports.NOT_SEEN)
         )
         self.assertGreaterEqual(result["traced_to_their_first_visit"], 2)
         text = json.dumps(result)
@@ -628,7 +629,7 @@ class BeforeSignInTests(Helpers):
 
     def test_the_earliest_stitched_visit_wins(self):
         person = self.new_person("two_browsers")
-        self.arrived_then_signed_in(person, "anon-first", "/clubs/", referrer="reefclub.example/forum")
+        self.arrived_then_signed_in(person, "anon-first", "/clubs/", referrer="reefclub.example/forum", minutes_ago=40)
         self.arrived_then_signed_in(person, "anon-later", "/lots/", referrer="Facebook")
         visit = admin_reports.first_visits_before_sign_in([person.pk])[person.pk]
         self.assertEqual(visit[1], "/clubs/")
@@ -666,3 +667,25 @@ class BeforeSignInTests(Helpers):
         funnel = self.run_report("signup_funnel")
         self.assertEqual(funnel["accounts_traced_to_their_first_visit"], 1)
         self.assertEqual(funnel["accounts_by_first_page"], [{"first_page": "/lots/<n>/*/", "accounts": 1}])
+
+    def test_a_later_sign_in_is_not_the_visit_that_led_to_the_account(self):
+        old_hand = self.new_person("long_time_member")
+        self.view("/about/", session="anon-years-later", referrer="Facebook", minutes_ago=5)
+        User.objects.filter(pk=old_hand.pk).update(date_joined=timezone.now() - datetime.timedelta(days=400))
+        SignInStitch.objects.create(user=old_hand, session_id="anon-years-later")
+        newcomer = self.new_person("phone_then_laptop")
+        self.arrived_then_signed_in(newcomer, "anon-laptop", "/clubs/", referrer="Google")
+        self.view("/lots/", session="anon-phone-after", referrer="Facebook")
+        SignInStitch.objects.create(user=newcomer, session_id="anon-phone-after")
+        found = admin_reports.first_visits_before_sign_in([old_hand.pk, newcomer.pk])
+        self.assertNotIn(old_hand.pk, found)
+        self.assertEqual(found[newcomer.pk][1], "/clubs/")
+
+    def test_a_campaign_link_is_named_for_its_campaign_and_never_shown_raw(self):
+        person = self.new_person("from_a_stray_link")
+        stray = "3f2a9c1e-1111-4222-8333-444455556666"
+        self.arrived_then_signed_in(person, "anon-stray", "/", source=stray)
+        result = self.run_report("new_accounts")
+        row = next(row for row in result["per_account"] if row["user"] == person.pk)
+        self.assertEqual(row["came_from"], "(a tracked link)")
+        self.assertNotIn(stray, json.dumps(result))

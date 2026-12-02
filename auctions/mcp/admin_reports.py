@@ -250,34 +250,69 @@ def _first_anonymous_views(session_ids) -> dict[str, tuple]:
     return found
 
 
-def first_visits_before_sign_in(user_ids) -> dict[int, tuple]:
-    """``{user_id: (date_start, url, referrer, source)}``: the earliest signed-out view in any session a
-    person was holding when they signed in (``SignInStitch``). Nobody is in it who never signed in from
-    a browser with a session, or who signed in before stitching began (``lifecycle.stitching_began``).
+#: A stitch counts as the sign-up's own sign-in when it was made this soon after the account: email
+#: verification is mandatory, so a password sign-up first signs in from the confirmation link.
+SIGN_UP_SIGN_IN = timedelta(days=7)
+
+
+def sign_up_sessions(user_ids) -> dict[int, set[str]]:
+    """``{user_id: {session keys}}``: the sessions each person signed in from around sign-up.
+
+    Only stitches made within :data:`SIGN_UP_SIGN_IN` of ``date_joined``: a later sign-in from another
+    browser is somebody already here, and for an account older than stitching there is nothing to find.
     """
     from auctions.models import SignInStitch
 
     ids = list(user_ids)
-    stitches: list[tuple[int, str]] = []
+    found: dict[int, set[str]] = defaultdict(set)
     for start in range(0, len(ids), 1000):
-        stitches += SignInStitch.objects.filter(user_id__in=ids[start : start + 1000]).values_list(
-            "user_id", "session_id"
-        )
-    firsts = _first_anonymous_views(session_id for _user_id, session_id in stitches)
+        for user_id, session_id, made, joined in SignInStitch.objects.filter(
+            user_id__in=ids[start : start + 1000]
+        ).values_list("user_id", "session_id", "createdon", "user__date_joined"):
+            if joined and made <= joined + SIGN_UP_SIGN_IN:
+                found[user_id].add(session_id)
+    return dict(found)
+
+
+def first_visits_before_sign_in(user_ids) -> dict[int, tuple]:
+    """``{user_id: (date_start, url, referrer, source)}``: the first page of the visit that led to each
+    account, the earliest signed-out view from before ``date_joined`` in a session the person signed in
+    from at sign-up (:func:`sign_up_sessions`). Nobody is in it who signed up before stitching began
+    (``lifecycle.stitching_began``) or from a browser that kept no session.
+    """
+    from django.contrib.auth.models import User
+
+    sessions = sign_up_sessions(user_ids)
+    joined = dict(User.objects.filter(pk__in=list(sessions)).values_list("pk", "date_joined"))
+    firsts = _first_anonymous_views(key for keys in sessions.values() for key in keys)
     found: dict[int, tuple] = {}
-    for user_id, session_id in stitches:
-        view = firsts.get(session_id)
-        if view and (user_id not in found or view[0] < found[user_id][0]):
-            found[user_id] = view
+    for user_id, keys in sessions.items():
+        for key in keys:
+            view = firsts.get(key)
+            if not view or view[0] > joined[user_id]:
+                continue
+            if user_id not in found or view[0] < found[user_id][0]:
+                found[user_id] = view
     return found
 
 
-def came_from(source: str, referrer: str, own: str) -> str:
-    """How one view arrived: its tracked-link label, else its referrer's site, else ``(direct)``."""
+def source_labels(sources) -> dict[str, str]:
+    """Labels for tracked-link sources, a campaign's uuid named for its campaign (``PageView.source_labels``)."""
+    from auctions.models import PageView
+
+    return PageView.source_labels(sorted({source for source in sources if source}))
+
+
+def came_from(source: str, referrer: str, own: str, labels: dict[str, str]) -> str:
+    """How one view arrived: its tracked-link label, else its referrer's site, else ``(direct)``. A uuid
+    that names no campaign is never shown: it was minted for one person."""
     from auctions.models import PageView
 
     if source and source not in PageView.INTERNAL_SOURCES:
-        return PageView.SOURCE_LABELS.get(source) or fence(source)
+        label = labels.get(source, source)
+        if label != source:
+            return label
+        return "(a tracked link)" if _UUID.match(source) else fence(source)
     return referrer_label(referrer, own)
 
 
@@ -329,7 +364,8 @@ def signup_funnel(request, params: dict[str, Any]) -> dict[str, Any]:
     social = joined.filter(socialaccount__isnull=False).distinct().count()
     before = first_visits_before_sign_in(joined.values_list("pk", flat=True))
     first_pages = Counter(path_family(url) for _when, url, _referrer, _source in before.values())
-    arrivals = Counter(came_from(source, referrer, own) for _when, _url, referrer, source in before.values())
+    labels = source_labels(source for _when, _url, _referrer, source in before.values())
+    arrivals = Counter(came_from(source, referrer, own, labels) for _when, _url, referrer, source in before.values())
     views = len(rows)
     summary = (
         f"{views:,} signup page views in {days} days from {len(sessions):,} signed-out sessions; "
@@ -424,17 +460,17 @@ def entry_page_outcomes(request, params: dict[str, Any]) -> dict[str, Any]:
 
 def _sessions_that_signed_in(session_ids: list[str], since) -> tuple[set[str], set[str]]:
     """``(signed in, made an account)``: the sessions somebody signed in from (``SignInStitch``), and of
-    those the ones whose account was made on or after ``since``."""
+    those the ones that were an account's sign-up (:data:`SIGN_UP_SIGN_IN`), made on or after ``since``."""
     from auctions.models import SignInStitch
 
     signed_in: set[str] = set()
     made: set[str] = set()
     for start in range(0, len(session_ids), 1000):
-        for session_id, joined in SignInStitch.objects.filter(
+        for session_id, stitched, joined in SignInStitch.objects.filter(
             session_id__in=session_ids[start : start + 1000]
-        ).values_list("session_id", "user__date_joined"):
+        ).values_list("session_id", "createdon", "user__date_joined"):
             signed_in.add(session_id)
-            if joined and joined >= since:
+            if joined and joined >= since and stitched <= joined + SIGN_UP_SIGN_IN:
                 made.add(session_id)
     return signed_in, made
 
@@ -1046,6 +1082,7 @@ def club_first_touch(request, params: dict[str, Any]) -> dict[str, Any]:
     recent = {club_id: row for club_id, row in first.items() if row[0] and row[0] >= since}
     names = dict(Club.objects.filter(pk__in=list(recent)).values_list("pk", "name"))
     before = first_visits_before_sign_in({creator for _posted, creator in recent.values() if creator})
+    labels = source_labels(view[3] for view in before.values())
     by_label: Counter = Counter()
     by_page: Counter = Counter()
     table = []
@@ -1062,14 +1099,17 @@ def club_first_touch(request, params: dict[str, Any]) -> dict[str, Any]:
             else []
         )
         anonymous = before.get(creator)
+        label = None
         if anonymous:
-            # The visit before they signed in comes first; signed-in views only fill in a direct start.
-            views = [(anonymous[3], anonymous[2]), *views]
             from_before_sign_in += 1
-        if not views:
+            label = came_from(anonymous[3], anonymous[2], own, labels)
+            # A direct start says nothing: the signed-in views may still say how they came back.
+            if label == "(direct)":
+                label = None
+        elif not views:
             no_views += 1
-        label = _arrival_label(views, own) or NO_TOUCH
-        page = path_family(anonymous[1]) if anonymous else "(not seen before sign-in)"
+        label = label or _arrival_label(views, own) or NO_TOUCH
+        page = path_family(anonymous[1]) if anonymous else NOT_SEEN
         by_label[label] += 1
         by_page[page] += 1
         table.append(
@@ -1093,6 +1133,7 @@ def club_first_touch(request, params: dict[str, Any]) -> dict[str, Any]:
         by_first_touch=_top(by_label, key="first_touch"),
         by_first_page=_top(by_page, key="first_page", count="clubs"),
         clubs_traced_to_before_sign_in=from_before_sign_in,
+        tracing_began=_tracing_began(),
         clubs_whose_creator_has_no_page_views=no_views,
         per_club=table[:limit],
     )
@@ -1639,7 +1680,7 @@ def user_blockers(request, params: dict[str, Any]) -> dict[str, Any]:
 NEW_ACCOUNT_REASONS = (
     ("runs_a_club", "helps run a club"),
     ("created_an_auction", "created an auction"),
-    ("sold", "sold lots"),
+    ("listed_lots", "added lots to sell"),
     ("already_on_file", "a club had them on file before they signed up"),
     ("won", "won lots"),
     ("bid", "bid"),
@@ -1647,13 +1688,25 @@ NEW_ACCOUNT_REASONS = (
     ("opened_an_invoice", "opened an invoice"),
 )
 NOTHING_YET = "nothing yet"
+NOT_SEEN = "(not seen before sign-up)"
+#: ``path_family`` of one invoice, by number or by the uuid an invoice email links to.
+INVOICE_PAGE = "/invoices/<n>/"
 
 
-def _users_who(queryset, *fields) -> set[int]:
-    """Every non-null user id in ``fields`` across ``queryset``."""
+def _tracing_began() -> str | None:
+    from auctions.lifecycle import stitching_began
+
+    began = stitching_began()
+    return began.date().isoformat() if began else None
+
+
+def _users_in(ids: list[int], queryset, field: str) -> set[int]:
+    """The ``ids`` that appear in ``field`` of ``queryset``, a thousand at a time, one indexed column per
+    query (an OR across a join can't use an index on MariaDB)."""
     found: set[int] = set()
-    for row in queryset.values_list(*fields):
-        found.update(user_id for user_id in row if user_id)
+    for start in range(0, len(ids), 1000):
+        chunk = ids[start : start + 1000]
+        found.update(queryset.filter(**{f"{field}__in": chunk}).values_list(field, flat=True).distinct())
     return found
 
 
@@ -1667,50 +1720,62 @@ def new_accounts(request, params: dict[str, Any]) -> dict[str, Any]:
     since = _since(days)
     own = _own_host()
     joined = dict(User.objects.filter(date_joined__gte=since).values_list("pk", "date_joined"))
-    ids = list(joined)
-    social = set(User.objects.filter(pk__in=ids, socialaccount__isnull=False).values_list("pk", flat=True))
+    ids = sorted(joined)
+    social = _users_in(ids, User.objects.filter(socialaccount__isnull=False), "pk")
+    lots = Lot.objects.filter(is_deleted=False).order_by()
     did: dict[str, set[int]] = {
-        "runs_a_club": _users_who(
-            ClubMember.objects.filter(user_id__in=ids, is_deleted=False).filter(
+        "runs_a_club": _users_in(
+            ids,
+            ClubMember.objects.filter(is_deleted=False).filter(
                 Q(permission_admin=True) | Q(permission_manage_auctions=True)
             ),
             "user_id",
         ),
-        "created_an_auction": _users_who(
-            Auction.objects.filter(created_by_id__in=ids, is_deleted=False), "created_by_id"
-        ),
-        "sold": _users_who(
-            Lot.objects.filter(Q(user_id__in=ids) | Q(auctiontos_seller__user_id__in=ids), is_deleted=False),
-            "user_id",
-            "auctiontos_seller__user_id",
-        ),
-        "won": _users_who(
-            Lot.objects.filter(Q(winner_id__in=ids) | Q(auctiontos_winner__user_id__in=ids)),
-            "winner_id",
-            "auctiontos_winner__user_id",
-        ),
-        "bid": _users_who(Bid.objects.filter(user_id__in=ids), "user_id"),
-        "opened_an_invoice": _users_who(
-            PageView.objects.filter(user_id__in=ids, date_start__gte=since, url__startswith="/invoices/"), "user_id"
-        ),
+        "created_an_auction": _users_in(ids, Auction.objects.filter(is_deleted=False), "created_by_id"),
+        "listed_lots": _users_in(ids, lots, "user_id") | _users_in(ids, lots, "auctiontos_seller__user_id"),
+        "won": _users_in(ids, lots, "winner_id") | _users_in(ids, lots, "auctiontos_winner__user_id"),
+        "bid": _users_in(ids, Bid.objects.all(), "user_id"),
     }
     # On file: a club typed them in (an auction's people or its member list) before the account existed,
     # which is how an old invoice or an imported record brings somebody in.
     on_file: set[int] = set()
-    for user_id, created in ClubMember.objects.filter(user_id__in=ids).values_list("user_id", "createdon"):
-        if created and created < joined[user_id]:
-            on_file.add(user_id)
     joined_auction: set[int] = set()
-    for user_id, created, by_hand in AuctionTOS.objects.filter(user_id__in=ids).values_list(
-        "user_id", "createdon", "manually_added"
-    ):
-        if created and created < joined[user_id]:
-            on_file.add(user_id)
-        elif not by_hand:
-            joined_auction.add(user_id)
+    for start in range(0, len(ids), 1000):
+        chunk = ids[start : start + 1000]
+        for user_id, created in ClubMember.objects.filter(user_id__in=chunk, is_deleted=False).values_list(
+            "user_id", "createdon"
+        ):
+            if created and created < joined[user_id]:
+                on_file.add(user_id)
+        for user_id, created, by_hand in AuctionTOS.objects.filter(user_id__in=chunk).values_list(
+            "user_id", "createdon", "manually_added"
+        ):
+            if created and created < joined[user_id]:
+                on_file.add(user_id)
+            elif not by_hand:
+                joined_auction.add(user_id)
     did["already_on_file"] = on_file
     did["joined_an_auction"] = joined_auction
+    # An invoice opened signed in, or from the email link in the visit that led to signing up.
+    sessions = sign_up_sessions(ids)
+    owner = {key: user_id for user_id, keys in sessions.items() for key in keys}
+    invoices: set[int] = set()
+    for start in range(0, len(ids), 1000):
+        for user_id, url in PageView.objects.filter(
+            user_id__in=ids[start : start + 1000], date_start__gte=since, url__startswith="/invoices/"
+        ).values_list("user_id", "url"):
+            if path_family(url) == INVOICE_PAGE:
+                invoices.add(user_id)
+    keys = sorted(owner)
+    for start in range(0, len(keys), 1000):
+        for key, url in PageView.objects.filter(
+            session_id__in=keys[start : start + 1000], user__isnull=True, url__startswith="/invoices/"
+        ).values_list("session_id", "url"):
+            if path_family(url) == INVOICE_PAGE:
+                invoices.add(owner[key])
+    did["opened_an_invoice"] = invoices
     before = first_visits_before_sign_in(ids)
+    labels = source_labels(view[3] for view in before.values())
     by_reason: Counter = Counter()
     by_page: Counter = Counter()
     by_arrival: Counter = Counter()
@@ -1719,8 +1784,8 @@ def new_accounts(request, params: dict[str, Any]) -> dict[str, Any]:
         done = [label for key, label in NEW_ACCOUNT_REASONS if user_id in did[key]]
         reason = done[0] if done else NOTHING_YET
         visit = before.get(user_id)
-        page = path_family(visit[1]) if visit else "(not seen before sign-in)"
-        arrival = came_from(visit[3], visit[2], own) if visit else "(not seen before sign-in)"
+        page = path_family(visit[1]) if visit else NOT_SEEN
+        arrival = came_from(visit[3], visit[2], own, labels) if visit else NOT_SEEN
         by_reason[reason] += 1
         by_page[page] += 1
         by_arrival[arrival] += 1
@@ -1748,6 +1813,7 @@ def new_accounts(request, params: dict[str, Any]) -> dict[str, Any]:
         accounts=made,
         by_google_or_apple=len(social),
         traced_to_their_first_visit=len(before),
+        tracing_began=_tracing_began(),
         by_reason=_top(by_reason, key="reason", count="accounts"),
         by_what_they_did={label: len(did[key]) for key, label in NEW_ACCOUNT_REASONS},
         by_first_page=_top(by_page, key="first_page", count="accounts"),
@@ -1924,7 +1990,7 @@ READS: list[Action] = [
             "Where clubs come from: for clubs whose first auction here was made in the window, how the "
             "person who made it first arrived (a tracked link, Google, Facebook, another site, or direct or "
             "unknown), and the first page they saw, by count and per club. Traced back past sign-in to the visit "
-            "that led to it, for sign-ins since 2026-10-09. Clubs only, no person named."
+            "that led to it for accounts made since tracing_began. Clubs only, no person named."
         ),
         params={
             "days": _days_param(365, 1095),
@@ -2001,7 +2067,8 @@ READS: list[Action] = [
         description=(
             "Why new accounts are here: accounts made in the window, each by user number with where it "
             "first arrived and the first page of the visit before it signed up, and what it has done since "
-            "(helps run a club, created an auction, sold, was on a club's records before signing up, won, "
+            "(helps run a club, created an auction, added lots to sell, was on a club's records before signing "
+            "up, won, "
             "bid, joined an auction, opened an invoice, or nothing yet), by count and per account. Settles "
             "whether new people come to sell, buy, pay or run a club. Nobody is named."
         ),
