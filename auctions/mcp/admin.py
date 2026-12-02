@@ -2577,7 +2577,15 @@ def update_club(request, params: dict[str, Any]) -> dict[str, Any]:
     club.save()
     if interests is not None:
         club.interests.set(interests)
-    changed = sorted([*changes, *(["interests"] if interests is not None else [])])
+    changed = sorted(
+        [
+            *(
+                field if field != "active" else ("active (on the map)" if changes[field] else "inactive (off the map)")
+                for field in changes
+            ),
+            *(["interests"] if interests is not None else []),
+        ]
+    )
     ClubHistory.objects.create(
         club=club,
         user=request.user,

@@ -97,6 +97,10 @@ class ClubFinderTests(TestCase):
         rows = {row["slug"]: row for row in map_payload(response)}
         self.assertTrue(rows[self.plant_club.slug]["may_be_closed"])
         self.assertFalse(rows[self.listed.slug]["may_be_closed"])
+        Club.objects.filter(pk=self.listed.pk).update(stall_reason=Club.MAY_BE_CLOSED)
+        both = self.client.get(reverse("clubs")).content.decode()
+        self.assertIn("Taking members", both)
+        Club.objects.filter(pk=self.listed.pk).update(stall_reason="")
         page = self.client.get(reverse("club_detail", kwargs={"slug": self.plant_club.slug}))
         self.assertContains(page, "This club may be closed.")
         self.assertNotContains(

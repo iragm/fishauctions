@@ -438,7 +438,7 @@ this only quotes its opening sentence.
   The monthly-auction and club-tools emails (``auctions/club_emails.py``), the page that takes a club's
 - **`test_club_events.py`** (3092 lines)
   Tests for club events, Google Calendar sync, and Discord events.
-- **`test_club_finder.py`** (323 lines)
+- **`test_club_finder.py`** (327 lines)
   Tests for the public club finder: what it lists, and what it refuses to say about a club.
   `map_payload`, `ClubFinderTests`, `ClubAddTests`
 - **`test_club_health.py`** (554 lines)
@@ -1049,7 +1049,7 @@ The library: documents people upload, read into text, and searched from ``/libra
 
 The site's Model Context Protocol server, and the tool catalogue behind it.
 
-- **`admin.py`** (3846 lines)
+- **`admin.py`** (3854 lines)
   ``/mcp/admin/``: the site as its superusers' agents read it, and the changes they may only propose.
 - **`admin_reports.py`** (2094 lines)
   Nineteen reports on ``/mcp/admin/`` that each settle one growth decision, read-only and with nobody named.
