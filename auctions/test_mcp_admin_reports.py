@@ -21,6 +21,7 @@ from auctions.models import (
     Lot,
     MCPCall,
     PageView,
+    SignInStitch,
 )
 from auctions.tests import StandardTestCase
 
@@ -583,3 +584,85 @@ class ClubFunnelTests(Helpers):
         self.assertGreaterEqual(first["clubs"], 3)
         second = self.run_report("club_funnel", {"limit": 1, "offset": first["next_offset"]})
         self.assertNotEqual(first["names"], second["stopped_before_tried_the_site"]["names"])
+
+
+class BeforeSignInTests(Helpers):
+    """New accounts traced past sign-in to the anonymous visit that led to them (``SignInStitch``)."""
+
+    def new_person(self, name):
+        return User.objects.create_user(name, f"{name}@example.com", "pw")
+
+    def arrived_then_signed_in(self, person, session, url, referrer="", source=""):
+        self.view(url, session=session, referrer=referrer, source=source)
+        self.view("/signup/", session=session)
+        SignInStitch.objects.create(user=person, session_id=session)
+        self.view("/", user=person)
+
+    def test_new_accounts_say_where_each_came_from_and_why_it_is_here(self):
+        seller = self.new_person("fresh_seller")
+        self.arrived_then_signed_in(seller, "anon-seller", "/auctions/spring-swap/lots/", referrer="Google")
+        Lot.objects.create(lot_name="guppies", auction=self.online_auction, user=seller, quantity=1)
+        tos = AuctionTOS.objects.create(
+            auction=self.online_auction, pickup_location=self.location, manually_added=True, email="x@example.test"
+        )
+        payer = self.new_person("old_invoice_payer")
+        AuctionTOS.objects.filter(pk=tos.pk).update(user=payer, createdon=timezone.now() - datetime.timedelta(days=40))
+        self.arrived_then_signed_in(payer, "anon-payer", "/invoices/1234/", source="notification")
+        idle = self.new_person("just_looking")
+        result = self.run_report("new_accounts")
+        rows = {row["user"]: row for row in result["per_account"]}
+        self.assertEqual(
+            (rows[seller.pk]["first_page"], rows[seller.pk]["came_from"], rows[seller.pk]["reason"]),
+            ("/auctions/*/lots/", "Google", "sold lots"),
+        )
+        self.assertEqual(rows[payer.pk]["reason"], "a club had them on file before they signed up")
+        self.assertEqual(rows[payer.pk]["first_page"], "/invoices/<n>/")
+        self.assertNotIn("joined an auction", rows[payer.pk]["did"])
+        self.assertEqual(
+            (rows[idle.pk]["reason"], rows[idle.pk]["first_page"]), ("nothing yet", "(not seen before sign-in)")
+        )
+        self.assertGreaterEqual(result["traced_to_their_first_visit"], 2)
+        text = json.dumps(result)
+        for person in (seller, payer, idle):
+            self.assertNotIn(person.username, text)
+
+    def test_the_earliest_stitched_visit_wins(self):
+        person = self.new_person("two_browsers")
+        self.arrived_then_signed_in(person, "anon-first", "/clubs/", referrer="reefclub.example/forum")
+        self.arrived_then_signed_in(person, "anon-later", "/lots/", referrer="Facebook")
+        visit = admin_reports.first_visits_before_sign_in([person.pk])[person.pk]
+        self.assertEqual(visit[1], "/clubs/")
+
+    def test_signed_in_views_never_count_as_the_first_visit(self):
+        person = self.new_person("signed_in_only")
+        self.view("/lots/", session="shared-key", user=person, referrer="Google")
+        SignInStitch.objects.create(user=person, session_id="shared-key")
+        self.assertEqual(admin_reports.first_visits_before_sign_in([person.pk]), {})
+
+    def test_club_first_touch_reaches_past_sign_in(self):
+        creator = self.new_person("club_starter")
+        self.arrived_then_signed_in(creator, "anon-club", "/about/", referrer="reefclub.example/forum")
+        club = Club.objects.create(name="Stitched club")
+        Auction.objects.create(
+            created_by=creator,
+            title="Stitched first",
+            club=club,
+            date_start=timezone.now() + datetime.timedelta(days=5),
+            date_end=timezone.now() + datetime.timedelta(days=6),
+        )
+        result = self.run_report("club_first_touch")
+        row = next(row for row in result["per_club"] if row["club"] == "Stitched club")
+        self.assertEqual((row["first_touch"], row["first_page"]), ("«reefclub.example»", "/about/"))
+        self.assertEqual(result["clubs_traced_to_before_sign_in"], 1)
+
+    def test_entry_pages_and_signup_funnel_count_the_accounts_made(self):
+        person = self.new_person("entry_joiner")
+        self.arrived_then_signed_in(person, "anon-entry", "/lots/9/fish/", referrer="Google")
+        self.view("/lots/10/other/", session="anon-browser")
+        entry = self.run_report("entry_page_outcomes")
+        self.assertEqual(entry["sessions_that_made_an_account"], 1)
+        page = next(row for row in entry["by_first_page"] if row["first_page"] == "/lots/<n>/*/")
+        self.assertEqual((page["sessions"], page["signed_in"], page["made_an_account"]), (2, 1, 1))
+        funnel = self.run_report("signup_funnel")
+        self.assertEqual(funnel["accounts_traced_to_their_first_visit"], 1)
+        self.assertEqual(funnel["accounts_by_first_page"], [{"first_page": "/lots/<n>/*/", "accounts": 1}])
