@@ -581,7 +581,12 @@ class Club(CloudflareImageMixin, models.Model):
         ("cost", "Cost"),
         ("not_interested", "Not interested"),
         ("folded", "Club has folded"),
+        # No sign of life in years and no closing notice: stays on the map, flagged, never emailed.
+        ("may_be_closed", "May be closed"),
     )
+    MAY_BE_CLOSED = "may_be_closed"
+    #: Stall reasons that mean nobody is there to write to: club_funnel and outreach_queue skip them.
+    GONE_QUIET = ("folded", MAY_BE_CLOSED)
     stall_reason = models.CharField(max_length=20, choices=STALL_REASON_CHOICES, blank=True, default="")
     outreach_replied_on = models.DateTimeField(null=True, blank=True)
     outreach_replied_on.help_text = (

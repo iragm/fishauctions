@@ -541,6 +541,7 @@ class ClubFunnelTests(Helpers):
     def test_each_club_stops_at_its_own_step(self):
         before = self.run_report("club_funnel", {"limit": 200})
         folded = Club.objects.create(name="Folded club", stall_reason="folded")
+        Club.objects.create(name="Quiet club", stall_reason="may_be_closed")
         Club.objects.create(name="Never club", stall_reason="uses_other")
         self.auction(Club.objects.create(name="Tester club"), "test auction")
         self.auction(Club.objects.create(name="Old club"), "Spring swap", days_ago=500)
@@ -566,8 +567,9 @@ class ClubFunnelTests(Helpers):
         steps = {step["step"]: step["clubs"] for step in result["steps"]}
         old = {step["step"]: step["clubs"] for step in before["steps"]}
         self.assertIn("«Future club»", result["stopped_before_used_it_in_window"]["names"])
-        self.assertEqual(steps["clubs"] - old["clubs"], 6)
+        self.assertEqual(steps["clubs"] - old["clubs"], 7)
         self.assertEqual(steps["probably_active"] - old["probably_active"], 5)
+        self.assertIn("«Quiet club»", result["stopped_before_probably_active"]["names"])
         self.assertEqual(steps["tried_the_site"] - old["tried_the_site"], 4)
         self.assertEqual(steps["ran_a_real_auction"] - old["ran_a_real_auction"], 3)
         self.assertEqual(steps["used_it_in_window"] - old["used_it_in_window"], 1)

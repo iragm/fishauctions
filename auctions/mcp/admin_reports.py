@@ -1272,7 +1272,7 @@ def tools_vs_retention(request, params: dict[str, Any]) -> dict[str, Any]:
 #: The funnel's steps, each a subset of the one before: (key, what it means).
 FUNNEL_STEPS = (
     ("clubs", "every club in the directory"),
-    ("probably_active", "not marked inactive or folded"),
+    ("probably_active", "not marked inactive, folded or may be closed"),
     ("tried_the_site", "made any auction here, a test one included"),
     ("ran_a_real_auction", "made an auction not named like a test"),
     ("used_it_in_window", "a real auction that started inside the window"),
@@ -1310,7 +1310,7 @@ def club_funnel(request, params: dict[str, Any]) -> dict[str, Any]:
                 recent.add(auction.club_id)
     clubs = list(Club.objects.order_by("name").values_list("pk", "name", "active", "stall_reason"))
     names = {pk: name for pk, name, _active, _stall in clubs}
-    probably_active = {pk for pk, _name, active, stall in clubs if active and stall != "folded"}
+    probably_active = {pk for pk, _name, active, stall in clubs if active and stall not in Club.GONE_QUIET}
     members = {
         "clubs": set(names),
         "probably_active": probably_active,
@@ -1353,7 +1353,9 @@ def club_funnel(request, params: dict[str, Any]) -> dict[str, Any]:
         "here until they're filed (admin_unlinked_auctions)."
     )
     if outside:
-        summary += f" {len(outside)} club(s) marked inactive or folded still ran a real auction in the window."
+        summary += (
+            f" {len(outside)} club(s) marked inactive, folded or may be closed still ran a real auction in the window."
+        )
     return _ok(
         summary,
         days=days,
@@ -1419,8 +1421,8 @@ def _awaiting_reply(now, limit):
 def outreach_queue(request, params: dict[str, Any]) -> dict[str, Any]:
     """The clubs to write to this week, one email each, and which email.
 
-    Not running auctions here (``COLD_STAGES``), not folded or not interested, reachable somehow, and not
-    contacted in :data:`RECONTACT_DAYS`. Clubs with members here come first, then those that tried and
+    Not running auctions here (``COLD_STAGES``), not folded, may be closed or not interested, reachable
+    somehow, and not contacted in :data:`RECONTACT_DAYS`. Clubs with members here come first, then those that tried and
     stopped, then the rest; email before web form before Facebook. Version ``b`` (don't ask them to
     switch) goes to a club marked ``other_software`` or stalled on ``uses_other``. The row says which door to
     knock on, carries the club's own contact email (``admin.CLUB_CONTACT_KEY``, the one address that leaves
@@ -1445,7 +1447,7 @@ def outreach_queue(request, params: dict[str, Any]) -> dict[str, Any]:
     stages = {club_id: row.stage for club_id, row in health.items()}
     clubs = (
         Club.objects.filter(active=True)
-        .exclude(stall_reason__in=("folded", "not_interested"))
+        .exclude(stall_reason__in=(*Club.GONE_QUIET, "not_interested"))
         .filter(Q(date_contacted__isnull=True) | Q(date_contacted__lt=now - timedelta(days=days)))
     )
     candidates = []
@@ -2042,7 +2044,7 @@ READS: list[Action] = [
     Action(
         name="outreach_queue",
         description=(
-            "The clubs to email this week, one email each: not running auctions here, reachable, not folded, "
+            "The clubs to email this week, one email each: not running auctions here, reachable, not folded or quiet, "
             "and not contacted in two years. Each row says which email (a introduces the site, b is for a "
             "club with its own system or possibly on MyGroupAuctions), how to reach it, the nearest club "
             "running auctions here, its admin page, and the club's own contact email (club_contact_email)."

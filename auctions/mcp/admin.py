@@ -2446,6 +2446,7 @@ UPDATABLE_CLUB_FIELDS = {
     "notes": 300,
     "other_software": 20,
     "auction_cadence": 20,
+    "stall_reason": 20,
 }
 
 
@@ -2501,6 +2502,16 @@ def _club_changes(params: dict[str, Any]):
         answers = {value for value, _label in Club.AUCTION_CADENCE_CHOICES}
         if changes["auction_cadence"] not in answers:
             return club, {}, None, "auction_cadence is one of: " + ", ".join(sorted(answers - {""})) + ", or empty."
+    if "stall_reason" in changes:
+        changes["stall_reason"] = changes["stall_reason"].lower()
+        reasons = {value for value, _label in Club.STALL_REASON_CHOICES}
+        if changes["stall_reason"] not in reasons:
+            return club, {}, None, "stall_reason is one of: " + ", ".join(sorted(reasons - {""})) + ", or empty."
+    if "active" in params:
+        active = palette_actions._flag(params, "active")
+        if active is None:
+            return club, {}, None, "active is true or false."
+        changes["active"] = active
     if "add_note" in params:
         if "notes" in changes:
             return club, {}, None, "Use notes to replace the notes or add_note to add a line, not both."
@@ -2558,9 +2569,11 @@ def update_club(request, params: dict[str, Any]) -> dict[str, Any]:
             else ""
         )
     for field, value in changes.items():
-        setattr(
-            club, field, value or (None if field not in ("contact_method", "other_software", "auction_cadence") else "")
-        )
+        if field == "active":
+            club.active = value
+            continue
+        blank = "" if field in ("contact_method", "other_software", "auction_cadence", "stall_reason") else None
+        setattr(club, field, value or blank)
     club.save()
     if interests is not None:
         club.interests.set(interests)
@@ -3021,6 +3034,15 @@ APPROVAL_ONLY: dict[str, Action] = {
                     "monthly, no_monthly or not_interested; empty clears it and lets the email ask again."
                 ),
                 "interests": "string, optional. Comma-separated interest names, replacing the club's.",
+                "stall_reason": (
+                    "string, optional. Why outreach stopped: may_be_closed (quiet for years, no closing notice: "
+                    "stays on the map, flagged), folded (announced it closed), uses_other, no_reply, ...; "
+                    "empty clears it."
+                ),
+                "active": (
+                    "boolean, optional. false takes the club off the map and out of search (a club that folded); "
+                    "true puts it back."
+                ),
             },
             danger=DANGER_CONFIRM,
             idempotent=True,

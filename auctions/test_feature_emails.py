@@ -211,6 +211,7 @@ class OutreachQueueTests(Helpers):
         stale = Club.objects.create(name="Stale club", contact_method="webform", date_contacted=old)
         Club.objects.create(name="Recent club", contact_method="email", date_contacted=timezone.now())
         Club.objects.create(name="Folded club", contact_method="email", stall_reason="folded")
+        Club.objects.create(name="Quiet club", contact_method="email", stall_reason=Club.MAY_BE_CLOSED)
         Club.objects.create(name="Unreachable club")
         busy = Club.objects.create(name="Busy club", contact_method="email")
         ClubHealth.objects.create(club=busy, stage="active", real_auctions=5)
@@ -220,7 +221,7 @@ class OutreachQueueTests(Helpers):
         rows = {row["name"]: row for row in result["clubs"]}
         for name in ("«Cold club»", "«MGA club»", "«Stale club»", "«Aware club»"):
             self.assertIn(name, rows)
-        for name in ("«Recent club»", "«Folded club»", "«Unreachable club»", "«Busy club»"):
+        for name in ("«Recent club»", "«Folded club»", "«Quiet club»", "«Unreachable club»", "«Busy club»"):
             self.assertNotIn(name, rows)
         self.assertEqual(rows["«Cold club»"]["email_version"], "a")
         self.assertEqual(rows["«MGA club»"]["email_version"], "b")
@@ -271,6 +272,25 @@ class OutreachQueueTests(Helpers):
         admin.update_club(request, {"club": str(club.pk), "other_software": ""})
         club.refresh_from_db()
         self.assertEqual(club.other_software, "")
+
+    def test_update_club_flags_a_club_that_may_be_closed_and_can_take_it_off_the_map(self):
+        """Request #56: may_be_closed keeps a club listed; active false is how a folded club leaves the map."""
+        club = Club.objects.create(name="Quiet club", outreach_stage=Club.LISTED)
+        request = RequestFactory().post("/")
+        request.user = self.owner
+        self.assertIn("error", json.dumps(admin.update_club(request, {"club": str(club.pk), "stall_reason": "gone"})))
+        self.assertIn("error", json.dumps(admin.update_club(request, {"club": str(club.pk), "active": "maybe"})))
+        admin.update_club(request, {"club": str(club.pk), "stall_reason": "May_Be_Closed"})
+        club.refresh_from_db()
+        self.assertEqual((club.stall_reason, club.active), (Club.MAY_BE_CLOSED, True))
+        self.assertIn(club, Club.objects.listed())
+        admin.update_club(request, {"club": str(club.pk), "stall_reason": "folded", "active": "false"})
+        club.refresh_from_db()
+        self.assertEqual((club.stall_reason, club.active), ("folded", False))
+        self.assertNotIn(club, Club.objects.listed())
+        admin.update_club(request, {"club": str(club.pk), "stall_reason": "", "active": True})
+        club.refresh_from_db()
+        self.assertEqual((club.stall_reason, club.active), ("", True))
 
 
 class ResultsTests(Helpers):

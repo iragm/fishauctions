@@ -12,6 +12,10 @@
 {% block content %}
 {% include "club_ribbon.html" %}
 
+{% if club.stall_reason == "may_be_closed" %}
+<p class="text-muted fst-italic">This club may be closed.</p>
+{% endif %}
+
 {% if club.description %}
 <div class="mb-3">{{ club.description|safe }}</div>
 {% endif %}
