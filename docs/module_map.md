@@ -127,7 +127,7 @@ this only quotes its opening sentence.
   `ClubSiteForm`, `SitePageForm`, `SitePostForm`, `SiteOfficerForm`, `SiteMenuLinkForm`, `SponsorLogoForm`
 - **`club_site_urls.py`** (32 lines)
   The URLconf a club website's host is answered with (``ClubSiteHostMiddleware`` picks it).
-- **`club_sites.py`** (611 lines)
+- **`club_sites.py`** (613 lines)
   Club websites: a club's own site, served by this app on the club's domain.
 - **`command_palette.py`** (1669 lines)
   Shared logic for the command palette, behind the JSON views.
@@ -478,7 +478,7 @@ this only quotes its opening sentence.
 - **`test_club_settings.py`** (691 lines)
   A club's own settings pages: BAP, general settings and email routing.
   `ClubBapSettingsViewTests`, `ClubSettingsViewTests`, `ClubEmailRoutingTests`, `RoutedSenderDisplayNameTests`, `SesSendsTheMessagesOwnFromAddressTests`, `InboundEmailRoutingAPITests`, `AuctionSlugSanitizationTests`, `AuctionEmailSenderTests`, `ClubEmailSettingsFormTests`
-- **`test_club_sites.py`** (611 lines)
+- **`test_club_sites.py`** (625 lines)
   Club websites (``auctions/club_sites.py``): routing by host, sign-in across, the editor and its skills.
   `RulesTests`, `ClubSiteCase`, `PublicSiteTests`, `SignInTests`, `EditorTests`, `SkillTests`, `EnableThroughProposalTests`, `SectionTests`, `SectionSkillTests`, `SectionReviewTests`
 - **`test_club_users.py`** (1490 lines)
@@ -1254,7 +1254,7 @@ Every view on the site, split by the part of it the view belongs to.
 - **`club_reports.py`** (852 lines)
   What a club's officers read: history, stats, the treasurer's report, money in and out.
   `ClubHistoryView`, `ClubStatsView`, `ClubTreasurerReportView`, `ClubTreasurerReportExportView`, `ClubMoneyCreateView`, `ClubMoneyBalanceView`, `ClubMemberCSVImportView`, `ClubMemberCSVExportView`
-- **`club_site.py`** (430 lines)
+- **`club_site.py`** (437 lines)
   A club's own website: the pages it serves on its own host, sign-in across to it, and the editor.
 - **`discord.py`** (972 lines)
   Discord: verifying signatures, answering interactions, and syncing roles.

@@ -278,6 +278,12 @@ class SignInTests(ClubSiteCase):
         self.client.force_login(self.member)
         url = reverse("club_site_authorize")
         self.assertEqual(self.client.get(url, {"host": "evil.example", "state": "x"}).status_code, 404)
+        # Only the subdomain exactly as stored: the collation's near matches never get a code.
+        for near in (f"{self.site.subdomain} .{DOMAIN}", f"ç{self.site.subdomain[1:]}.{DOMAIN}"):
+            with self.subTest(host=near):
+                self.assertIsNone(club_sites.site_for_host(near))
+                self.assertFalse(club_sites.signs_in_here(near))
+                self.assertEqual(self.client.get(url, {"host": near, "state": "x"}).status_code, 404)
         club_sites.set_enabled(self.club, False)
         self.assertEqual(self.client.get(url, {"host": self.host, "state": "x"}).status_code, 404)
 
@@ -298,6 +304,14 @@ class SignInTests(ClubSiteCase):
         club_client = Client()
         self.get("/a/login/?next=https://evil.example/", client=club_client)
         self.assertEqual(club_client.session["club_site_sso"]["next"], "/")
+        signed_in = Client()
+        signed_in.force_login(self.member)
+        for bad in ("https://evil.example/", "//evil.example/", "/\\evil.example/"):
+            with self.subTest(next=bad):
+                response = self.get("/a/login/", client=signed_in, data={"next": bad})
+                self.assertRedirects(response, "/", fetch_redirect_response=False)
+        response = self.get("/a/login/", client=signed_in, data={"next": "/about/"})
+        self.assertRedirects(response, "/about/", fetch_redirect_response=False)
 
 
 class EditorTests(ClubSiteCase):
