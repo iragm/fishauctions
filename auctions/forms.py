@@ -6561,9 +6561,14 @@ class DonationVendorForm(forms.ModelForm):
             "status",
             "followup_due",
             "context",
+            "website",
+            "last_donated_on",
+            "show_on_site",
         ]
         widgets = {
             "name": forms.TextInput(attrs={"placeholder": "Business name"}),
+            "website": forms.TextInput(attrs={"placeholder": "https://example.com"}),
+            "last_donated_on": forms.DateInput(attrs={"type": "date"}),
             "contact_name": forms.TextInput(attrs={"placeholder": "Who you talk to there"}),
             "email": forms.EmailInput(attrs={"placeholder": "email@example.com"}),
             "contact_url": forms.TextInput(attrs={"placeholder": "https://example.com/donation-requests"}),
@@ -6615,7 +6620,24 @@ class DonationVendorForm(forms.ModelForm):
             "status",
             "followup_due",
             "context",
+            "website",
+            "last_donated_on",
+            "show_on_site",
         ]
+        if "show_on_site" in self.fields:
+            # A yes/no menu rather than a checkbox, so a caller that leaves it out changes nothing.
+            self.fields["show_on_site"] = forms.NullBooleanField(
+                required=False,
+                label="Thank them on the club website",
+                help_text="For a year after their last donation.",
+                widget=forms.NullBooleanSelect(attrs={"class": "form-select"}),
+                initial=self.instance.show_on_site if vendor else True,
+            )
+        if not (self._club and self._club.site_enabled):
+            # Only a club with a website thanks its sponsors on one.
+            for name in ("website", "last_donated_on", "show_on_site"):
+                del self.fields[name]
+                base_fields.remove(name)
         if not vendor:
             # New vendors start their clock today via save().
             del self.fields["followup_due"]
@@ -6656,6 +6678,18 @@ class DonationVendorForm(forms.ModelForm):
             raise forms.ValidationError(msg)
         return email
 
+    #: The website's sponsor fields: a caller that doesn't send one leaves it as it was.
+    _KEPT_WHEN_ABSENT = {"website": "", "last_donated_on": None, "show_on_site": True}
+
+    def clean_website(self):
+        from .club_sites import safe_link
+
+        raw = (self.cleaned_data.get("website") or "").strip()
+        if raw and not safe_link(raw):
+            msg = "That isn't a web address."
+            raise forms.ValidationError(msg)
+        return safe_link(raw)
+
     def clean_contact_method(self):
         """Left out means unchanged, and email for a vendor who doesn't exist yet."""
         method = self.cleaned_data.get("contact_method")
@@ -6671,6 +6705,10 @@ class DonationVendorForm(forms.ModelForm):
         method = cleaned_data.get("contact_method")
         if method == DonationVendor.CONTACT_WEBFORM and not (cleaned_data.get("contact_url") or "").strip():
             self.add_error("contact_url", "Which page is their request form on?")
+        for name, default in self._KEPT_WHEN_ABSENT.items():
+            absent = name not in self.data or (name == "show_on_site" and cleaned_data.get(name) is None)
+            if name in self.fields and absent:
+                cleaned_data[name] = getattr(self.instance, name) if self.instance.pk else default
         return cleaned_data
 
     def clean_contact_url(self):

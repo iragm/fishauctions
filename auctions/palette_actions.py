@@ -7593,6 +7593,12 @@ def update_donation_vendor(request, params: dict[str, Any]) -> dict[str, Any]:
         changes["context"] = _str(params, "context") or _str(params, "notes")
     if _str(params, "new_name"):
         changes["name"] = _str(params, "new_name")
+    if "website" in params:
+        changes["website"] = _str(params, "website")
+    if _str(params, "last_donated_on"):
+        changes["last_donated_on"] = _str(params, "last_donated_on")
+    if _flag(params, "show_on_site") is not None:
+        changes["show_on_site"] = "true" if _flag(params, "show_on_site") else "false"
     if _str(params, "followup_due") or _str(params, "date"):
         changes["followup_due"] = _str(params, "followup_due") or _str(params, "date")
     if _str(params, "status"):
@@ -7600,6 +7606,8 @@ def update_donation_vendor(request, params: dict[str, Any]) -> dict[str, Any]:
         if status is None:
             return _error(f"I don't know the vendor status “{_str(params, 'status')}”.")
         changes["status"] = status
+    if not club.site_enabled and {"website", "last_donated_on", "show_on_site"} & set(changes):
+        return _error(f"{club.name} has no website to thank sponsors on.")
     if not changes:
         return _need(
             f"What should I change about {vendor.name}? Their status, email, contact name, the notes on "
@@ -8673,6 +8681,17 @@ def club_site(request, params: dict[str, Any]) -> dict[str, Any]:
         "primary_color": site.primary_color,
         "accent_color": site.accent_color,
         "pages": pages,
+        "posts": [
+            {
+                "title": post.title,
+                "date": str(post.published_on),
+                "path": club_sites.post_url(post),
+                "published": post.published,
+            }
+            for post in site.posts.all()[:LIST_LIMIT]
+        ],
+        "board": [{"role": officer.title, "name": officer.name} for officer in site.officers.all()],
+        "menu_links": [{"label": link.label, "link": link.url} for link in site.menu_links.all()],
         "summary": f"{club.name}'s website is at {address}, with {len(pages)} page(s).",
         "followups": [{"label": "Website settings", "url": reverse("club_site", kwargs={"slug": club.slug})}],
     }
@@ -8764,6 +8783,7 @@ def save_site_page(request, params: dict[str, Any]) -> dict[str, Any]:
         "title": title,
         "path": path,
         "body": _str(params, "body_html") if "body_html" in params else (page.body if page else ""),
+        "kind": _str(params, "shows") or (page.kind if page else "page"),
         "published": flag("published", page.published if page else True),
         "members_only": flag("members_only", page.members_only if page else False),
         "show_in_menu": flag("in_menu", page.show_in_menu if page else True),
@@ -8785,6 +8805,7 @@ def save_site_page(request, params: dict[str, Any]) -> dict[str, Any]:
             members_only=cleaned["members_only"],
             show_in_menu=cleaned["show_in_menu"],
             menu_order=cleaned["menu_order"],
+            kind=cleaned["kind"],
         )
     except club_sites.PathTaken as taken:
         return _error(str(taken))
@@ -8826,6 +8847,148 @@ def restore_site_page(request, params: dict[str, Any]) -> dict[str, Any]:
         return _error(f"{page.title} has no version {params.get('version')}; read_site_page lists them.")
     saved = club_sites.restore_revision(revision, request.user)
     return _ok(f"Restored {saved.title} as it was {user_time(request.user, revision.saved_on)}.", club=club.name)
+
+
+def _site_item(site, model, hint: str, label: str, noun: str):
+    """One post, board member or menu link of a site by what it is called: ``(item, problem)``."""
+    hint = (hint or "").strip()
+    if not hint:
+        return None, _need(f"Which {noun}?")
+    items = model.objects.filter(site=site)
+    exact = list(items.filter(**{f"{label}__iexact": hint})[:2])
+    matches = exact or list(items.filter(**{f"{label}__icontains": hint})[: AMBIGUOUS_LIMIT + 1])
+    if len(matches) > 1:
+        return None, _need(
+            f"Which {noun}?", [{"label": getattr(match, label), "value": getattr(match, label)} for match in matches]
+        )
+    if not matches:
+        return None, _error(f"There's no {noun} called “{hint}”.")
+    return matches[0], None
+
+
+def save_site_post(request, params: dict[str, Any]) -> dict[str, Any]:
+    """Add or change a news post through ``SitePostForm`` and ``club_sites.save_post``."""
+    from . import club_sites
+    from .club_site_forms import SitePostForm
+    from .models import SitePost
+
+    club, site, problem = _club_site_or_problem(request, params)
+    if problem:
+        return problem
+    post = None
+    if _str(params, "post"):
+        post, problem = _site_item(site, SitePost, _str(params, "post"), "title", "post")
+        if problem:
+            return problem
+    flag = lambda key, current: current if _flag(params, key) is None else _flag(params, key)  # noqa: E731
+    data = {
+        "title": _str(params, "title") or (post.title if post else ""),
+        "published_on": _str(params, "date") or (post.published_on if post else timezone.localdate()),
+        "body": _str(params, "body_html") if "body_html" in params else (post.body if post else ""),
+        "published": flag("published", post.published if post else True),
+        "members_only": flag("members_only", post.members_only if post else False),
+    }
+    form = SitePostForm(data, instance=post or SitePost(site=site), site=site)
+    if not form.is_valid():
+        return _form_problem(form)
+    cleaned = form.cleaned_data
+    saved = club_sites.save_post(
+        site,
+        post=post,
+        title=cleaned["title"],
+        body=cleaned["body"],
+        published_on=cleaned["published_on"],
+        published=cleaned["published"],
+        members_only=cleaned["members_only"],
+    )
+    return _ok(f"{'Saved' if post else 'Added'} {saved.title} at {club_sites.post_url(saved)}.", club=club.name)
+
+
+def save_site_officer(request, params: dict[str, Any]) -> dict[str, Any]:
+    """Add or change one person on the website's board page through ``SiteOfficerForm``."""
+    from .club_site_forms import SiteOfficerForm
+    from .models import SiteOfficer
+
+    club, site, problem = _club_site_or_problem(request, params)
+    if problem:
+        return problem
+    officer = None
+    if _str(params, "officer"):
+        officer, problem = _site_item(site, SiteOfficer, _str(params, "officer"), "name", "board member")
+        if problem:
+            return problem
+    show = _flag(params, "show_email")
+    data = {
+        "title": _str(params, "role") or (officer.title if officer else ""),
+        "name": _str(params, "name") or (officer.name if officer else ""),
+        "email": _str(params, "email") if "email" in params else (officer.email if officer else ""),
+        "show_email": (officer.show_email if officer else False) if show is None else show,
+        "about": _str(params, "about") if "about" in params else (officer.about if officer else ""),
+        "order": _int(params, "position", officer.order if officer else 0),
+    }
+    form = SiteOfficerForm(data, instance=officer or SiteOfficer(site=site), site=site)
+    if not form.is_valid():
+        return _form_problem(form)
+    saved = form.save()
+    return _ok(f"{'Saved' if officer else 'Added'} {saved.name}, {saved.title}, on {club.name}'s board page.")
+
+
+def save_site_menu_link(request, params: dict[str, Any]) -> dict[str, Any]:
+    """Add or change a menu link that isn't one of the site's pages, through ``SiteMenuLinkForm``."""
+    from .club_site_forms import SiteMenuLinkForm
+    from .models import SiteMenuLink
+
+    club, site, problem = _club_site_or_problem(request, params)
+    if problem:
+        return problem
+    link = None
+    if _str(params, "menu_link"):
+        link, problem = _site_item(site, SiteMenuLink, _str(params, "menu_link"), "label", "menu link")
+        if problem:
+            return problem
+    data = {
+        "label": _str(params, "label") or (link.label if link else ""),
+        "url": _str(params, "link") or (link.url if link else ""),
+        "menu_order": _int(params, "menu_position", link.menu_order if link else 0),
+    }
+    form = SiteMenuLinkForm(data, instance=link or SiteMenuLink(site=site), site=site)
+    if not form.is_valid():
+        return _form_problem(form)
+    saved = form.save()
+    return _ok(f"{'Saved' if link else 'Added'} the menu link {saved.label}.", club=club.name)
+
+
+def _remove_site_item(request, params, model, key, label, noun):
+    club, site, problem = _club_site_or_problem(request, params)
+    if problem:
+        return problem
+    item, problem = _site_item(site, model, _str(params, key), label, noun)
+    if problem:
+        return problem
+    name = getattr(item, label)
+    item.delete()
+    return _ok(f"Deleted the {noun} {name} from {club.name}'s website.", club=club.name)
+
+
+def remove_site_post(request, params: dict[str, Any]) -> dict[str, Any]:
+    """Delete one news post."""
+    from .models import SitePost
+
+    return _remove_site_item(request, params, SitePost, "post", "title", "post")
+
+
+def remove_site_officer(request, params: dict[str, Any]) -> dict[str, Any]:
+    """Take one person off the board page."""
+    from .models import SiteOfficer
+
+    return _remove_site_item(request, params, SiteOfficer, "officer", "name", "board member")
+
+
+def remove_site_menu_link(request, params: dict[str, Any]) -> dict[str, Any]:
+    """Delete one menu link."""
+    from .models import SiteMenuLink
+
+    return _remove_site_item(request, params, SiteMenuLink, "menu_link", "label", "menu link")
 
 
 def update_club_event(request, params: dict[str, Any]) -> dict[str, Any]:
@@ -13899,6 +14062,7 @@ register(
                 "read_site_page. Pictures stay; scripts go, and so does any embed except Google Forms, "
                 "Docs, Drive, Maps and Calendar, YouTube, Vimeo, Facebook, JotForm and Instagram."
             ),
+            "shows": "string, optional, default page. page, or news, events, board or sponsors to list those under the text.",
             "published": "boolean, optional, default true. False keeps it as a draft only editors see.",
             "members_only": "boolean, optional, default false. Only the club's members can read it.",
             "in_menu": "boolean, optional, default true. Listed in the website's menu.",
@@ -13941,6 +14105,122 @@ register(
         resolver=restore_site_page,
         confirm_template="Restore a website page",
         examples=["undo the last change to our home page"],
+        needs=NEEDS_CLUB_ADMIN,
+    )
+)
+
+register(
+    Action(
+        name="save_site_post",
+        description=(
+            "Add a news post to a club's website, or change one. Name the post to change it and only what "
+            "changes; leave post out to add one. It lives at /YYYY/MM/DD/title/."
+        ),
+        params={
+            "post": "string, optional. The post to change, by title. Omit to add a post.",
+            "title": "string, optional. Its title; required for a new post.",
+            "date": "string, optional, default today. YYYY-MM-DD.",
+            "body_html": "string, optional. The whole post as HTML; replaces what's there.",
+            "published": "boolean, optional, default true. False keeps it as a draft.",
+            "members_only": "boolean, optional, default false. Only the club's members can read it.",
+            "club": _SITE_CLUB,
+        },
+        danger=DANGER_CONFIRM,
+        destructive=True,
+        resolver=save_site_post,
+        confirm_template="Save a website post",
+        examples=["post the meeting recap on our website"],
+        needs=NEEDS_CLUB_ADMIN,
+    )
+)
+
+register(
+    Action(
+        name="save_site_officer",
+        description=(
+            "Add someone to a club website's board page, or change them. Their email shows only if "
+            "show_email is true. Photos are added on the website settings page."
+        ),
+        params={
+            "officer": "string, optional. The person to change, by name. Omit to add someone.",
+            "name": "string, optional. Their name; required for someone new.",
+            "role": "string, optional. Their role, e.g. President; required for someone new.",
+            "email": "string, optional. Their email address.",
+            "show_email": "boolean, optional, default false. Show the email address on the page.",
+            "about": "string, optional. A line or two about them.",
+            "position": "integer, optional, default 0. Lower comes first.",
+            "club": _SITE_CLUB,
+        },
+        danger=DANGER_CONFIRM,
+        destructive=True,
+        resolver=save_site_officer,
+        confirm_template="Save a board member",
+        examples=["add Sam as treasurer on the website"],
+        needs=NEEDS_CLUB_ADMIN,
+    )
+)
+
+register(
+    Action(
+        name="save_site_menu_link",
+        description=(
+            "Add a link to a club website's menu that isn't one of its pages, like its Facebook group, "
+            "or change one. Pages join the menu through save_site_page."
+        ),
+        params={
+            "menu_link": "string, optional. The link to change, by its label. Omit to add one.",
+            "label": "string, optional. What the menu says; required for a new link.",
+            "link": "string, optional. A web address, or a path on the site like /a/auctions/; required for a new link.",
+            "menu_position": "integer, optional, default 0. Lower comes first.",
+            "club": _SITE_CLUB,
+        },
+        danger=DANGER_CONFIRM,
+        destructive=True,
+        resolver=save_site_menu_link,
+        confirm_template="Save a menu link",
+        examples=["add our facebook group to the website menu"],
+        needs=NEEDS_CLUB_ADMIN,
+    )
+)
+
+register(
+    Action(
+        name="remove_site_post",
+        description="Delete one news post from a club's website. It can't be undone.",
+        params={"post": "string, required. The post's title.", "club": _SITE_CLUB},
+        danger=DANGER_CONFIRM,
+        destructive=True,
+        resolver=remove_site_post,
+        confirm_template="Delete a website post",
+        examples=["delete the old swap post"],
+        needs=NEEDS_CLUB_ADMIN,
+    )
+)
+
+register(
+    Action(
+        name="remove_site_officer",
+        description="Take someone off a club website's board page.",
+        params={"officer": "string, required. Their name.", "club": _SITE_CLUB},
+        danger=DANGER_CONFIRM,
+        destructive=True,
+        resolver=remove_site_officer,
+        confirm_template="Remove a board member",
+        examples=["take Pat off the board page"],
+        needs=NEEDS_CLUB_ADMIN,
+    )
+)
+
+register(
+    Action(
+        name="remove_site_menu_link",
+        description="Delete one link from a club website's menu.",
+        params={"menu_link": "string, required. The link's label.", "club": _SITE_CLUB},
+        danger=DANGER_CONFIRM,
+        destructive=True,
+        resolver=remove_site_menu_link,
+        confirm_template="Delete a menu link",
+        examples=["remove the shop link from the menu"],
         needs=NEEDS_CLUB_ADMIN,
     )
 )
@@ -15259,6 +15539,9 @@ register(
             "context": "string, optional. Replaces what the club knows about them.",
             "followup_due": "string, optional. YYYY-MM-DD, the day they should come up for a nudge.",
             "new_name": "string, optional. A correction to the business name.",
+            "website": "string, optional. Their website, linked from the club website's sponsors page.",
+            "last_donated_on": "string, optional. YYYY-MM-DD of their latest donation; sponsors show for a year after it.",
+            "show_on_site": "boolean, optional. Thank them on the club website's sponsors page.",
             "club": "string, optional. Club name. See my_context.",
         },
         danger=DANGER_CONFIRM,
@@ -16998,6 +17281,12 @@ MCP_ONLY_SKILLS: dict[str, str] = {
     "save_site_page": _SPEAK_THE_FORM,
     "remove_site_page": _PRECISE_TARGET,
     "restore_site_page": _PRECISE_TARGET,
+    "save_site_post": _SPEAK_THE_FORM,
+    "save_site_officer": _SPEAK_THE_FORM,
+    "save_site_menu_link": _SPEAK_THE_FORM,
+    "remove_site_post": _PRECISE_TARGET,
+    "remove_site_officer": _PRECISE_TARGET,
+    "remove_site_menu_link": _PRECISE_TARGET,
     "add_species": _SPEAK_THE_FORM,
     "name_a_species": _SPEAK_THE_FORM,
     "set_lot_species": _SPEAK_THE_FORM,
@@ -17110,6 +17399,9 @@ SKILLS: dict[str, str] = {
     "ClubSiteView": "set_club_site",
     "ClubSitePageView": "save_site_page",
     "ClubSitePageHistoryView": "restore_site_page",
+    "ClubSitePostView": "save_site_post",
+    "ClubSiteOfficerView": "save_site_officer",
+    "ClubSiteMenuLinkView": "save_site_menu_link",
     "AuctionTOSAdmin": "update_person",
     # One setting at a time; dates and rules text stay on the page.
     "AuctionUpdate": "update_auction_setting",
@@ -17231,6 +17523,10 @@ _PALETTE = "The palette's own endpoint. It is the thing running the skills."
 
 #: Views with no skill, and why.
 NOT_A_SKILL: dict[str, str] = {
+    "ClubSiteSponsorLogoView": (
+        "Takes a picture file from the computer it is on; an assistant sets a sponsor's website and dates "
+        "with update_donation_vendor."
+    ),
     "ClubSiteEnableView": (
         "Turning a club's website on is the owner's decision, made on the club page or by approving an "
         "enable_club_site proposal on /mcp/admin/; no club's own assistant can grant it."

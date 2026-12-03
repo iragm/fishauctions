@@ -1,0 +1,8 @@
+{% extends "auctions/club_site/base.html" %}
+{% block title %}{{ post.title }} &middot; {{ club.name }}{% endblock %}
+{% block content %}
+{% if can_edit %}<p class="site-edit"><a href="{{ edit_url }}">Edit this post</a>{% if not post.published %} &middot; Not published{% endif %}</p>{% endif %}
+<h1>{{ post.title }}</h1>
+<p class="site-muted">{{ post.published_on|date:"F j, Y" }}</p>
+<div class="site-body">{{ body|safe }}</div>
+{% endblock %}

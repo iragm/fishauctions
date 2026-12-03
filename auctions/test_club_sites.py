@@ -444,3 +444,128 @@ class EnableThroughProposalTests(AdminEndpointCase):
             {"summary": "x", "steps": [{"tool": "enable_club_site", "arguments": {"club": "No Such Club"}}]},
         )
         self.assertTrue(result["isError"] or "no one club" in str(result).lower(), result)
+
+
+class SectionTests(ClubSiteCase):
+    def test_each_theme_is_a_class_on_the_page(self):
+        for theme, _label in ClubSite.THEME_CHOICES:
+            ClubSite.objects.filter(pk=self.site.pk).update(theme=theme)
+            self.assertContains(self.get("/"), f'class="theme-{theme}"')
+
+    def test_news_lives_at_wordpress_addresses(self):
+        import datetime
+
+        club_sites.save_page(self.site, self.admin, title="News", path="news", body="", kind="news")
+        post = club_sites.save_post(
+            self.site, title="Fall swap!", body="<p>Swap</p>", published_on=datetime.date(2024, 9, 3)
+        )
+        hidden = club_sites.save_post(
+            self.site,
+            title="Fall swap!",
+            body="<p>Directory</p>",
+            published_on=datetime.date(2024, 9, 3),
+            members_only=True,
+        )
+        self.assertEqual(club_sites.post_url(post), "/2024/09/03/fall-swap/")
+        self.assertEqual(hidden.slug, "fall-swap-2")
+        self.assertContains(self.get("/2024/09/03/fall-swap/"), "Swap")
+        self.assertRedirects(self.get("/2024/09/03/fall-swap"), "/2024/09/03/fall-swap/", fetch_redirect_response=False)
+        self.assertEqual(self.get("/2024/02/31/fall-swap/").status_code, 404)
+        news = self.get("/news/")
+        self.assertContains(news, "/2024/09/03/fall-swap/")
+        self.assertNotContains(news, "fall-swap-2")
+        self.assertEqual(self.get("/2024/09/03/fall-swap-2/").status_code, 302)
+
+    def test_board_shows_an_email_only_when_the_club_says_so(self):
+        from auctions.models import SiteOfficer
+
+        club_sites.save_page(self.site, self.admin, title="Board", path="board", body="", kind="board")
+        SiteOfficer.objects.create(site=self.site, title="President", name="Pat", email="pat@example.com")
+        SiteOfficer.objects.create(
+            site=self.site, title="Treasurer", name="Sam", email="sam@example.com", show_email=True
+        )
+        response = self.get("/board/")
+        self.assertContains(response, "President")
+        self.assertNotContains(response, "pat@example.com")
+        self.assertContains(response, "sam@example.com")
+
+    def test_sponsors_are_thanked_for_a_year_after_their_last_gift(self):
+        import datetime
+
+        from django.utils import timezone
+
+        from auctions.models import DonationVendor
+
+        club_sites.save_page(self.site, self.admin, title="Sponsors", path="sponsors", body="", kind="sponsors")
+        today = timezone.localdate()
+        DonationVendor.objects.create(
+            club=self.club, name="Recent Fish", last_donated_on=today, website="javascript:x()"
+        )
+        DonationVendor.objects.create(
+            club=self.club, name="Old Fish", last_donated_on=today - datetime.timedelta(days=400)
+        )
+        DonationVendor.objects.create(club=self.club, name="Shy Fish", last_donated_on=today, show_on_site=False)
+        received = DonationVendor.objects.create(club=self.club, name="New Fish", status=DonationVendor.STATUS_RECEIVED)
+        self.assertEqual(received.last_donated_on, today)
+        response = self.get("/sponsors/")
+        self.assertContains(response, "Recent Fish")
+        self.assertContains(response, "New Fish")
+        self.assertNotContains(response, "Old Fish")
+        self.assertNotContains(response, "Shy Fish")
+        self.assertNotContains(response, "javascript")
+
+    def test_menu_links_are_web_addresses_only(self):
+        from auctions.models import SiteMenuLink
+
+        SiteMenuLink.objects.create(site=self.site, label="Facebook", url="https://facebook.com/groups/x", menu_order=5)
+        SiteMenuLink.objects.create(site=self.site, label="Bad", url="javascript:alert(1)")
+        response = self.get("/")
+        self.assertContains(response, "https://facebook.com/groups/x")
+        self.assertNotContains(response, "javascript:")
+        self.assertEqual(club_sites.safe_link("example.org/shop"), "https://example.org/shop")
+        self.assertEqual(club_sites.safe_link("//evil.example"), "")
+
+
+class SectionSkillTests(SkillTests):
+    def test_posts_board_and_menu_links_through_skills(self):
+        from auctions.models import SiteMenuLink, SiteOfficer, SitePost
+
+        self.assertNotIn("error", self.run_skill("save_site_post", {"title": "Meeting recap", "date": "2026-11-02"}))
+        self.run_skill("save_site_post", {"post": "recap", "body_html": "<p>Great talk</p>"})
+        self.assertEqual(SitePost.objects.get(site=self.site).body, "<p>Great talk</p>")
+        self.run_skill("save_site_officer", {"name": "Pat", "role": "President", "email": "pat@example.com"})
+        self.run_skill("save_site_officer", {"officer": "Pat", "show_email": True})
+        self.assertTrue(SiteOfficer.objects.get(site=self.site).show_email)
+        self.assertIn("error", self.run_skill("save_site_menu_link", {"label": "X", "link": "javascript:x()"}))
+        self.run_skill("save_site_menu_link", {"label": "Auctions", "link": "/a/auctions/"})
+        self.assertEqual(SiteMenuLink.objects.get(site=self.site).url, "/a/auctions/")
+        self.run_skill("save_site_page", {"title": "Board", "path": "board", "shows": "board"})
+        self.assertEqual(SitePage.objects.get(site=self.site, path="board").kind, "board")
+        for name, params in (
+            ("remove_site_post", {"post": "Meeting recap"}),
+            ("remove_site_officer", {"officer": "Pat"}),
+            ("remove_site_menu_link", {"menu_link": "Auctions"}),
+        ):
+            self.assertNotIn("error", self.run_skill(name, params))
+        self.assertFalse(SitePost.objects.filter(site=self.site).exists())
+        self.assertFalse(SiteOfficer.objects.filter(site=self.site).exists())
+
+    def test_a_sponsor_through_the_donation_desk(self):
+        from auctions.models import DonationVendor
+
+        self.club.enable_donation_tracking = True
+        self.club.save()
+        vendor = DonationVendor.objects.create(club=self.club, name="Fish Store", last_donated_on="2026-10-01")
+        result = self.run_skill(
+            "update_donation_vendor", {"vendor": "Fish Store", "website": "fishstore.example", "show_on_site": False}
+        )
+        self.assertNotIn("error", result, result)
+        vendor.refresh_from_db()
+        self.assertEqual(vendor.website, "https://fishstore.example")
+        self.assertFalse(vendor.show_on_site)
+        self.assertEqual(str(vendor.last_donated_on), "2026-10-01")
+        # A change that names none of them leaves them alone.
+        self.run_skill("update_donation_vendor", {"vendor": "Fish Store", "context": "Sells plants"})
+        vendor.refresh_from_db()
+        self.assertFalse(vendor.show_on_site)
+        self.assertEqual(vendor.website, "https://fishstore.example")

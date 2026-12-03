@@ -16,7 +16,7 @@
     <a class="site-name" href="/">{% if club.icon %}<img src="{{ club.icon.url }}" alt="" class="site-logo">{% endif %}{{ club.name }}</a>
     <nav class="site-menu" aria-label="Main">
       <ul>
-        {% for item, url in menu %}<li><a href="{{ url }}"{% if item.pk == page.pk %} aria-current="page"{% endif %}>{{ item.title }}</a></li>{% endfor %}
+        {% for item in menu %}<li><a href="{{ item.url }}"{% if item.page and item.page == page.pk %} aria-current="page"{% endif %}>{{ item.label }}</a></li>{% endfor %}
         {% if request.user.is_authenticated %}<li><a href="{% url 'account_logout' %}">Sign out</a></li>{% else %}<li><a href="{% url 'account_login' %}?next={{ request.path|urlencode }}">Sign in</a></li>{% endif %}
       </ul>
     </nav>

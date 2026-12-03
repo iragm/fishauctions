@@ -8,7 +8,7 @@ from django import forms
 from django_summernote.widgets import SummernoteWidget
 
 from . import club_sites
-from .models import ClubSite, SitePage
+from .models import ClubSite, DonationVendor, SiteMenuLink, SiteOfficer, SitePage, SitePost
 
 
 class ClubSiteForm(forms.ModelForm):
@@ -54,8 +54,13 @@ class ClubSiteForm(forms.ModelForm):
 class SitePageForm(forms.ModelForm):
     class Meta:
         model = SitePage
-        fields = ["title", "path", "body", "published", "members_only", "show_in_menu", "menu_order"]
-        labels = {"path": "Address", "show_in_menu": "In the menu", "menu_order": "Menu position"}
+        fields = ["title", "path", "kind", "body", "published", "members_only", "show_in_menu", "menu_order"]
+        labels = {
+            "path": "Address",
+            "kind": "Shows",
+            "show_in_menu": "In the menu",
+            "menu_order": "Menu position",
+        }
         widgets = {"body": SummernoteWidget(attrs={"summernote": {"width": "100%", "height": "400px"}})}
 
     def __init__(self, *args, site=None, **kwargs):
@@ -64,8 +69,13 @@ class SitePageForm(forms.ModelForm):
         self.fields["path"].required = False
         self.fields["path"].help_text = "Blank for the home page."
         self.fields["body"].required = False
+        self.fields["kind"].help_text = "Under the text, the club's news, events, board or sponsors."
+        self.fields["kind"].required = False
         self.helper = FormHelper()
         self.helper.form_tag = False
+
+    def clean_kind(self):
+        return self.cleaned_data.get("kind") or SitePage.KIND_PAGE
 
     def clean_path(self):
         path, problem = club_sites.normalize_path(self.cleaned_data.get("path"))
@@ -75,3 +85,60 @@ class SitePageForm(forms.ModelForm):
         if problem:
             raise forms.ValidationError(problem)
         return path
+
+
+class _SiteItemForm(forms.ModelForm):
+    def __init__(self, *args, site=None, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.site = site
+        self.helper = FormHelper()
+        self.helper.form_tag = False
+
+
+class SitePostForm(_SiteItemForm):
+    class Meta:
+        model = SitePost
+        fields = ["title", "published_on", "body", "published", "members_only"]
+        labels = {"published_on": "Date"}
+        widgets = {
+            "published_on": forms.DateInput(attrs={"type": "date"}),
+            "body": SummernoteWidget(attrs={"summernote": {"width": "100%", "height": "400px"}}),
+        }
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fields["body"].required = False
+
+
+class SiteOfficerForm(_SiteItemForm):
+    class Meta:
+        model = SiteOfficer
+        fields = ["title", "name", "photo", "email", "show_email", "about", "order"]
+        labels = {"title": "Role", "show_email": "Show the email address", "order": "Position"}
+        widgets = {"about": forms.Textarea(attrs={"rows": 3})}
+
+    def clean_email(self):
+        email = (self.cleaned_data.get("email") or "").strip()
+        if email:
+            forms.EmailField().clean(email)
+        return email
+
+
+class SiteMenuLinkForm(_SiteItemForm):
+    class Meta:
+        model = SiteMenuLink
+        fields = ["label", "url", "menu_order"]
+        labels = {"url": "Link", "menu_order": "Menu position"}
+
+    def clean_url(self):
+        url = club_sites.safe_link(self.cleaned_data.get("url"))
+        if not url:
+            msg = "Use a web address, or a path on the site like /a/auctions/."
+            raise forms.ValidationError(msg)
+        return url
+
+
+class SponsorLogoForm(forms.ModelForm):
+    class Meta:
+        model = DonationVendor
+        fields = ["logo"]

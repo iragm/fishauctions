@@ -2874,6 +2874,13 @@ class DonationVendor(models.Model):
     createdon = models.DateTimeField(auto_now_add=True)
     createdby = models.ForeignKey(User, null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
     is_deleted = models.BooleanField(default=False, db_index=True)
+    # The club website's sponsors list (``club_sites.sponsors``): shown for a year after the last donation.
+    logo = models.ImageField(upload_to="donation_vendor_logos/", blank=True, null=True)
+    website = models.CharField(max_length=500, blank=True, default="")
+    show_on_site = models.BooleanField(
+        default=True, verbose_name="Thank them on the club website", help_text="For a year after their last donation."
+    )
+    last_donated_on = models.DateField(null=True, blank=True, verbose_name="Last donation")
 
     class Meta:
         ordering = ["name"]
@@ -2895,6 +2902,11 @@ class DonationVendor(models.Model):
             self.status = self.STATUS_DO_NOT_CONTACT
             if "update_fields" in kwargs and kwargs["update_fields"] is not None:
                 kwargs["update_fields"] = list(kwargs["update_fields"]) + ["status"]
+        if self.status == self.STATUS_RECEIVED and not self.last_donated_on:
+            # The first "received" dates the sponsorship; a later gift is the date field on the vendor.
+            self.last_donated_on = timezone.localdate()
+            if "update_fields" in kwargs and kwargs["update_fields"] is not None:
+                kwargs["update_fields"] = list(kwargs["update_fields"]) + ["last_donated_on"]
         super().save(*args, **kwargs)
 
     #: Bootstrap icon per contact method. The vendor list used one shop icon for every row, which
@@ -3423,7 +3435,14 @@ class ClubSite(models.Model):
     Everything about how it works is in ``auctions/club_sites.py``; this is only what a club chose.
     """
 
-    THEME_CHOICES = (("classic", "Classic"),)
+    #: One markup, five looks: each is a block of CSS in ``static/css/club_site.css``.
+    THEME_CHOICES = (
+        ("classic", "Classic"),
+        ("modern", "Modern"),
+        ("bold", "Bold"),
+        ("nature", "Nature"),
+        ("minimal", "Minimal"),
+    )
 
     club = models.OneToOneField(Club, on_delete=models.CASCADE, related_name="site")
     subdomain = models.CharField(max_length=63, unique=True)
@@ -3450,9 +3469,23 @@ class ClubSiteDomain(models.Model):
 
 
 class SitePage(models.Model):
-    """One page of a club's site, at a path the club picked. The home page's path is empty."""
+    """One page of a club's site, at a path the club picked. The home page's path is empty.
+
+    A page of a kind other than ``page`` shows its body and then something the site keeps for it: the
+    club's events, its board, its sponsors or its news. Turning one of those off is unpublishing it.
+    """
+
+    KIND_PAGE = "page"
+    KIND_CHOICES = (
+        (KIND_PAGE, "Page"),
+        ("news", "News"),
+        ("events", "Events"),
+        ("board", "Board"),
+        ("sponsors", "Sponsors"),
+    )
 
     site = models.ForeignKey(ClubSite, on_delete=models.CASCADE, related_name="pages")
+    kind = models.CharField(max_length=20, choices=KIND_CHOICES, default=KIND_PAGE)
     path = models.CharField(max_length=255, blank=True, default="")
     title = models.CharField(max_length=255)
     body = models.TextField(blank=True, default="")
@@ -3479,6 +3512,51 @@ class SitePageRedirect(models.Model):
 
     class Meta:
         unique_together = (("site", "old_path"),)
+
+
+class SiteMenuLink(models.Model):
+    """A menu entry that isn't one of the site's pages: a Facebook group, a shop, an auction."""
+
+    site = models.ForeignKey(ClubSite, on_delete=models.CASCADE, related_name="menu_links")
+    label = models.CharField(max_length=60)
+    url = models.CharField(max_length=500)
+    menu_order = models.PositiveIntegerField(default=0)
+
+    class Meta:
+        ordering = ("menu_order", "label")
+
+
+class SitePost(models.Model):
+    """A dated news post, at ``/YYYY/MM/DD/<slug>/`` the way WordPress kept them, so old links still work."""
+
+    site = models.ForeignKey(ClubSite, on_delete=models.CASCADE, related_name="posts")
+    title = models.CharField(max_length=255)
+    slug = models.SlugField(max_length=200)
+    published_on = models.DateField()
+    body = models.TextField(blank=True, default="")
+    published = models.BooleanField(default=True)
+    members_only = models.BooleanField(default=False)
+    updated_on = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        unique_together = (("site", "published_on", "slug"),)
+        ordering = ("-published_on", "-pk")
+
+
+class SiteOfficer(models.Model):
+    """One person on the club's board page. Whether their email shows is the club's choice, per person."""
+
+    site = models.ForeignKey(ClubSite, on_delete=models.CASCADE, related_name="officers")
+    title = models.CharField(max_length=100)
+    name = models.CharField(max_length=100)
+    photo = models.ImageField(upload_to="club_site_officers/", blank=True, null=True)
+    email = models.CharField(max_length=255, blank=True, default="")
+    show_email = models.BooleanField(default=False)
+    about = models.TextField(blank=True, default="")
+    order = models.PositiveIntegerField(default=0)
+
+    class Meta:
+        ordering = ("order", "pk")
 
 
 class SitePageRevision(models.Model):

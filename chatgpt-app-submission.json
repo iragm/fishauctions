@@ -1110,6 +1110,30 @@
         "destructive_justification": "It deletes one option from an auction's custom random field and overwrites that value on every lot that had it with one of the remaining options."
       }
     },
+    "remove_site_menu_link": {
+      "annotations": {
+        "readOnlyHint": false,
+        "openWorldHint": false,
+        "destructiveHint": true
+      },
+      "justifications": {
+        "read_only_justification": "Changes data on this site: delete one link from a club website's menu.",
+        "open_world_justification": "Stays inside this site's own auctions and clubs, scoped to what the signed-in user may already see or do there.",
+        "destructive_justification": "It deletes a link from a club website's menu."
+      }
+    },
+    "remove_site_officer": {
+      "annotations": {
+        "readOnlyHint": false,
+        "openWorldHint": false,
+        "destructiveHint": true
+      },
+      "justifications": {
+        "read_only_justification": "Changes data on this site: take someone off a club website's board page.",
+        "open_world_justification": "Stays inside this site's own auctions and clubs, scoped to what the signed-in user may already see or do there.",
+        "destructive_justification": "It deletes a person's entry, and photo, from a club website's board page."
+      }
+    },
     "remove_site_page": {
       "annotations": {
         "readOnlyHint": false,
@@ -1120,6 +1144,18 @@
         "read_only_justification": "Changes data on this site: delete one page of a club's website, and its saved versions.",
         "open_world_justification": "Stays inside this site's own auctions and clubs, scoped to what the signed-in user may already see or do there.",
         "destructive_justification": "It deletes a page of a club's public website with every saved version of it."
+      }
+    },
+    "remove_site_post": {
+      "annotations": {
+        "readOnlyHint": false,
+        "openWorldHint": false,
+        "destructiveHint": true
+      },
+      "justifications": {
+        "read_only_justification": "Changes data on this site: delete one news post from a club's website.",
+        "open_world_justification": "Stays inside this site's own auctions and clubs, scoped to what the signed-in user may already see or do there.",
+        "destructive_justification": "It deletes a news post from a club's public website."
       }
     },
     "rename_dropdown_option": {
@@ -1261,6 +1297,30 @@
         "destructive_justification": "It deletes nothing and takes no payment, and whatever it adds or changes can be corrected afterwards, on the website or with another tool here."
       }
     },
+    "save_site_menu_link": {
+      "annotations": {
+        "readOnlyHint": false,
+        "openWorldHint": false,
+        "destructiveHint": true
+      },
+      "justifications": {
+        "read_only_justification": "Changes data on this site: add a link to a club website's menu that isn't one of its pages, like its Facebook group, or change one.",
+        "open_world_justification": "Stays inside this site's own auctions and clubs, scoped to what the signed-in user may already see or do there.",
+        "destructive_justification": "It overwrites a link in a club website's public menu."
+      }
+    },
+    "save_site_officer": {
+      "annotations": {
+        "readOnlyHint": false,
+        "openWorldHint": false,
+        "destructiveHint": true
+      },
+      "justifications": {
+        "read_only_justification": "Changes data on this site: add someone to a club website's board page, or change them.",
+        "open_world_justification": "Stays inside this site's own auctions and clubs, scoped to what the signed-in user may already see or do there.",
+        "destructive_justification": "It overwrites a person's entry on a club website's public board page, including whether their email shows."
+      }
+    },
     "save_site_page": {
       "annotations": {
         "readOnlyHint": false,
@@ -1271,6 +1331,18 @@
         "read_only_justification": "Changes data on this site: add a page to a club's website, or change one.",
         "open_world_justification": "Stays inside this site's own auctions and clubs, scoped to what the signed-in user may already see or do there.",
         "destructive_justification": "It overwrites a page of a club's public website; the page's earlier versions are kept, and restore_site_page puts one back."
+      }
+    },
+    "save_site_post": {
+      "annotations": {
+        "readOnlyHint": false,
+        "openWorldHint": false,
+        "destructiveHint": true
+      },
+      "justifications": {
+        "read_only_justification": "Changes data on this site: add a news post to a club's website, or change one.",
+        "open_world_justification": "Stays inside this site's own auctions and clubs, scoped to what the signed-in user may already see or do there.",
+        "destructive_justification": "It overwrites a news post on a club's public website."
       }
     },
     "save_transcription": {
