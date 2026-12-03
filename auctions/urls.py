@@ -1032,6 +1032,17 @@ urlpatterns = [
     path("clubs/<slug:slug>/site/enable/", views.ClubSiteEnableView.as_view(), name="club_site_enable"),
     path("clubs/<slug:slug>/site/pages/add/", views.ClubSitePageView.as_view(), name="club_site_page_add"),
     path("clubs/<slug:slug>/site/pages/<int:pk>/", views.ClubSitePageView.as_view(), name="club_site_page_edit"),
+    path("clubs/<slug:slug>/site/posts/add/", views.ClubSitePostView.as_view(), name="club_site_post_add"),
+    path("clubs/<slug:slug>/site/posts/<int:pk>/", views.ClubSitePostView.as_view(), name="club_site_post_edit"),
+    path("clubs/<slug:slug>/site/board/add/", views.ClubSiteOfficerView.as_view(), name="club_site_officer_add"),
+    path("clubs/<slug:slug>/site/board/<int:pk>/", views.ClubSiteOfficerView.as_view(), name="club_site_officer_edit"),
+    path("clubs/<slug:slug>/site/menu/add/", views.ClubSiteMenuLinkView.as_view(), name="club_site_link_add"),
+    path("clubs/<slug:slug>/site/menu/<int:pk>/", views.ClubSiteMenuLinkView.as_view(), name="club_site_link_edit"),
+    path(
+        "clubs/<slug:slug>/site/sponsors/<int:pk>/logo/",
+        views.ClubSiteSponsorLogoView.as_view(),
+        name="club_site_sponsor_logo",
+    ),
     path(
         "clubs/<slug:slug>/site/pages/<int:pk>/history/",
         views.ClubSitePageHistoryView.as_view(),

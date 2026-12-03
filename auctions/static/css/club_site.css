@@ -17,3 +17,26 @@ iframe { max-width: 100%; }
 .site-main { padding-top: 1.5rem; padding-bottom: 3rem; min-height: 60vh; }
 .site-edit { font-size: .9rem; }
 .site-footer { border-top: 4px solid var(--site-accent); padding: 1rem 0; font-size: .9rem; color: #555; }
+.site-muted { color: #555; font-size: .9rem; }
+.site-list { list-style: none; padding: 0; }
+.site-list li { padding: .5rem 0; border-bottom: 1px solid #e5e5e5; }
+.site-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(12rem, 1fr)); gap: 1rem; margin-top: 1rem; }
+.site-card { padding: 1rem; border: 1px solid #e5e5e5; border-radius: .5rem; text-align: center; }
+.site-card-title { font-weight: 700; }
+.site-photo { width: 8rem; height: 8rem; object-fit: cover; border-radius: 50%; }
+.site-logo-card { max-height: 6rem; width: auto; }
+
+/* Themes: the same markup, five looks. */
+.theme-modern { font-family: "Helvetica Neue", Arial, sans-serif; }
+.theme-modern .site-header { box-shadow: 0 2px 8px rgba(0, 0, 0, .15); }
+.theme-modern .site-card { border: 0; box-shadow: 0 1px 6px rgba(0, 0, 0, .12); }
+.theme-bold { font-family: "Trebuchet MS", system-ui, sans-serif; }
+.theme-bold .site-header .site-wrap { padding-top: 1.5rem; padding-bottom: 1.5rem; }
+.theme-bold .site-name { font-size: 2rem; text-transform: uppercase; letter-spacing: .04em; }
+.theme-bold h1 { border-left: .4rem solid var(--site-accent); padding-left: .75rem; }
+.theme-nature { font-family: Georgia, "Times New Roman", serif; background: #f6f4ee; }
+.theme-nature .site-card { background: #fff; border-color: #ddd6c4; }
+.theme-nature .site-header { border-bottom: 6px solid var(--site-accent); }
+.theme-minimal .site-header { background: #fff; color: #1d1d1d; border-bottom: 1px solid #e5e5e5; }
+.theme-minimal .site-menu a:hover, .theme-minimal .site-menu a[aria-current="page"] { border-bottom-color: var(--site-primary); }
+.theme-minimal .site-footer { border-top-width: 1px; border-top-color: #e5e5e5; }

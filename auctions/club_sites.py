@@ -122,6 +122,7 @@ SSO_CODE_SECONDS = 60
 #: How long a host lookup is cached. Every change that matters forgets it at once; this is a backstop.
 HOST_CACHE_SECONDS = 300
 
+_POST_PATH = re.compile(r"^(\d{4})/(\d{2})/(\d{2})/([-\w]+)$")
 _PATH_CHARS = re.compile(r"^[A-Za-z0-9._~\-/]*$")
 _LABEL = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
 _COLOR = re.compile(r"^#[0-9a-fA-F]{6}$")
@@ -142,6 +143,8 @@ def normalize_path(raw: str | None) -> tuple[str, str]:
     segments = path.split("/") if path else []
     if any(segment in ("", ".", "..") for segment in segments):
         return "", "That address isn't valid."
+    if _POST_PATH.match(path):
+        return "", "Dated addresses like 2024/09/03/... are for news posts. Pick another address."
     if segments and (segments[0].lower() in RESERVED_SEGMENTS or path.lower() in RESERVED_PATHS):
         return "", f"/{segments[0]}/ is used by the site itself. Pick another address."
     return path, ""
@@ -388,7 +391,7 @@ def save_page(site, user, *, page=None, title: str, path: str, body: str, **flag
     page.title = title
     page.path = path
     page.body = clean_body(body)
-    for field in ("published", "members_only", "show_in_menu", "menu_order"):
+    for field in ("kind", "published", "members_only", "show_in_menu", "menu_order"):
         if field in flags and flags[field] is not None:
             setattr(page, field, flags[field])
     try:
@@ -413,6 +416,142 @@ def restore_revision(revision, user):
     if path_problem(page.site, path, page):
         path = page.path
     return save_page(page.site, user, page=page, title=revision.title, path=path, body=revision.body)
+
+
+#: Days a sponsor stays on the site after its last donation.
+SPONSOR_DAYS = 365
+
+
+def safe_link(raw: str | None) -> str:
+    """A link a club typed, if it is one a page may carry: http(s), or a path on its own site."""
+    url = (raw or "").strip()
+    if "\\" in url or any(ord(char) < 32 for char in url):
+        # Browsers read a backslash as a slash, so "/\\evil.example" is another host.
+        return ""
+    if url.startswith("/") and not url.startswith("//"):
+        return url
+    if "://" not in url and "." in url.split("/")[0] and ":" not in url.split("/")[0]:
+        url = f"https://{url}"
+    parts = urlsplit(url)
+    return url if parts.scheme in ("http", "https") and parts.hostname else ""
+
+
+def post_url(post) -> str:
+    day = post.published_on
+    return f"/{day:%Y}/{day:%m}/{day:%d}/{post.slug}/"
+
+
+def post_at(site, path: str):
+    """The post a ``YYYY/MM/DD/slug`` path names, or None."""
+    import datetime
+
+    from .models import SitePost, SitePostRedirect
+
+    match = _POST_PATH.match(path or "")
+    if not match:
+        return None
+    try:
+        day = datetime.date(int(match[1]), int(match[2]), int(match[3]))
+    except ValueError:
+        return None
+    post = SitePost.objects.filter(site=site, published_on=day, slug=match[4]).first()
+    if post is None:
+        # An address a post had before its date or slug changed.
+        moved = SitePostRedirect.objects.filter(site=site, old_path=path).select_related("post").first()
+        post = moved.post if moved else None
+    return post
+
+
+def visible_posts(site, user=None):
+    from .models import SitePost
+
+    posts = SitePost.objects.filter(site=site, published=True)
+    if not is_member(site.club, user) and not can_edit(user, site.club):
+        posts = posts.filter(members_only=False)
+    return posts
+
+
+@transaction.atomic
+def save_post(site, *, post=None, title: str, body: str, published_on, slug: str = "", **flags):
+    """Create or change a news post; the slug comes from the title unless one is given, unique that day."""
+    from django.utils.text import slugify
+
+    from .models import SitePost, SitePostRedirect
+
+    post = post or SitePost(site=site)
+    old_path = post_url(post).strip("/") if post.pk else None
+    post.title = title
+    post.body = clean_body(body)
+    post.published_on = published_on
+    for field in ("published", "members_only"):
+        if flags.get(field) is not None:
+            setattr(post, field, flags[field])
+    # An edited post keeps its slug, so fixing a typo in the title doesn't move it.
+    base = slugify(slug or (post.slug if post.pk else "") or title)[:190] or "post"
+    for attempt in range(1, 20):
+        candidate = base if attempt == 1 else f"{base}-{attempt}"
+        if SitePost.objects.filter(site=site, published_on=published_on, slug=candidate).exclude(pk=post.pk).exists():
+            continue
+        post.slug = candidate
+        try:
+            with transaction.atomic():
+                post.save()
+            break
+        except IntegrityError:
+            continue
+    else:
+        msg = "Too many posts with that title on that day."
+        raise PathTaken(msg)
+    new_path = post_url(post).strip("/")
+    SitePostRedirect.objects.filter(site=site, old_path=new_path).delete()
+    if old_path and old_path != new_path:
+        SitePostRedirect.objects.update_or_create(site=site, old_path=old_path, defaults={"post": post})
+    return post
+
+
+def sponsors(club):
+    """Donors the club thanks on its website: opted in, and given within the last ``SPONSOR_DAYS``."""
+    import datetime
+
+    from django.utils import timezone
+
+    from .models import DonationVendor
+
+    since = timezone.localdate() - datetime.timedelta(days=SPONSOR_DAYS)
+    return DonationVendor.objects.filter(
+        club=club, is_deleted=False, show_on_site=True, last_donated_on__gte=since
+    ).order_by("name")
+
+
+def section(page, user=None) -> dict:
+    """What a page of a kind other than ``page`` shows under its body."""
+    from . import club_events
+
+    site = page.site
+    if page.kind == "news":
+        return {"posts": [(post, post_url(post)) for post in visible_posts(site, user)[:30]]}
+    if page.kind == "events":
+        upcoming, _past = club_events.upcoming_events(site.club, exclude_pickups=True)
+        return {"events": upcoming}
+    if page.kind == "board":
+        return {"officers": site.officers.all()}
+    if page.kind == "sponsors":
+        return {
+            "sponsors": [
+                {"name": vendor.name, "logo": vendor.logo, "website": safe_link(vendor.website)}
+                for vendor in sponsors(site.club)
+            ]
+        }
+    return {}
+
+
+def menu(site, user=None):
+    """The site's menu: its pages and its links, in one order, as ``(label, url)``."""
+    items = [(page.menu_order, page.title, page_url(page.path), page.pk) for page in menu_pages(site, user)]
+    items += [(link.menu_order, link.label, safe_link(link.url), None) for link in site.menu_links.all()]
+    items = [item for item in items if item[2]]
+    items.sort(key=lambda item: (item[0], item[1].lower()))
+    return [{"label": label, "url": url, "page": pk} for _order, label, url, pk in items]
 
 
 def menu_pages(site, user=None):

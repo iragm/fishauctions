@@ -2253,6 +2253,9 @@ class DriftTests(PaletteAssistTestCase):
         "save_transcription": "update_document",
         # A website page's Delete button posts to the same page view its Save does.
         "remove_site_page": "save_site_page",
+        "remove_site_post": "save_site_post",
+        "remove_site_officer": "save_site_officer",
+        "remove_site_menu_link": "save_site_menu_link",
     }
 
     def test_every_mcp_only_write_is_still_reachable_as_a_page(self):
