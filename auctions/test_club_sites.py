@@ -1,11 +1,14 @@
 """Club websites (``auctions/club_sites.py``): routing by host, sign-in across, the editor and its skills."""
 
+import json
 import uuid
 from unittest import mock
 from urllib.parse import urlsplit
 
 from django.conf import settings
 from django.contrib.auth.models import User
+from django.core.cache import cache
+from django.core.files.storage import default_storage
 from django.test import Client, RequestFactory, TestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
@@ -13,6 +16,7 @@ from django.utils import timezone
 from auctions import club_sites, palette_actions
 from auctions.models import AgentProposal, Club, ClubMember, ClubSite, SitePage, SitePageRedirect, SitePageRevision
 from auctions.test_mcp_admin import AdminEndpointCase
+from auctions.tests import WritableMediaRoot
 
 DOMAIN = "auction.test"
 
@@ -941,3 +945,231 @@ class WebsiteFormSkillTests(SkillTests):
         self.assertIsNone(SitePage.objects.get(site=self.site, path="join").form)
         self.assertNotIn("error", self.run_skill("remove_site_form", {"form": "Join us"}))
         self.assertFalse(SiteForm.objects.filter(site=self.site).exists())
+
+
+def _png() -> bytes:
+    from io import BytesIO
+
+    from PIL import Image
+
+    out = BytesIO()
+    Image.new("RGB", (2, 2), "red").save(out, "PNG")
+    return out.getvalue()
+
+
+_WPFORM = (
+    '<div class="wpforms-container" id="wpforms-1"><form><div class="wpforms-head-container">'
+    '<div class="wpforms-title">Contact Us</div></div>'
+    '<div class="wpforms-field wpforms-field-name"><legend class="wpforms-field-label">Name '
+    '<span class="wpforms-required-label">*</span></legend></div>'
+    '<div class="wpforms-field wpforms-field-email"><label class="wpforms-field-label">Email</label></div>'
+    '<div class="wpforms-field wpforms-field-textarea"><label class="wpforms-field-label">Message '
+    '<span class="wpforms-required-label">*</span></label><textarea></textarea></div>'
+    '<div class="wpforms-field wpforms-field-select"><label class="wpforms-field-label">Topic</label>'
+    '<select><option value="">Pick</option><option value="a">Fish</option><option value="b">Plants</option></select></div>'
+    '<div class="wpforms-field wpforms-field-payment-single"><label class="wpforms-field-label">Fee</label></div>'
+    "</form></div>"
+)
+
+
+class _OldSite:
+    """A WordPress site's public answers, for the importer, without the network."""
+
+    def __init__(self, host="old.example"):
+        self.host = host
+        self.base = f"https://{host}"
+        self.fetched = []
+        self.pages = [
+            {
+                "slug": "contact-us",
+                "link": f"{self.base}/contact-us/",
+                "title": {"rendered": "Contact &amp; more"},
+                "content": {"rendered": "<p>Write to us</p>" + _WPFORM},
+            },
+            {
+                "slug": "history",
+                "link": f"{self.base}/about/history/",
+                "title": {"rendered": "Our history"},
+                "content": {
+                    "rendered": (
+                        f'<p><img src="{self.base}/wp-content/uploads/2020/01/tank.png" srcset="x 2x">'
+                        f'<a href="{self.base}/contact-us/">Contact</a> '
+                        f'<a href="https://{DOMAIN}/auctions/spring/">Auction</a> '
+                        f'<a href="{self.base}/wp-content/uploads/bylaws.pdf">Bylaws</a> '
+                        f'<img src="{self.base}/wp-content/uploads/broken.png"><script>x()</script></p>'
+                    )
+                },
+            },
+        ]
+        self.posts = [
+            {
+                "slug": "spring-swap",
+                "date": "2024-03-05T10:00:00",
+                "title": {"rendered": "Spring swap"},
+                "content": {"rendered": "<p>See you there</p>"},
+            }
+        ]
+        self.home = (
+            '<html><body class="home blog"><nav><ul>'
+            f'<li><a href="{self.base}/about/history/">History</a></li>'
+            '<li><a href="https://www.facebook.com/club/">Facebook</a></li>'
+            '<li><a href="/#meetings">Meetings</a></li></ul></nav>'
+            "<main><h2>Welcome to the club</h2><p>Meetings monthly.</p></main></body></html>"
+        )
+
+    def __call__(self, url, max_bytes=None):
+        from auctions.site_import import ImportProblem
+
+        self.fetched.append(url)
+        if "/wp-json/wp/v2/pages" in url:
+            return json.dumps(self.pages if "page=1" in url else []).encode(), "application/json", url
+        if "/wp-json/wp/v2/posts" in url:
+            return json.dumps(self.posts if "page=1" in url else []).encode(), "application/json", url
+        if url == self.base + "/":
+            return self.home.encode(), "text/html", url
+        if url.endswith("tank.png"):
+            return _png(), "image/png", url
+        if url.endswith("bylaws.pdf"):
+            return b"%PDF-1.4 fake", "application/pdf", url
+        if url.endswith("broken.png"):
+            return b"<html>not a picture</html>", "image/png", url
+        msg = f"unexpected {url}"
+        raise ImportProblem(msg)
+
+
+class SiteImportTests(WritableMediaRoot, ClubSiteCase):
+    def test_a_wordpress_site_comes_over_as_it_was(self):
+        from auctions import site_import
+        from auctions.models import SiteForm, SiteMedia, SiteMenuLink, SitePost
+
+        old = _OldSite()
+        report = site_import.run(self.site, old.base, self.admin, fetch=old)
+        self.assertEqual(report["state"], "copying", report)
+        self.assertEqual((report["pages"], report["posts"], report["forms"]), (3, 1, 1))
+
+        contact = SitePage.objects.get(site=self.site, path="contact-us")
+        self.assertEqual(contact.title, "Contact & more")
+        self.assertNotIn("wpforms", contact.body)
+        form = contact.form
+        self.assertEqual(form.kind, SiteForm.KIND_CONTACT)
+        self.assertEqual(form.title, "Contact Us")
+        self.assertEqual(
+            [(field.label, field.kind, field.required) for field in form.fields.all()],
+            [("Message", "long", True), ("Topic", "choice", False)],
+        )
+        self.assertEqual(form.fields.get(label="Topic").choices, "Fish\nPlants")
+        self.assertTrue(any("payment" in problem for problem in report["problems"]))
+
+        history = SitePage.objects.get(site=self.site, path="about/history")
+        self.assertNotIn("old.example", history.body)
+        self.assertNotIn("script", history.body)
+        self.assertNotIn("srcset", history.body)
+        self.assertIn('href="/contact-us/"', history.body)
+        self.assertIn('href="/a/auctions/spring/"', history.body)
+        self.assertIn("/media/club_sites/", history.body)
+        self.assertTrue(history.show_in_menu)
+        self.assertFalse(contact.show_in_menu)
+        self.assertEqual(
+            set(SiteMenuLink.objects.filter(site=self.site).values_list("label", "url")),
+            {("Facebook", "https://www.facebook.com/club/"), ("Meetings", "/#meetings")},
+        )
+        home = SitePage.objects.get(site=self.site, path="")
+        self.assertIn("Welcome to the club", home.body)
+        post = SitePost.objects.get(site=self.site)
+        self.assertEqual(club_sites.post_url(post), "/2024/03/05/spring-swap/")
+
+        self.assertEqual(site_import.copy_media(self.site, fetch=old), 0)
+        media = SiteMedia.objects.filter(site=self.site)
+        self.assertEqual(media.filter(copied=True).count(), 2)
+        self.assertEqual(media.filter(failed=True).count(), 1)
+        picture = media.get(source_url__endswith="tank.png")
+        self.assertIn(default_storage.url(picture.name), history.body)
+        self.assertTrue(default_storage.exists(picture.name))
+        site_import.finish_copying(self.site, 0)
+
+        # Again: everything is updated in place, nothing doubled.
+        report = site_import.run(self.site, old.base, self.admin, fetch=old)
+        self.assertEqual(SitePage.objects.filter(site=self.site).count(), 3)
+        self.assertEqual(SitePost.objects.filter(site=self.site).count(), 1)
+        self.assertEqual(SiteForm.objects.filter(site=self.site).count(), 1)
+        self.assertEqual(SiteMedia.objects.filter(site=self.site).count(), 3)
+        self.assertEqual(report["files"], 0)
+
+    def test_only_public_addresses_are_fetched(self):
+        from auctions import site_import
+
+        for url in ("http://127.0.0.1/x", "http://localhost/x", "ftp://example.org/", "http://10.1.2.3/"):
+            with self.subTest(url=url), self.assertRaises(site_import.ImportProblem):
+                site_import.fetch(url)
+        with mock.patch("socket.getaddrinfo", return_value=[(2, 1, 6, "", ("192.168.1.5", 0))]):
+            with self.assertRaises(site_import.ImportProblem):
+                site_import.fetch("https://sneaky.example/")
+        self.assertEqual(site_import.wordpress_base("Old.Example/about"), ("https://old.example", ""))
+        self.assertTrue(site_import.wordpress_base("https://user:pw@old.example")[1])
+
+    def test_media_only_from_the_old_sites_uploads(self):
+        from auctions import site_import
+
+        old = _OldSite()
+        old.pages = [
+            {
+                "slug": "x",
+                "link": f"{old.base}/x/",
+                "title": {"rendered": "X"},
+                "content": {
+                    "rendered": (
+                        '<img src="https://elsewhere.example/wp-content/uploads/a.png">'
+                        f'<img src="{old.base}/wp-content/uploads/evil.svg">'
+                    )
+                },
+            }
+        ]
+        site_import.run(self.site, old.base, self.admin, fetch=old)
+        self.assertFalse(self.site.media.exists())
+
+    def test_the_editor_starts_an_import_and_shows_how_it_went(self):
+        from auctions import site_import
+
+        url = reverse("club_site_import", kwargs={"slug": self.club.slug})
+        self.client.force_login(self.member)
+        self.assertEqual(self.client.get(url).status_code, 403)
+        self.client.force_login(self.admin)
+        with mock.patch("auctions.tasks.import_club_site.delay") as queued:
+            with self.captureOnCommitCallbacks(execute=True):
+                self.client.post(url, {"source": "old.example"})
+            self.assertEqual(queued.call_args.args[1], "https://old.example")
+            with self.captureOnCommitCallbacks(execute=True):
+                response = self.client.post(url, {"source": "old.example"}, follow=True)
+            self.assertContains(response, "already running")
+            self.assertEqual(queued.call_count, 1)
+        cache.delete(site_import._lock_key(self.site))
+        site_import.save_report(
+            self.site,
+            {
+                "state": "done",
+                "source": "https://old.example",
+                "pages": 2,
+                "posts": 1,
+                "forms": 0,
+                "menu": 0,
+                "files": 0,
+                "problems": ["One thing"],
+            },
+        )
+        response = self.client.get(url)
+        self.assertContains(response, "2 pages")
+        self.assertContains(response, "One thing")
+
+    def test_through_a_skill(self):
+        from auctions import site_import
+
+        request = RequestFactory().post("/")
+        request.user = self.admin
+        request.palette_page = {}
+        with mock.patch("auctions.tasks.import_club_site.delay"):
+            result = palette_actions.run_action(
+                request, "import_club_site", {"club": self.club.name, "source": "old.example"}
+            )
+        self.assertNotIn("error", result, result)
+        self.assertEqual(site_import.last_report(self.site)["state"], "running")
+        cache.delete(site_import._lock_key(self.site))

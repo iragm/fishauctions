@@ -1173,3 +1173,13 @@ def drop_replaced_site_picture(sender, instance, **kwargs):
 @receiver(post_delete, sender="auctions.SiteOfficer")
 def drop_deleted_officer_photo(sender, instance, **kwargs):
     _drop_file_after_commit(instance.photo)
+
+
+@receiver(post_delete, sender="auctions.SiteMedia")
+def drop_deleted_site_media(sender, instance, **kwargs):
+    """A copied file goes with its row, a club's site with it."""
+    if instance.copied and instance.name:
+        from django.core.files.storage import default_storage
+
+        name = instance.name
+        transaction.on_commit(lambda: default_storage.delete(name))

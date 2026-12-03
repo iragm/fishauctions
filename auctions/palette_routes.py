@@ -1285,6 +1285,7 @@ EXCLUDED: dict[str, str] = {
     "club_site_officer_edit": "One board member, opened from the website page; save_site_officer for an agent.",
     "club_site_link_add": "Opened from the website page's Menu links list; save_site_menu_link for an agent.",
     "club_site_link_edit": "One menu link, opened from the website page; save_site_menu_link for an agent.",
+    "club_site_import": "Opened from the website page's Import button; import_club_site for an agent.",
     "club_site_form_add": "Opened from the website page's Forms list; save_site_form for an agent.",
     "club_site_form_edit": "One website form, opened from the website page; save_site_form for an agent.",
     "club_site_form_answers": "One form's answers, opened from the website page; read_site_form_answers for an agent.",

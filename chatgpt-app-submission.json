@@ -565,6 +565,18 @@
         "destructive_justification": "It deletes nothing and takes no payment, and whatever it adds or changes can be corrected afterwards, on the website or with another tool here."
       }
     },
+    "import_club_site": {
+      "annotations": {
+        "readOnlyHint": false,
+        "openWorldHint": false,
+        "destructiveHint": true
+      },
+      "justifications": {
+        "read_only_justification": "Changes data on this site: bring a club's old WordPress website over to its website here.",
+        "open_world_justification": "Stays inside this site's own auctions and clubs, scoped to what the signed-in user may already see or do there.",
+        "destructive_justification": "It copies another website into a club's public website, replacing pages already at the same addresses; their earlier versions are kept."
+      }
+    },
     "join_auction": {
       "annotations": {
         "readOnlyHint": false,

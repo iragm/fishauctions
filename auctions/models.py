@@ -3667,6 +3667,24 @@ class SiteFormSubmission(models.Model):
         ordering = ("-created_on", "-pk")
 
 
+class SiteMedia(models.Model):
+    """A file a club's old website served, copied here by ``auctions/site_import.py`` so its pages keep working.
+
+    ``name`` is fixed when the page that uses it is imported, so the page can point at it before the copy is made.
+    """
+
+    site = models.ForeignKey(ClubSite, on_delete=models.CASCADE, related_name="media")
+    source_url = models.CharField(max_length=1000)
+    source_hash = models.CharField(max_length=64)
+    name = models.CharField(max_length=255)
+    copied = models.BooleanField(default=False)
+    failed = models.BooleanField(default=False)
+    created_on = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        unique_together = (("site", "source_hash"),)
+
+
 class SitePageRevision(models.Model):
     """A saved version of a page, kept out of ``ClubHistory`` so page bodies never bloat it.
 
