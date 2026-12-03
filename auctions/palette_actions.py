@@ -8665,7 +8665,7 @@ def _site_page_row(page) -> dict[str, Any]:
 
 def club_site(request, params: dict[str, Any]) -> dict[str, Any]:
     """A club's website: where it answers, how it looks and its pages."""
-    from . import club_sites
+    from . import club_sites, site_import
 
     club, site, problem = _club_site_or_problem(request, params)
     if problem:
@@ -8693,6 +8693,7 @@ def club_site(request, params: dict[str, Any]) -> dict[str, Any]:
         ],
         "board": [{"role": officer.title, "name": officer.name} for officer in site.officers.all()],
         "menu_links": [{"label": link.label, "link": link.url} for link in site.menu_links.all()],
+        "last_import": site_import.last_report(site),
         "summary": f"{club.name}'s website is at {address}, with {len(pages)} page(s).",
         "followups": [{"label": "Website settings", "url": reverse("club_site", kwargs={"slug": club.slug})}],
     }
@@ -9033,6 +9034,23 @@ def remove_site_menu_link(request, params: dict[str, Any]) -> dict[str, Any]:
     from .models import SiteMenuLink
 
     return _remove_site_item(request, params, SiteMenuLink, "menu_link", "label", "menu link")
+
+
+def import_club_site(request, params: dict[str, Any]) -> dict[str, Any]:
+    """Queue bringing the club's old WordPress site over (``auctions/site_import.py``)."""
+    from . import site_import
+
+    club, site, problem = _club_site_or_problem(request, params)
+    if problem:
+        return problem
+    problem = site_import.start(site, _str(params, "source"), request.user)
+    if problem:
+        return _error(problem)
+    return _ok(
+        f"Importing into {club.name}'s website. club_site shows how it went.",
+        club=club.name,
+        followups=[{"label": "Import", "url": reverse("club_site_import", kwargs={"slug": club.slug})}],
+    )
 
 
 def _site_form_pk(site, hint: str):
@@ -14496,6 +14514,25 @@ register(
 
 register(
     Action(
+        name="import_club_site",
+        description=(
+            "Bring a club's old WordPress website over to its website here: pages at the same addresses, "
+            "posts, WPForms forms, the menu, and the pictures and PDFs they use. Pages already at those "
+            "addresses are replaced, keeping their earlier versions; posts already here are left as they are. "
+            "It runs for a few minutes; club_site shows how it went."
+        ),
+        params={"source": "string, required. The old site's address, like example.org.", "club": _SITE_CLUB},
+        danger=DANGER_CONFIRM,
+        destructive=True,
+        resolver=import_club_site,
+        confirm_template="Import a website",
+        examples=["copy our old wordpress site over"],
+        needs=NEEDS_CLUB_ADMIN,
+    )
+)
+
+register(
+    Action(
         name="read_site_form",
         description=(
             "One form on a club's website: what it's for, its questions, who hears about answers and the "
@@ -17636,6 +17673,7 @@ MCP_ONLY_SKILLS: dict[str, str] = {
     "remove_site_officer": _PRECISE_TARGET,
     "remove_site_menu_link": _PRECISE_TARGET,
     "read_site_form": _AGENT_OUTPUT,
+    "import_club_site": _READ_IT_FIRST,
     "save_site_form": _SPEAK_THE_FORM,
     "remove_site_form": _PRECISE_TARGET,
     "read_site_form_answers": _AGENT_OUTPUT,
@@ -17755,6 +17793,7 @@ SKILLS: dict[str, str] = {
     "ClubSiteOfficerView": "save_site_officer",
     "ClubSiteMenuLinkView": "save_site_menu_link",
     "ClubSiteFormView": "save_site_form",
+    "ClubSiteImportView": "import_club_site",
     "AuctionTOSAdmin": "update_person",
     # One setting at a time; dates and rules text stay on the page.
     "AuctionUpdate": "update_auction_setting",

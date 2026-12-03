@@ -508,6 +508,37 @@ def purge_square_offsite_payments(self):
 
 
 @shared_task(bind=True, ignore_result=True)
+def import_club_site(self, site_pk, base, user_pk):
+    """Bring a club's old WordPress site over (auctions/site_import.py), then copy its files in batches."""
+    from django.contrib.auth.models import User
+
+    from auctions import site_import
+    from auctions.models import ClubSite
+
+    site = ClubSite.objects.filter(pk=site_pk).select_related("club").first()
+    if site is None:
+        return
+    report = site_import.run(site, base, User.objects.filter(pk=user_pk).first())
+    if report.get("files"):
+        site_import.start_copying(site)
+
+
+@shared_task(bind=True, ignore_result=True)
+def copy_club_site_media(self, site_pk, token):
+    """Copy one batch of an imported club site's pictures and PDFs, and queue the next."""
+    from django.db import transaction
+
+    from auctions import site_import
+    from auctions.models import ClubSite
+
+    site = ClubSite.objects.filter(pk=site_pk).first()
+    if site is None:
+        return
+    if site_import.copy_batch(site, token):
+        transaction.on_commit(lambda: copy_club_site_media.delay(site_pk, token))
+
+
+@shared_task(bind=True, ignore_result=True)
 def purge_site_form_answers(self):
     """Forget what visitors sent through club website forms, past retention (auctions/site_forms.py)."""
     from auctions import site_forms

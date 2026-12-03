@@ -26,7 +26,7 @@ from django.utils import timezone
 from django.utils.http import url_has_allowed_host_and_scheme
 from django.views import View
 
-from auctions import club_sites, site_forms
+from auctions import club_sites, site_forms, site_import
 from auctions.client_ip import rate_limit_address
 from auctions.club_site_forms import (
     ClubSiteForm,
@@ -58,6 +58,7 @@ from auctions.views.base import (
 
 __all__ = [
     "ClubSiteEnableView",
+    "ClubSiteImportView",
     "ClubSiteFormAnswersView",
     "ClubSiteFormView",
     "ClubSiteMenuLinkView",
@@ -611,3 +612,20 @@ class ClubSiteFormAnswersView(_SiteEditorMixin, View):
             cells.append(site_forms.paid_label(answer))
             writer.writerow([csv_cell(cell) for cell in cells])
         return response
+
+
+class ClubSiteImportView(_SiteEditorMixin, View):
+    """Bring the club's old WordPress site over, and how the last import went."""
+
+    def get(self, request, slug):
+        site_import.resume_copying(self.site)
+        context = self._context(report=site_import.last_report(self.site), source=request.GET.get("from", ""))
+        return render(request, "auctions/club_site/import.html", context)
+
+    def post(self, request, slug):
+        problem = site_import.start(self.site, request.POST.get("source"), request.user)
+        if problem:
+            messages.error(request, problem)
+        else:
+            messages.success(request, "Importing. This page shows how it went.")
+        return redirect("club_site_import", slug=self.club.slug)
