@@ -618,6 +618,7 @@ class ClubSiteImportView(_SiteEditorMixin, View):
     """Bring the club's old WordPress site over, and how the last import went."""
 
     def get(self, request, slug):
+        site_import.resume_copying(self.site)
         context = self._context(report=site_import.last_report(self.site), source=request.GET.get("from", ""))
         return render(request, "auctions/club_site/import.html", context)
 

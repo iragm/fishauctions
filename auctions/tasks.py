@@ -520,22 +520,22 @@ def import_club_site(self, site_pk, base, user_pk):
         return
     report = site_import.run(site, base, User.objects.filter(pk=user_pk).first())
     if report.get("files"):
-        copy_club_site_media.delay(site_pk)
+        site_import.start_copying(site)
 
 
 @shared_task(bind=True, ignore_result=True)
-def copy_club_site_media(self, site_pk):
+def copy_club_site_media(self, site_pk, token):
     """Copy one batch of an imported club site's pictures and PDFs, and queue the next."""
+    from django.db import transaction
+
     from auctions import site_import
     from auctions.models import ClubSite
 
     site = ClubSite.objects.filter(pk=site_pk).first()
     if site is None:
         return
-    remaining = site_import.copy_media(site)
-    site_import.finish_copying(site, remaining)
-    if remaining:
-        copy_club_site_media.delay(site_pk)
+    if site_import.copy_batch(site, token):
+        transaction.on_commit(lambda: copy_club_site_media.delay(site_pk, token))
 
 
 @shared_task(bind=True, ignore_result=True)

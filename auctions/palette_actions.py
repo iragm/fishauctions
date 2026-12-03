@@ -14518,8 +14518,8 @@ register(
         description=(
             "Bring a club's old WordPress website over to its website here: pages at the same addresses, "
             "posts, WPForms forms, the menu, and the pictures and PDFs they use. Pages already at those "
-            "addresses are replaced, keeping their earlier versions. It runs for a few minutes; club_site "
-            "shows how it went."
+            "addresses are replaced, keeping their earlier versions; posts already here are left as they are. "
+            "It runs for a few minutes; club_site shows how it went."
         ),
         params={"source": "string, required. The old site's address, like example.org.", "club": _SITE_CLUB},
         danger=DANGER_CONFIRM,

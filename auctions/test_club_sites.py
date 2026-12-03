@@ -1085,15 +1085,62 @@ class SiteImportTests(WritableMediaRoot, ClubSiteCase):
         picture = media.get(source_url__endswith="tank.png")
         self.assertIn(default_storage.url(picture.name), history.body)
         self.assertTrue(default_storage.exists(picture.name))
-        site_import.finish_copying(self.site, 0)
 
-        # Again: everything is updated in place, nothing doubled.
+        # Again, after the club made changes: pages update in place keeping what the club decided, posts
+        # and the club's own forms are left alone, and a file that failed is tried again.
+        SitePage.objects.filter(pk=history.pk).update(published=False)
+        SitePost.objects.filter(pk=post.pk).update(body="<p>Edited here</p>")
+        own = SiteForm.objects.create(site=self.site, title="Contact Us")
         report = site_import.run(self.site, old.base, self.admin, fetch=old)
         self.assertEqual(SitePage.objects.filter(site=self.site).count(), 3)
-        self.assertEqual(SitePost.objects.filter(site=self.site).count(), 1)
-        self.assertEqual(SiteForm.objects.filter(site=self.site).count(), 1)
+        self.assertFalse(SitePage.objects.get(pk=history.pk).published)
+        self.assertEqual(SitePost.objects.get(site=self.site).body, "<p>Edited here</p>")
+        self.assertEqual(report["posts_kept"], 1)
+        self.assertEqual(SiteForm.objects.filter(site=self.site).count(), 2)
+        self.assertFalse(own.fields.exists())
         self.assertEqual(SiteMedia.objects.filter(site=self.site).count(), 3)
-        self.assertEqual(report["files"], 0)
+        self.assertEqual(report["files"], 1)
+
+    def test_a_static_front_page_becomes_the_home_page(self):
+        from auctions import site_import
+
+        old = _OldSite()
+        old.pages.append(
+            {
+                "slug": "home",
+                "link": f"{old.base}/",
+                "title": {"rendered": "Home"},
+                "content": {"rendered": "<p>Front</p>"},
+            }
+        )
+        old.home = old.home.replace('class="home blog"', 'class="home page-id-9"')
+        site_import.run(self.site, old.base, self.admin, fetch=old)
+        self.assertEqual(SitePage.objects.get(site=self.site, path="").body, "<p>Front</p>")
+
+    def test_one_copy_chain_at_a_time_and_a_dead_one_restarts(self):
+        from auctions import site_import
+
+        old = _OldSite()
+        site_import.run(self.site, old.base, self.admin, fetch=old)
+        with mock.patch("auctions.tasks.copy_club_site_media.delay") as queued:
+            with self.captureOnCommitCallbacks(execute=True):
+                token = site_import.start_copying(self.site)
+                self.assertIsNone(site_import.start_copying(self.site))
+            self.assertEqual(queued.call_count, 1)
+            self.assertEqual(
+                site_import.start(self.site, "old.example", self.admin),
+                "Still copying files from the last import. Try again once it's done.",
+            )
+            self.assertFalse(site_import.copy_batch(self.site, "someone-else", fetch=old))
+            self.assertFalse(site_import.copy_batch(self.site, token, fetch=old))
+            self.assertEqual(site_import.last_report(self.site)["state"], "done")
+            # A report still copying with nobody copying: reading the import page starts a chain.
+            site_import.save_report(self.site, {"state": "copying", "source": old.base})
+            self.client.force_login(self.admin)
+            with self.captureOnCommitCallbacks(execute=True):
+                self.client.get(reverse("club_site_import", kwargs={"slug": self.club.slug}))
+            self.assertEqual(queued.call_count, 2)
+        cache.delete(site_import._copying_key(self.site))
 
     def test_only_public_addresses_are_fetched(self):
         from auctions import site_import
@@ -1104,6 +1151,11 @@ class SiteImportTests(WritableMediaRoot, ClubSiteCase):
         with mock.patch("socket.getaddrinfo", return_value=[(2, 1, 6, "", ("192.168.1.5", 0))]):
             with self.assertRaises(site_import.ImportProblem):
                 site_import.fetch("https://sneaky.example/")
+        for address in ("64:ff9b::a00:1", "::ffff:10.0.0.1", "::10.0.0.1", "fe80::1", "169.254.169.254", "100.64.0.1"):
+            with self.subTest(address=address):
+                self.assertFalse(site_import._is_public(address))
+        self.assertTrue(site_import._is_public("8.8.8.8"))
+        self.assertTrue(site_import._is_public("2606:4700::1111"))
         self.assertEqual(site_import.wordpress_base("Old.Example/about"), ("https://old.example", ""))
         self.assertTrue(site_import.wordpress_base("https://user:pw@old.example")[1])
 

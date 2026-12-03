@@ -3609,6 +3609,8 @@ class SiteForm(models.Model):
     price = models.PositiveIntegerField(null=True, blank=True)
     capacity = models.PositiveIntegerField(null=True, blank=True)
     is_open = models.BooleanField(default=True)
+    #: Where an imported form came from, so importing again updates it and never a form the club made.
+    source = models.CharField(max_length=200, blank=True, default="")
     created_on = models.DateTimeField(auto_now_add=True)
 
     class Meta:
@@ -3679,6 +3681,7 @@ class SiteMedia(models.Model):
     name = models.CharField(max_length=255)
     copied = models.BooleanField(default=False)
     failed = models.BooleanField(default=False)
+    size = models.PositiveBigIntegerField(default=0)
     created_on = models.DateTimeField(auto_now_add=True)
 
     class Meta:
