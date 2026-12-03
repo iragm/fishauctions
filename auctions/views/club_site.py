@@ -25,7 +25,7 @@ from django.views import View
 from auctions import club_sites
 from auctions.club_site_forms import ClubSiteForm, SitePageForm
 from auctions.models import SitePage, SitePageRevision
-from auctions.views.base import ClubViewMixin
+from auctions.views.base import ClubViewMixin, safe_next_url
 
 __all__ = [
     "ClubSiteEnableView",
@@ -106,7 +106,10 @@ def club_site_to_main_site(request, rest):
     if request.method not in ("GET", "HEAD"):
         raise Http404
     query = request.META.get("QUERY_STRING")
-    return HttpResponseRedirect(club_sites.main_site_url(f"/{rest}") + (f"?{query}" if query else ""))
+    target = club_sites.main_site_url(f"/{rest}") + (f"?{query}" if query else "")
+    if url_has_allowed_host_and_scheme(target, allowed_hosts={club_sites.site_domain()}):
+        return HttpResponseRedirect(target)
+    raise Http404
 
 
 def _this_site_has(path: str) -> bool:
@@ -130,9 +133,7 @@ def club_site_sso_start(request):
     host = club_sites.host_of(request)
     if not club_sites.signs_in_here(host):
         raise Http404
-    next_url = request.GET.get("next") or "/"
-    if not url_has_allowed_host_and_scheme(next_url, allowed_hosts={request.get_host()}):
-        next_url = "/"
+    next_url = safe_next_url(request, "/")
     if request.user.is_authenticated:
         return HttpResponseRedirect(next_url)
     state = secrets.token_urlsafe(24)
@@ -173,7 +174,13 @@ def club_site_authorize(request):
         raise Http404
     code = club_sites.issue_code(request.user, host, state)
     scheme = "http" if settings.DEBUG else "https"
-    return HttpResponseRedirect(f"{scheme}://{host}/sso/callback/?{urlencode({'code': code, 'state': state})}")
+    target = f"{scheme}://{host}/sso/callback/?{urlencode({'code': code, 'state': state})}"
+    # Only to the host the club's site is stored under, not merely one that looked it up.
+    site = club_sites.site_for_host(host)
+    home = f"{site.subdomain}.{club_sites.site_domain()}" if site else ""
+    if url_has_allowed_host_and_scheme(target, allowed_hosts={home}, require_https=not settings.DEBUG):
+        return HttpResponseRedirect(target)
+    raise Http404
 
 
 # ------------------------------------------------------------------------------------------ editor
