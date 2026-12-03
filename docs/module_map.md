@@ -32,7 +32,7 @@ this only quotes its opening sentence.
 - **`account_export.py`** (311 lines)
   "Download my data": everything this site holds about one person, as one JSON file.
   `export`, `filename`
-- **`account_merge.py`** (428 lines)
+- **`account_merge.py`** (429 lines)
   Merging two accounts one person owns: what moves, what is dropped, and the request that gates it.
   `MergeRefused`, `find_user`, `pending_request`, `pending_against`, `request_merge`, `cancel_request`, `decline_request`, `merge_summary`, `accept_merge`, `merge_accounts`
 - **`account_nav.py`** (201 lines)
@@ -122,13 +122,20 @@ this only quotes its opening sentence.
 - **`club_onboarding.py`** (137 lines)
   Putting a club on the site: the checks an admin's ``add_club`` proposal and a member's own "add your
   `web_address`, `club_fields`, `waiting_for`, `add_my_club`
+- **`club_site_forms.py`** (77 lines)
+  Forms for a club's website: its settings and its pages. The rules live in ``club_sites``.
+  `ClubSiteForm`, `SitePageForm`
+- **`club_site_urls.py`** (32 lines)
+  The URLconf a club website's host is answered with (``ClubSiteHostMiddleware`` picks it).
+- **`club_sites.py`** (472 lines)
+  Club websites: a club's own site, served by this app on the club's domain.
 - **`command_palette.py`** (1669 lines)
   Shared logic for the command palette, behind the JSON views.
   `resolve_page`, `app_destinations_for_prompt`, `app_deep_link_by_name`, `page_verb_items`, `default_items`, `search`, `with_ask_ai`, `log_search`
 - **`consumers.py`** (510 lines)
   The websocket half of the site: live bidding, chat, and "somebody else just bid".
   `check_chat_permissions`, `check_all_permissions`, `post_chat_message`, `broadcast_bid_result`, `LotConsumer`, `UserConsumer`, `BuyingConsumer`, `AuctionConsumer`
-- **`context_processors.py`** (417 lines)
+- **`context_processors.py`** (433 lines)
   Values every template needs and no view should have to pass.
 - **`crawlers.py`** (136 lines)
   Telling a crawler from a visitor by its User-Agent.
@@ -172,7 +179,7 @@ this only quotes its opening sentence.
 - **`form_friction.py`** (177 lines)
   The view mixin that writes :class:`auctions.friction_models.FormFailure` rows.
   `error_codes`, `abandon_token`, `read_abandon_token`, `record_form_failure`, `FormFrictionMixin`
-- **`forms.py`** (6770 lines)
+- **`forms.py`** (6773 lines)
   Every form on the site.
 - **`free_text_usage.py`** (212 lines)
   What clubs type into invoice adjustment notes and custom lot fields, grouped by common terms.
@@ -188,7 +195,7 @@ this only quotes its opening sentence.
 - **`google_wallet.py`** (302 lines)
   Helpers for the Google Wallet REST API.
   `is_configured`, `get_access_token`, `member_text_modules`, `update_generic_object_for_member`, `expire_generic_object_for_member`, `create_generic_class`
-- **`help_guides.py`** (1009 lines)
+- **`help_guides.py`** (1012 lines)
   The help guides at /help/: which guides exist, how they're grouped, and what each one has to cover.
 - **`help_stats.py`** (1164 lines)
   The numbers the help guides quote: facts from every auction on the site, and from the reader's own.
@@ -217,13 +224,13 @@ this only quotes its opening sentence.
   After an online auction: who comes to which pickup, and how far along the club is.
 - **`mailchimp.py`** (656 lines)
   One-way Django -> Mailchimp sync for clubs.
-- **`middleware.py`** (217 lines)
+- **`middleware.py`** (245 lines)
   Custom middleware for the auctions application.
-  `ContentSecurityPolicyMiddleware`, `ShortAnonymousSessionMiddleware`, `CrawlerSessionMiddleware`, `PrivatePageMiddleware`, `MobileAppMiddleware`, `SlowRequestMiddleware`
+  `ContentSecurityPolicyMiddleware`, `ShortAnonymousSessionMiddleware`, `CrawlerSessionMiddleware`, `PrivatePageMiddleware`, `MobileAppMiddleware`, `SlowRequestMiddleware`, `ClubSiteHostMiddleware`
 - **`model_caching.py`** (79 lines)
   ``@cached_property`` on a model, and the invalidation that makes it safe.
   `InvalidatesRelatedCache`, `CachedPropertiesMixin`
-- **`models.py`** (16009 lines)
+- **`models.py`** (16094 lines)
   The database: 80 models, mostly in one file because 29 of them form a single dependency cycle
 - **`moderation_admin.py`** (175 lines)
   The Django admin for the moderation queue: reports, copyright notices, strikes, and library documents.
@@ -243,11 +250,11 @@ this only quotes its opening sentence.
 - **`notifications.py`** (317 lines)
   Email to mobile-push routing.
   `push_configured`, `user_prefers_push`, `user_has_app_push`, `notify_user`, `notify_running_total`, `send_fcm_message`, `send_fcm_data_message`
-- **`palette_actions.py`** (17314 lines)
+- **`palette_actions.py`** (17671 lines)
   The things the command palette's assist, and ``/mcp/``, are allowed to do.
 - **`palette_assist.py`** (2319 lines)
   Natural-language orchestration for the command palette.
-- **`palette_routes.py`** (2126 lines)
+- **`palette_routes.py`** (2157 lines)
   Every named URL, as a :class:`Route` the palette assistant can reach or an :data:`EXCLUDED` entry
 - **`passkit_views.py`** (188 lines)
   Apple PassKit web service: the endpoints installed Wallet passes talk to.
@@ -471,6 +478,9 @@ this only quotes its opening sentence.
 - **`test_club_settings.py`** (691 lines)
   A club's own settings pages: BAP, general settings and email routing.
   `ClubBapSettingsViewTests`, `ClubSettingsViewTests`, `ClubEmailRoutingTests`, `RoutedSenderDisplayNameTests`, `SesSendsTheMessagesOwnFromAddressTests`, `InboundEmailRoutingAPITests`, `AuctionSlugSanitizationTests`, `AuctionEmailSenderTests`, `ClubEmailSettingsFormTests`
+- **`test_club_sites.py`** (446 lines)
+  Club websites (``auctions/club_sites.py``): routing by host, sign-in across, the editor and its skills.
+  `RulesTests`, `ClubSiteCase`, `PublicSiteTests`, `SignInTests`, `EditorTests`, `SkillTests`, `EnableThroughProposalTests`
 - **`test_club_users.py`** (1490 lines)
   Managing people through a club rather than through an auction, and the bid API.
   `ManageUsersThroughClubTests`, `PlaceBidApiTests`
@@ -684,7 +694,7 @@ this only quotes its opening sentence.
   `PageViewPathTests`, `MigrationHostListTests`, `PageViewCreateStoresAPathTests`
 - **`test_palette_account.py`** (891 lines)
   The rest of the account, and the auction and club setup pages behind it.
-- **`test_palette_assist.py`** (5581 lines)
+- **`test_palette_assist.py`** (5583 lines)
   Tests for the command palette's natural-language assist.
 - **`test_palette_core.py`** (1303 lines)
   The command palette itself, and the mobile surfaces that call into it.
@@ -876,7 +886,7 @@ this only quotes its opening sentence.
 - **`uptime.py`** (142 lines)
   When the server and each container last started, and the longest stretch with no page views.
   `host_booted`, `container_started`, `record_start`, `longest_quiet`, `uptime`
-- **`urls.py`** (1408 lines)
+- **`urls.py`** (1418 lines)
   Every URL on the site, and the one place a new one has to be declared.
 - **`usability_report.py`** (276 lines)
   The usability measurements for the dashboard.
@@ -955,7 +965,7 @@ The library: documents people upload, read into text, and searched from ``/libra
 - **`chatgpt_reviewer.py`** (158 lines)
   Make the account OpenAI's reviewer signs in with, and the auction its test cases name.
   `Command`
-- **`chatgpt_submission.py`** (431 lines)
+- **`chatgpt_submission.py`** (437 lines)
   Write ``chatgpt-app-submission.json``, the file OpenAI's plugin form imports.
   `behaviour`, `justifications`, `build`, `Command`
 - **`check_apple_wallet.py`** (91 lines)
@@ -1049,7 +1059,7 @@ The library: documents people upload, read into text, and searched from ``/libra
 
 The site's Model Context Protocol server, and the tool catalogue behind it.
 
-- **`admin.py`** (3854 lines)
+- **`admin.py`** (3896 lines)
   ``/mcp/admin/``: the site as its superusers' agents read it, and the changes they may only propose.
 - **`admin_reports.py`** (2094 lines)
   Nineteen reports on ``/mcp/admin/`` that each settle one growth decision, read-only and with nobody named.
@@ -1244,6 +1254,9 @@ Every view on the site, split by the part of it the view belongs to.
 - **`club_reports.py`** (852 lines)
   What a club's officers read: history, stats, the treasurer's report, money in and out.
   `ClubHistoryView`, `ClubStatsView`, `ClubTreasurerReportView`, `ClubTreasurerReportExportView`, `ClubMoneyCreateView`, `ClubMoneyBalanceView`, `ClubMemberCSVImportView`, `ClubMemberCSVExportView`
+- **`club_site.py`** (298 lines)
+  A club's own website: the pages it serves on its own host, sign-in across to it, and the editor.
+  `club_site_page`, `club_site_to_main_site`, `club_site_robots`, `club_site_sso_start`, `club_site_sso_callback`, `club_site_authorize`, `ClubSiteView`, `ClubSitePageView`, `ClubSitePageHistoryView`, `ClubSiteEnableView`
 - **`discord.py`** (972 lines)
   Discord: verifying signatures, answering interactions, and syncing roles.
   `InboundEmailRoutingView`, `verify_discord_signature`, `assign_discord_role`, `DiscordInteractionsView`, `LotBapPointsView`, `ClubDiscordConfigView`, `ClubDiscordFetchRolesView`, `ClubDiscordEditRoleView`, `ClubDiscordSetDefaultRoleView`, `ClubDiscordSendJoinMessageView`
@@ -1313,8 +1326,8 @@ This will make sure the app is always imported when
 - **`_env.py`** (74 lines)
   Helpers for parsing environment variables in settings.
   `parse_bool_env`, `require_secure_prod_secrets`, `env_has_real_value`
-- **`asgi.py`** (80 lines)
-  `LogWebsocketExceptions`
+- **`asgi.py`** (112 lines)
+  `LogWebsocketExceptions`, `ClubSiteOriginValidator`
 - **`asgi_old.py`** (25 lines)
   ASGI config for fishauctions project.
 - **`celery.py`** (326 lines)
@@ -1326,7 +1339,7 @@ This will make sure the app is always imported when
 - **`firebase_config.py`** (88 lines)
   Parse the public Firebase client-config files that ship with the mobile build.
   `load_android_config`, `load_ios_config`, `load_firebase_client_config`
-- **`settings.py`** (1339 lines)
+- **`settings.py`** (1342 lines)
   Django settings for fishauctions. Reads .env; variables are documented in .env.example.
 - **`static_storage.py`** (52 lines)
   Content-hashed names for `/static/`, tolerant of the two things that would break a deploy.

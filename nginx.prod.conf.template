@@ -38,7 +38,8 @@ server {
     listen [::]:443 ssl;
     http2 on;
 
-    server_name __SITE_DOMAIN__;
+    # The subdomains are club websites (auctions/club_sites.py); Django answers only an enabled one.
+    server_name __SITE_DOMAIN__ *.__SITE_DOMAIN__;
 
     include /config/nginx/ssl.conf;
 

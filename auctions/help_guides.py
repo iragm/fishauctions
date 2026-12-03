@@ -832,6 +832,7 @@ CLUB_SETTINGS_NOT_IN_HELP: dict[str, str] = {
             "homepage",
             "facebook_page",
             "discord_invite_link",
+            "instagram",
             "description",
             "location",
             "location_coordinates",
@@ -852,6 +853,8 @@ CLUB_SETTINGS_NOT_IN_HELP: dict[str, str] = {
 
 #: Pages that are deliberately in no guide.
 NOT_IN_HELP: dict[str, str] = {
+    "club_site": "Club websites are on for one club while it is tried out; the guide comes when every club can have one.",
+    "club_site_page_add": "Club websites are on for one club while it is tried out; the guide comes when every club can have one.",
     "home": "The front page is where people start, not something to explain.",
     "tos": "Legal text; it says what it says.",
     "privacy_policy": "Legal text; it says what it says.",

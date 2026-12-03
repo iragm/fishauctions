@@ -8601,6 +8601,233 @@ def add_club_event(request, params: dict[str, Any]) -> dict[str, Any]:
     )
 
 
+# --- a club's own website (auctions/club_sites.py) ----------------------------------------------
+
+
+def _club_site_or_problem(request, params: dict[str, Any]):
+    """The club and its website for someone who may edit it: ``(club, site, problem)``."""
+    from . import club_sites
+
+    club, problem = _club_or_problem(request, params)
+    if problem:
+        return None, None, problem
+    if not club.site_enabled:
+        return None, None, _error(f"{club.name}'s website isn't turned on.")
+    if not club_sites.can_edit(request.user, club):
+        return None, None, _error(f"You don't have permission to change {club.name}'s website.")
+    return club, club_sites.site_for_club(club), None
+
+
+def _site_page_or_problem(site, hint: str):
+    """One page of a site by address or title: ``(page, problem)``."""
+    from . import club_sites
+    from .models import SitePage
+
+    hint = (hint or "").strip()
+    path, _ = club_sites.normalize_path(hint)
+    pages = SitePage.objects.filter(site=site)
+    page = pages.filter(path=path).first() if hint in ("", "/") or path else None
+    if page is None and hint and hint != "/":
+        matches = list(pages.filter(title__iexact=hint)[:2]) or list(
+            pages.filter(title__icontains=hint)[: AMBIGUOUS_LIMIT + 1]
+        )
+        if len(matches) > 1:
+            return None, _need(
+                "Which page?",
+                [{"label": f"{match.title} (/{match.path})", "value": f"/{match.path}"} for match in matches],
+            )
+        page = matches[0] if matches else None
+    if page is None:
+        return None, _error(f"There's no page at “{hint or '/'}”.")
+    return page, None
+
+
+def _site_page_row(page) -> dict[str, Any]:
+    from . import club_sites
+
+    return {
+        "title": page.title,
+        "path": club_sites.page_url(page.path),
+        "published": page.published,
+        "members_only": page.members_only,
+        "in_menu": page.show_in_menu,
+        "menu_position": page.menu_order,
+    }
+
+
+def club_site(request, params: dict[str, Any]) -> dict[str, Any]:
+    """A club's website: where it answers, how it looks and its pages."""
+    from . import club_sites
+
+    club, site, problem = _club_site_or_problem(request, params)
+    if problem:
+        return problem
+    pages = [_site_page_row(page) for page in site.pages.all()]
+    address = club_sites.site_url(site)
+    return {
+        "found": True,
+        "club": club.name,
+        "address": address,
+        "subdomain": site.subdomain,
+        "theme": site.theme,
+        "primary_color": site.primary_color,
+        "accent_color": site.accent_color,
+        "pages": pages,
+        "summary": f"{club.name}'s website is at {address}, with {len(pages)} page(s).",
+        "followups": [{"label": "Website settings", "url": reverse("club_site", kwargs={"slug": club.slug})}],
+    }
+
+
+def read_site_page(request, params: dict[str, Any]) -> dict[str, Any]:
+    """One page of a club's website, as its HTML, with its saved versions."""
+    club, site, problem = _club_site_or_problem(request, params)
+    if problem:
+        return problem
+    page, problem = _site_page_or_problem(site, _str(params, "page"))
+    if problem:
+        return problem
+    versions = [
+        {
+            "version": revision.pk,
+            "saved": user_time(request.user, revision.saved_on),
+            "title": revision.title,
+            "path": f"/{revision.path}",
+        }
+        for revision in page.revisions.all()[:LIST_LIMIT]
+    ]
+    return {
+        "found": True,
+        "club": club.name,
+        **_site_page_row(page),
+        "body_html": page.body,
+        "versions": versions,
+        "summary": f"{page.title}, at /{page.path}.",
+    }
+
+
+def set_club_site(request, params: dict[str, Any]) -> dict[str, Any]:
+    """Change a website's address or colours through ``ClubSiteForm``, as its settings page does."""
+    from . import club_sites
+    from .club_site_forms import ClubSiteForm
+
+    club, site, problem = _club_site_or_problem(request, params)
+    if problem:
+        return problem
+    data = {
+        "subdomain": _str(params, "subdomain") or site.subdomain,
+        "theme": _str(params, "theme") or site.theme,
+        "primary_color": _str(params, "primary_color") or site.primary_color,
+        "accent_color": _str(params, "accent_color") or site.accent_color,
+    }
+    old_subdomain = site.subdomain
+    form = ClubSiteForm(data, instance=site)
+    if not form.is_valid():
+        return _form_problem(form)
+    if form.cleaned_data["subdomain"] != old_subdomain:
+        club_sites.forget_site(club_sites.site_for_club(club, create=False))
+    form.save()
+    club_sites.forget_site(site)
+    return _ok(
+        f"Saved {club.name}'s website settings.",
+        club=club.name,
+        address=club_sites.site_url(site),
+    )
+
+
+def save_site_page(request, params: dict[str, Any]) -> dict[str, Any]:
+    """Add a page to a club's website, or change one, through ``SitePageForm`` and ``club_sites.save_page``."""
+    from . import club_sites
+    from .club_site_forms import SitePageForm
+    from .models import SitePage
+
+    club, site, problem = _club_site_or_problem(request, params)
+    if problem:
+        return problem
+    page = None
+    if _str(params, "page"):
+        page, problem = _site_page_or_problem(site, _str(params, "page"))
+        if problem:
+            return problem
+    title = _str(params, "title") or (page.title if page else "")
+    if not title:
+        return _need("What's the page called?")
+    if "path" in params:
+        path = _str(params, "path")
+    else:
+        path = page.path if page else ""
+
+    def flag(key, current):
+        value = _flag(params, key)
+        return current if value is None else value
+
+    data = {
+        "title": title,
+        "path": path,
+        "body": _str(params, "body_html") if "body_html" in params else (page.body if page else ""),
+        "published": flag("published", page.published if page else True),
+        "members_only": flag("members_only", page.members_only if page else False),
+        "show_in_menu": flag("in_menu", page.show_in_menu if page else True),
+        "menu_order": _int(params, "menu_position", page.menu_order if page else 0),
+    }
+    form = SitePageForm(data, instance=page or SitePage(site=site), site=site)
+    if not form.is_valid():
+        return _form_problem(form)
+    cleaned = form.cleaned_data
+    try:
+        saved = club_sites.save_page(
+            site,
+            request.user,
+            page=page,
+            title=cleaned["title"],
+            path=cleaned["path"],
+            body=cleaned["body"],
+            published=cleaned["published"],
+            members_only=cleaned["members_only"],
+            show_in_menu=cleaned["show_in_menu"],
+            menu_order=cleaned["menu_order"],
+        )
+    except club_sites.PathTaken as taken:
+        return _error(str(taken))
+    return _ok(
+        f"{'Saved' if page else 'Added'} {saved.title} at /{saved.path}.",
+        club=club.name,
+        page=saved.title,
+        path=club_sites.page_url(saved.path),
+    )
+
+
+def remove_site_page(request, params: dict[str, Any]) -> dict[str, Any]:
+    """Delete one page of a club's website, with its history."""
+    club, site, problem = _club_site_or_problem(request, params)
+    if problem:
+        return problem
+    if not _str(params, "page"):
+        return _need("Which page? Give me its address or title.")
+    page, problem = _site_page_or_problem(site, _str(params, "page"))
+    if problem:
+        return problem
+    title = page.title
+    page.delete()
+    return _ok(f"Deleted {title} from {club.name}'s website.", club=club.name)
+
+
+def restore_site_page(request, params: dict[str, Any]) -> dict[str, Any]:
+    """Put a page back the way one of its saved versions had it."""
+    from . import club_sites
+
+    club, site, problem = _club_site_or_problem(request, params)
+    if problem:
+        return problem
+    page, problem = _site_page_or_problem(site, _str(params, "page"))
+    if problem:
+        return problem
+    revision = page.revisions.filter(pk=_int(params, "version") or 0).first()
+    if revision is None:
+        return _error(f"{page.title} has no version {params.get('version')}; read_site_page lists them.")
+    saved = club_sites.restore_revision(revision, request.user)
+    return _ok(f"Restored {saved.title} as it was {user_time(request.user, revision.saved_on)}.", club=club.name)
+
+
 def update_club_event(request, params: dict[str, Any]) -> dict[str, Any]:
     """Change or cancel a club event. Auction-generated events accept only wording; dates, location and
     existence belong to the auction.
@@ -13601,6 +13828,123 @@ register(
     )
 )
 
+_SITE_CLUB = "string, optional. Club name. See my_context."
+_SITE_PAGE = "string, required. The page's address (/about/, or / for the home page) or its title."
+
+register(
+    Action(
+        name="club_site",
+        description=(
+            "A club's own website: where it answers, its colours and every page with its address. "
+            "Only for a club whose website is turned on, and only its settings editors."
+        ),
+        params={"club": _SITE_CLUB},
+        danger=DANGER_SAFE,
+        resolver=club_site,
+        lookup=True,
+        examples=["what pages are on our website", "where is our club website"],
+        needs=NEEDS_CLUB_ADMIN,
+    )
+)
+
+register(
+    Action(
+        name="read_site_page",
+        description=(
+            "One page of a club's website as HTML, with its saved versions, before changing it with "
+            "save_site_page or putting an old version back with restore_site_page."
+        ),
+        params={"page": _SITE_PAGE, "club": _SITE_CLUB},
+        danger=DANGER_SAFE,
+        resolver=read_site_page,
+        lookup=True,
+        examples=["show me the about page on our website"],
+        needs=NEEDS_CLUB_ADMIN,
+    )
+)
+
+register(
+    Action(
+        name="set_club_site",
+        description="Change a club website's address on this site, or its two colours. Name only what changes.",
+        params={
+            "subdomain": "string, optional. The first part of its address here, lowercase letters, numbers and dashes.",
+            "theme": "string, optional. classic.",
+            "primary_color": "string, optional. The main colour, like #1f5f8b.",
+            "accent_color": "string, optional. The second colour, like #e07a1f.",
+            "club": _SITE_CLUB,
+        },
+        danger=DANGER_CONFIRM,
+        destructive=True,
+        resolver=set_club_site,
+        confirm_template="Change the website",
+        examples=["make our website green"],
+        needs=NEEDS_CLUB_ADMIN,
+    )
+)
+
+register(
+    Action(
+        name="save_site_page",
+        description=(
+            "Add a page to a club's website, or change one. Name the page to change it and only what "
+            "changes; leave page out to add one. Moving a page leaves its old address pointing at it."
+        ),
+        params={
+            "page": "string, optional. The page to change, by address or title. Omit to add a page.",
+            "title": "string, optional. Its title; required for a new page.",
+            "path": "string, optional. Its address, like about or events/2027; blank for the home page.",
+            "body_html": (
+                "string, optional. The whole page as HTML; replaces what's there, so start from "
+                "read_site_page. Pictures stay; scripts go, and so does any embed except Google Forms, "
+                "Docs, Drive, Maps and Calendar, YouTube, Vimeo, Facebook, JotForm and Instagram."
+            ),
+            "published": "boolean, optional, default true. False keeps it as a draft only editors see.",
+            "members_only": "boolean, optional, default false. Only the club's members can read it.",
+            "in_menu": "boolean, optional, default true. Listed in the website's menu.",
+            "menu_position": "integer, optional, default 0. Lower comes first in the menu.",
+            "club": _SITE_CLUB,
+        },
+        danger=DANGER_CONFIRM,
+        destructive=True,
+        resolver=save_site_page,
+        confirm_template="Save a website page",
+        examples=["add a page about our meetings to the website", "move the bylaws page to /about/bylaws"],
+        needs=NEEDS_CLUB_ADMIN,
+    )
+)
+
+register(
+    Action(
+        name="remove_site_page",
+        description="Delete one page of a club's website, and its saved versions. It can't be undone.",
+        params={"page": _SITE_PAGE, "club": _SITE_CLUB},
+        danger=DANGER_CONFIRM,
+        destructive=True,
+        resolver=remove_site_page,
+        confirm_template="Delete a website page",
+        examples=["delete the old swap page from our website"],
+        needs=NEEDS_CLUB_ADMIN,
+    )
+)
+
+register(
+    Action(
+        name="restore_site_page",
+        description="Put a website page back the way one of its saved versions had it. read_site_page lists them.",
+        params={
+            "page": _SITE_PAGE,
+            "version": "integer, required. A version number from read_site_page.",
+            "club": _SITE_CLUB,
+        },
+        danger=DANGER_CONFIRM,
+        resolver=restore_site_page,
+        confirm_template="Restore a website page",
+        examples=["undo the last change to our home page"],
+        needs=NEEDS_CLUB_ADMIN,
+    )
+)
+
 register(
     Action(
         name="send_club_announcement",
@@ -16648,6 +16992,12 @@ MCP_ONLY_SKILLS: dict[str, str] = {
     "remove_random_option": _SPEAK_THE_FORM,
     "add_club_event": _SPEAK_THE_FORM,
     "update_club_event": _SPEAK_THE_FORM,
+    # A club's website: pages are written sitting down, looking at the page.
+    "read_site_page": _AGENT_OUTPUT,
+    "set_club_site": _READ_IT_FIRST,
+    "save_site_page": _SPEAK_THE_FORM,
+    "remove_site_page": _PRECISE_TARGET,
+    "restore_site_page": _PRECISE_TARGET,
     "add_species": _SPEAK_THE_FORM,
     "name_a_species": _SPEAK_THE_FORM,
     "set_lot_species": _SPEAK_THE_FORM,
@@ -16757,6 +17107,9 @@ SKILLS: dict[str, str] = {
     "ClubEditView": "update_club_setting",
     "ClubEventCreateView": "add_club_event",
     "ClubEventUpdateView": "update_club_event",
+    "ClubSiteView": "set_club_site",
+    "ClubSitePageView": "save_site_page",
+    "ClubSitePageHistoryView": "restore_site_page",
     "AuctionTOSAdmin": "update_person",
     # One setting at a time; dates and rules text stay on the page.
     "AuctionUpdate": "update_auction_setting",
@@ -16878,6 +17231,10 @@ _PALETTE = "The palette's own endpoint. It is the thing running the skills."
 
 #: Views with no skill, and why.
 NOT_A_SKILL: dict[str, str] = {
+    "ClubSiteEnableView": (
+        "Turning a club's website on is the owner's decision, made on the club page or by approving an "
+        "enable_club_site proposal on /mcp/admin/; no club's own assistant can grant it."
+    ),
     "CodeRequestView": (
         "Emails a sign-in code to whoever types an address; an assistant is already signed in, and a code "
         "proves an inbox to a browser, not to an agent."

@@ -1,0 +1,446 @@
+"""Club websites (``auctions/club_sites.py``): routing by host, sign-in across, the editor and its skills."""
+
+import uuid
+from unittest import mock
+from urllib.parse import urlsplit
+
+from django.conf import settings
+from django.contrib.auth.models import User
+from django.test import Client, RequestFactory, TestCase, override_settings
+from django.urls import reverse
+from django.utils import timezone
+
+from auctions import club_sites, palette_actions
+from auctions.models import AgentProposal, Club, ClubMember, ClubSite, SitePage, SitePageRedirect, SitePageRevision
+from auctions.test_mcp_admin import AdminEndpointCase
+
+DOMAIN = "auction.test"
+
+
+def _label():
+    # Parallel workers share one cache, so every test gets hosts nobody else has looked up.
+    return f"c{uuid.uuid4().hex[:12]}"
+
+
+class RulesTests(TestCase):
+    def test_paths(self):
+        for raw, expected in (
+            ("", ""),
+            ("/", ""),
+            ("/About/", "About"),
+            ("events//2027/", "events/2027"),
+            ("notes.html", "notes.html"),
+        ):
+            with self.subTest(raw=raw):
+                self.assertEqual(club_sites.normalize_path(raw), (expected, ""))
+        for raw in ("a/foo", "A", "sso/x", "static/x", "media", ".well-known/x", "robots.txt", "a b", "../x", "x/./y"):
+            with self.subTest(raw=raw):
+                self.assertTrue(club_sites.normalize_path(raw)[1])
+
+    @override_settings(SITE_DOMAIN=DOMAIN)
+    def test_hostnames(self):
+        self.assertEqual(club_sites.normalize_hostname("https://WWW.Example.org:443/x?y"), ("www.example.org", ""))
+        self.assertEqual(club_sites.normalize_hostname("bücher.example")[0], "xn--bcher-kva.example")
+        for raw in ("1.2.3.4", "localhost", f"x.{DOMAIN}", DOMAIN, "-bad.example", "a..b"):
+            with self.subTest(raw=raw):
+                self.assertTrue(club_sites.normalize_hostname(raw)[1])
+
+    def test_page_urls(self):
+        self.assertEqual(club_sites.page_url(""), "/")
+        self.assertEqual(club_sites.page_url("about"), "/about/")
+        self.assertEqual(club_sites.page_url("old/notes.html"), "/old/notes.html")
+
+    def test_text_on_a_colour(self):
+        self.assertEqual(club_sites.text_on("#ffffff"), "#000000")
+        self.assertEqual(club_sites.text_on("#1f5f8b"), "#ffffff")
+        self.assertEqual(club_sites.text_on("nonsense"), "#ffffff")
+
+
+@override_settings(SITE_DOMAIN=DOMAIN)
+class ClubSiteCase(TestCase):
+    def setUp(self):
+        self.club = Club.objects.create(name=f"Tropical {_label()}", site_enabled=True)
+        self.site = ClubSite.objects.create(club=self.club, subdomain=_label())
+        self.host = f"{self.site.subdomain}.{DOMAIN}"
+        self.admin = User.objects.create_user(username=_label(), password="pw", email="a@example.com")
+        ClubMember.objects.create(club=self.club, user=self.admin, permission_admin=True)
+        self.member = User.objects.create_user(username=_label(), password="pw", email="m@example.com")
+        ClubMember.objects.create(club=self.club, user=self.member)
+        self.outsider = User.objects.create_user(username=_label(), password="pw", email="o@example.com")
+        self.home = club_sites.save_page(self.site, self.admin, title="Welcome", path="", body="<p>Hello fish</p>")
+
+    def get(self, path, client=None, **extra):
+        return (client or self.client).get(path, HTTP_HOST=self.host, **extra)
+
+
+class PublicSiteTests(ClubSiteCase):
+    def test_home_page_is_the_clubs_own(self):
+        response = self.get("/")
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "Hello fish")
+        self.assertContains(response, self.club.name)
+        self.assertNotContains(response, settings.NAVBAR_BRAND)
+        self.assertNotContains(response, "auction.fish")
+
+    def test_a_club_whose_site_is_off_is_not_answered(self):
+        club_sites.set_enabled(self.club, False)
+        self.assertEqual(self.get("/").status_code, 400)
+
+    def test_a_page_its_address_and_a_redirect_from_the_old_one(self):
+        page = club_sites.save_page(self.site, self.admin, title="About", path="about", body="<p>We meet</p>")
+        self.assertContains(self.get("/about/"), "We meet")
+        self.assertRedirects(self.get("/about"), "/about/", fetch_redirect_response=False)
+        club_sites.save_page(self.site, self.admin, page=page, title="About", path="about-us", body=page.body)
+        self.assertRedirects(self.get("/about/"), "/about-us/", fetch_redirect_response=False)
+        self.assertEqual(self.get("/nothing-here/").status_code, 404)
+        # Moving back frees the address from its redirect.
+        club_sites.save_page(self.site, self.admin, page=page, title="About", path="about", body=page.body)
+        self.assertContains(self.get("/about/"), "We meet")
+        self.assertFalse(SitePageRedirect.objects.filter(site=self.site, old_path="about").exists())
+
+    def test_body_is_sanitised_on_save_and_again_when_shown(self):
+        page = club_sites.save_page(
+            self.site, self.admin, title="X", path="x", body='<p onclick="steal()">Hi</p><script>steal()</script>'
+        )
+        self.assertNotIn("script", page.body)
+        SitePage.objects.filter(pk=page.pk).update(body="<script>steal()</script><p>Hi</p>")
+        response = self.get("/x/")
+        self.assertNotContains(response, "<script>steal")
+
+    def test_pictures_and_known_embeds_survive_and_others_do_not(self):
+        body = (
+            '<p><img src="/media/django-summernote/fish.jpg" width="300" onerror="x()"></p>'
+            '<img src="javascript:alert(1)"><img src="data:image/png;base64,AAAA">'
+            '<iframe src="https://docs.google.com/forms/d/e/x/viewform?embedded=true" width="640" height="900">Loading</iframe>'
+            '<iframe src="https://www.youtube.com/embed/abc"></iframe>'
+            '<iframe src="https://evil.example/frame"></iframe><iframe src="http://docs.google.com/x"></iframe>'
+        )
+        cleaned = club_sites.clean_body(body)
+        self.assertIn('src="/media/django-summernote/fish.jpg"', cleaned)
+        self.assertIn("width:300px", cleaned)
+        self.assertNotIn("onerror", cleaned)
+        self.assertNotIn("javascript", cleaned)
+        self.assertNotIn("data:", cleaned)
+        self.assertIn("docs.google.com/forms", cleaned)
+        self.assertIn("height:900px", cleaned)
+        self.assertIn("youtube.com/embed", cleaned)
+        self.assertNotIn("evil.example", cleaned)
+        self.assertNotIn("http://docs", cleaned)
+        self.assertNotIn("Loading", cleaned)
+        self.assertEqual(club_sites.clean_body(cleaned), cleaned)
+
+    def test_members_only_means_paid_up_where_the_club_charges_dues(self):
+        club_sites.save_page(self.site, self.admin, title="Secret", path="secret", body="<p>s</p>", members_only=True)
+        self.client.force_login(self.member)
+        with mock.patch.object(Club, "charges_dues", new_callable=mock.PropertyMock, return_value=True):
+            self.assertEqual(self.get("/secret/").status_code, 404)
+            ClubMember.objects.filter(user=self.member).update(membership_last_paid=timezone.localdate())
+            self.assertEqual(self.get("/secret/").status_code, 200)
+
+    def test_an_old_address_does_not_reveal_where_a_hidden_page_went(self):
+        page = club_sites.save_page(self.site, self.admin, title="Board", path="board", body="")
+        club_sites.save_page(
+            self.site, self.admin, page=page, title="Board", path="board-2027", body="", members_only=True
+        )
+        self.assertEqual(self.get("/board/").status_code, 404)
+
+    def test_account_pages_live_on_this_site_only(self):
+        response = self.get("/a/password/reset/?x=1")
+        self.assertEqual(response["Location"], f"https://{DOMAIN}/password/reset/?x=1")
+        self.assertEqual(urlsplit(self.get("/a/admin/")["Location"]).netloc, DOMAIN)
+        self.assertEqual(urlsplit(self.get("/a/login/code/")["Location"]).netloc, DOMAIN)
+        self.assertEqual(
+            self.client.post("/a/password/reset/", {"email": "a@example.com"}, HTTP_HOST=self.host).status_code, 404
+        )
+
+    def test_drafts_and_members_only_pages(self):
+        club_sites.save_page(self.site, self.admin, title="Draft", path="draft", body="<p>d</p>", published=False)
+        club_sites.save_page(self.site, self.admin, title="Secret", path="secret", body="<p>s</p>", members_only=True)
+        self.assertEqual(self.get("/draft/").status_code, 404)
+        response = self.get("/secret/")
+        self.assertEqual(response.status_code, 302)
+        self.assertTrue(response["Location"].startswith("/a/login/"))
+        self.client.force_login(self.outsider)
+        self.assertEqual(self.get("/secret/").status_code, 404)
+        self.assertNotContains(self.get("/"), "Secret")
+        self.client.force_login(self.member)
+        self.assertContains(self.get("/secret/"), "<p>s</p>")
+        self.assertContains(self.get("/"), "Secret")
+        self.client.force_login(self.admin)
+        self.assertContains(self.get("/draft/"), "Not published")
+
+    def test_another_clubs_page_is_not_served_here(self):
+        other = Club.objects.create(name=f"Other {_label()}", site_enabled=True)
+        other_site = ClubSite.objects.create(club=other, subdomain=_label())
+        club_sites.save_page(other_site, self.admin, title="Theirs", path="theirs", body="<p>theirs</p>")
+        self.assertEqual(self.get("/theirs/").status_code, 404)
+        response = self.client.get("/theirs/", HTTP_HOST=f"{other_site.subdomain}.{DOMAIN}")
+        self.assertContains(response, "theirs")
+        self.assertNotContains(
+            self.client.get("/", HTTP_HOST=f"{other_site.subdomain}.{DOMAIN}"), "Hello fish", status_code=404
+        )
+
+    def test_this_site_is_under_a_on_a_club_host(self):
+        response = self.get(f"/a/clubs/{self.club.slug}/")
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, 'href="/a/')
+        self.assertEqual(self.get("/robots.txt")["Content-Type"], "text/plain")
+
+    def test_a_bare_link_to_our_own_machinery_goes_on_to_a(self):
+        self.assertRedirects(
+            self.get("/api/users/lot_notifications/?q=1"),
+            "/a/api/users/lot_notifications/?q=1",
+            fetch_redirect_response=False,
+        )
+        response = self.client.post("/lots/1/", HTTP_HOST=self.host)
+        self.assertEqual((response.status_code, response["Location"]), (307, "/a/lots/1/"))
+        # Words a club would use for a page of its own stay the club's, even where this site has a page.
+        self.assertEqual(self.get("/about/").status_code, 404)
+        self.assertEqual(self.get("/faq/").status_code, 404)
+        club_sites.save_page(self.site, self.admin, title="Our lots", path="lots/1", body="<p>ours</p>")
+        self.assertContains(self.get("/lots/1/"), "ours")
+
+    def test_a_websocket_from_the_club_host_is_let_in_and_a_stranger_is_not(self):
+        from asgiref.sync import async_to_sync, sync_to_async
+
+        from fishauctions.asgi import ClubSiteOriginValidator
+
+        reached = []
+
+        async def app(scope, receive, send):
+            reached.append("app")
+
+        async def refused(scope, receive, send):
+            reached.append("refused")
+
+        def connect(origin, host):
+            validator = ClubSiteOriginValidator(app)
+            validator.fallback = refused
+            scope = {"type": "websocket", "headers": [(b"origin", origin.encode()), (b"host", host.encode())]}
+            async_to_sync(validator)(scope, None, None)
+
+        # database_sync_to_async closes the connection, which a TestCase's transaction can't survive.
+        with mock.patch("channels.db.database_sync_to_async", sync_to_async):
+            connect(f"https://{self.host}", f"{self.host}:443")
+            connect("https://evil.example", self.host)
+            connect(f"https://{self.host}", "evil.example")
+            connect("https://evil.example", "evil.example")
+        self.assertEqual(reached, ["app", "refused", "refused", "refused"])
+
+    def test_our_own_host_is_untouched(self):
+        response = self.client.get("/about/")
+        self.assertNotEqual(getattr(response.wsgi_request, "urlconf", None), "auctions.club_site_urls")
+
+
+class SignInTests(ClubSiteCase):
+    def _start(self, club_client, next_url="/"):
+        response = self.get(f"/a/login/?next={next_url}", client=club_client)
+        self.assertEqual(response.status_code, 302)
+        location = urlsplit(response["Location"])
+        self.assertEqual(location.netloc, DOMAIN)
+        self.assertEqual(location.path, reverse("club_site_authorize"))
+        return location
+
+    def test_signing_in_hands_a_one_time_code_to_the_club_host(self):
+        club_client, main_client = Client(), Client()
+        main_client.force_login(self.member)
+        start = self._start(club_client, "/about/")
+        response = main_client.get(f"{start.path}?{start.query}")
+        self.assertEqual(response.status_code, 302)
+        back = urlsplit(response["Location"])
+        self.assertEqual((back.netloc, back.path), (self.host, "/sso/callback/"))
+        callback = self.get(f"{back.path}?{back.query}", client=club_client)
+        self.assertRedirects(callback, "/about/", fetch_redirect_response=False)
+        self.assertContains(self.get("/", client=club_client), "Sign out")
+        # The code is spent.
+        replay = Client()
+        self.assertEqual(self.get(f"{back.path}?{back.query}", client=replay).status_code, 400)
+
+    def test_a_code_needs_the_state_this_browser_started_with(self):
+        attacker, victim, main_client = Client(), Client(), Client()
+        main_client.force_login(self.outsider)
+        start = self._start(attacker)
+        back = urlsplit(main_client.get(f"{start.path}?{start.query}")["Location"])
+        self._start(victim)
+        self.assertEqual(self.get(f"{back.path}?{back.query}", client=victim).status_code, 400)
+        self.assertNotIn("_auth_user_id", victim.session)
+
+    def test_a_code_is_good_only_on_its_own_host(self):
+        other = ClubSite.objects.create(club=Club.objects.create(name=_label(), site_enabled=True), subdomain=_label())
+        code = club_sites.issue_code(self.member, self.host, "s")
+        self.assertIsNone(club_sites.redeem_code(code, f"{other.subdomain}.{DOMAIN}", "s"))
+        code = club_sites.issue_code(self.member, self.host, "s")
+        self.assertIsNone(club_sites.redeem_code(code, self.host, "t"))
+        code = club_sites.issue_code(self.member, self.host, "s")
+        self.assertEqual(club_sites.redeem_code(code, self.host, "s"), self.member)
+
+    def test_authorize_sends_codes_only_to_club_hosts(self):
+        self.client.force_login(self.member)
+        url = reverse("club_site_authorize")
+        self.assertEqual(self.client.get(url, {"host": "evil.example", "state": "x"}).status_code, 404)
+        club_sites.set_enabled(self.club, False)
+        self.assertEqual(self.client.get(url, {"host": self.host, "state": "x"}).status_code, 404)
+
+    def test_a_clubs_own_domain_is_not_handed_codes_yet(self):
+        from auctions.models import ClubSiteDomain
+
+        ClubSiteDomain.objects.create(site=self.site, hostname=f"{_label()}.example", verified=True)
+        host = self.site.domains.get().hostname
+        self.assertEqual(self.client.get("/", HTTP_HOST=host).status_code, 200)
+        self.assertEqual(self.client.get("/a/login/", HTTP_HOST=host).status_code, 404)
+        self.client.force_login(self.member)
+        self.assertEqual(self.client.get(reverse("club_site_authorize"), {"host": host, "state": "x"}).status_code, 404)
+        # Unverifying it stops it answering at once, cache or no cache.
+        self.site.domains.update(verified=False)
+        self.assertEqual(self.client.get("/", HTTP_HOST=host).status_code, 400)
+
+    def test_next_never_leaves_the_club_host(self):
+        club_client = Client()
+        self.get("/a/login/?next=https://evil.example/", client=club_client)
+        self.assertEqual(club_client.session["club_site_sso"]["next"], "/")
+
+
+class EditorTests(ClubSiteCase):
+    def test_only_settings_editors_reach_the_editor(self):
+        url = reverse("club_site", kwargs={"slug": self.club.slug})
+        self.client.force_login(self.member)
+        self.assertEqual(self.client.get(url).status_code, 403)
+        self.client.force_login(self.admin)
+        self.assertEqual(self.client.get(url).status_code, 200)
+        club_sites.set_enabled(self.club, False)
+        self.assertEqual(self.client.get(url).status_code, 404)
+
+    def test_adding_changing_and_restoring_a_page(self):
+        self.client.force_login(self.admin)
+        add = reverse("club_site_page_add", kwargs={"slug": self.club.slug})
+        data = {"title": "Meetings", "path": "/meetings/", "body": "<p>One</p>", "published": "on", "menu_order": 0}
+        self.assertEqual(self.client.post(add, data).status_code, 302)
+        page = SitePage.objects.get(site=self.site, path="meetings")
+        edit = reverse("club_site_page_edit", kwargs={"slug": self.club.slug, "pk": page.pk})
+        self.client.post(edit, {**data, "body": "<p>Two</p>"})
+        page.refresh_from_db()
+        self.assertEqual(page.body, "<p>Two</p>")
+        first = page.revisions.order_by("saved_on", "pk").first()
+        history = reverse("club_site_page_history", kwargs={"slug": self.club.slug, "pk": page.pk})
+        self.client.post(history, {"revision": first.pk})
+        page.refresh_from_db()
+        self.assertEqual(page.body, "<p>One</p>")
+        self.assertEqual(page.revisions.count(), 3)
+
+    def test_an_address_the_site_uses_or_another_page_has_is_refused(self):
+        self.client.force_login(self.admin)
+        add = reverse("club_site_page_add", kwargs={"slug": self.club.slug})
+        for path in ("a/clubs", ""):
+            with self.subTest(path=path):
+                response = self.client.post(add, {"title": "T", "path": path, "body": "", "menu_order": 0})
+                self.assertEqual(response.status_code, 200)
+        self.assertEqual(SitePage.objects.filter(site=self.site).count(), 1)
+
+    def test_a_page_of_another_club_is_out_of_reach(self):
+        other_site = ClubSite.objects.create(
+            club=Club.objects.create(name=_label(), site_enabled=True), subdomain=_label()
+        )
+        theirs = club_sites.save_page(other_site, self.admin, title="Theirs", path="t", body="")
+        self.client.force_login(self.admin)
+        url = reverse("club_site_page_edit", kwargs={"slug": self.club.slug, "pk": theirs.pk})
+        self.assertEqual(self.client.post(url, {"action": "delete"}).status_code, 404)
+        self.assertTrue(SitePage.objects.filter(pk=theirs.pk).exists())
+
+    def test_revisions_are_capped(self):
+        with mock.patch.object(club_sites, "REVISIONS_KEPT", 3):
+            for n in range(5):
+                club_sites.save_page(
+                    self.site, self.admin, page=self.home, title="Welcome", path="", body=f"<p>{n}</p>"
+                )
+        self.assertEqual(SitePageRevision.objects.filter(page=self.home).count(), 3)
+        self.assertEqual(self.home.revisions.first().body, "<p>4</p>")
+
+    def test_only_a_superuser_turns_a_site_on(self):
+        club = Club.objects.create(name=_label())
+        ClubMember.objects.create(club=club, user=self.admin, permission_admin=True)
+        url = reverse("club_site_enable", kwargs={"slug": club.slug})
+        self.client.force_login(self.admin)
+        self.assertEqual(self.client.post(url, {"enabled": "1"}).status_code, 403)
+        owner = User.objects.create_superuser(_label(), "s@example.com", "pw")
+        self.client.force_login(owner)
+        self.client.post(url, {"enabled": "1"})
+        club.refresh_from_db()
+        self.assertTrue(club.site_enabled)
+        self.assertTrue(ClubSite.objects.filter(club=club).exists())
+
+
+class SkillTests(ClubSiteCase):
+    def run_skill(self, name, params, user=None):
+        request = RequestFactory().post("/")
+        request.user = user or self.admin
+        request.palette_page = {}
+        return palette_actions.run_action(request, name, {"club": self.club.name, **params})
+
+    def test_an_agent_builds_a_page(self):
+        result = self.run_skill(
+            "save_site_page", {"title": "Bylaws", "path": "about/bylaws", "body_html": "<p>Rules</p>"}
+        )
+        self.assertNotIn("error", result, result)
+        page = SitePage.objects.get(site=self.site, path="about/bylaws")
+        result = self.run_skill("read_site_page", {"page": "/about/bylaws/"})
+        self.assertEqual(result["body_html"], "<p>Rules</p>")
+        self.run_skill("save_site_page", {"page": "Bylaws", "body_html": "<p>New rules</p>", "members_only": True})
+        page.refresh_from_db()
+        self.assertTrue(page.members_only)
+        self.assertEqual(page.title, "Bylaws")
+        version = self.run_skill("read_site_page", {"page": "Bylaws"})["versions"][-1]["version"]
+        self.run_skill("restore_site_page", {"page": "Bylaws", "version": version})
+        page.refresh_from_db()
+        self.assertEqual(page.body, "<p>Rules</p>")
+        listed = self.run_skill("club_site", {})
+        self.assertIn("/about/bylaws/", [row["path"] for row in listed["pages"]])
+        self.run_skill("remove_site_page", {"page": "Bylaws"})
+        self.assertFalse(SitePage.objects.filter(pk=page.pk).exists())
+
+    def test_colours_and_address(self):
+        new = _label()
+        result = self.run_skill("set_club_site", {"subdomain": new, "primary_color": "#00AA00"})
+        self.assertNotIn("error", result, result)
+        self.site.refresh_from_db()
+        self.assertEqual((self.site.subdomain, self.site.primary_color), (new, "#00aa00"))
+        # The old address stops answering at once.
+        self.assertEqual(self.get("/").status_code, 400)
+        self.assertEqual(self.client.get("/", HTTP_HOST=f"{new}.{DOMAIN}").status_code, 200)
+        self.assertIn("error", self.run_skill("set_club_site", {"primary_color": "red"}))
+
+    def test_members_and_strangers_cant(self):
+        for user in (self.member, self.outsider):
+            with self.subTest(user=user.username):
+                result = self.run_skill("save_site_page", {"title": "Mine", "path": "mine"}, user=user)
+                self.assertIn("error", result)
+        self.assertFalse(SitePage.objects.filter(path="mine").exists())
+
+    def test_a_site_that_is_off_has_no_skills(self):
+        club_sites.set_enabled(self.club, False)
+        self.assertIn("isn't turned on", self.run_skill("club_site", {})["error"])
+
+
+class EnableThroughProposalTests(AdminEndpointCase):
+    def test_the_owner_approves_turning_a_club_site_on(self):
+        club = Club.objects.create(name=f"Proposed {_label()}")
+        result = self.call(
+            "propose_change",
+            {"summary": "Turn the website on", "steps": [{"tool": "enable_club_site", "arguments": {"club": club.pk}}]},
+        )
+        self.assertFalse(result["isError"], result)
+        club.refresh_from_db()
+        self.assertFalse(club.site_enabled)
+        proposal = AgentProposal.objects.get(status=AgentProposal.STATUS_PENDING)
+        self.client.force_login(self.owner)
+        self.client.post(reverse("agent_proposals"), {"pk": proposal.pk, "decision": "approve"})
+        proposal.refresh_from_db()
+        self.assertEqual(proposal.status, AgentProposal.STATUS_APPLIED, proposal.results)
+        club.refresh_from_db()
+        self.assertTrue(club.site_enabled)
+
+    def test_an_unknown_club_is_refused_when_proposed(self):
+        result = self.call(
+            "propose_change",
+            {"summary": "x", "steps": [{"tool": "enable_club_site", "arguments": {"club": "No Such Club"}}]},
+        )
+        self.assertTrue(result["isError"] or "no one club" in str(result).lower(), result)

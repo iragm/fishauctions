@@ -215,3 +215,31 @@ class SlowRequestMiddleware:
                 agent,
             )
         return response
+
+
+class ClubSiteHostMiddleware:
+    """Answer a club website's host with ``auctions.club_site_urls`` (see ``auctions/club_sites.py``).
+
+    Outermost, because everything below it asks ``request.get_host()``, which checks
+    ``ALLOWED_HOSTS``: a club's host is valid because a verified site answers to it, not because it is
+    in a setting, so for those hosts ``get_host`` is replaced on this request alone. Our own hosts
+    never reach the database.
+    """
+
+    def __init__(self, get_response):
+        self.get_response = get_response
+
+    def __call__(self, request):
+        from auctions import club_sites
+
+        request.club_site = None
+        host = club_sites.host_of(request)
+        if host and host not in settings.ALLOWED_HOSTS and host != club_sites.site_domain():
+            site = club_sites.site_for_host(host)
+            if site:
+                raw = request.META.get("HTTP_X_FORWARDED_HOST") if settings.USE_X_FORWARDED_HOST else None
+                raw = (raw or request.META.get("HTTP_HOST") or host).strip()
+                request.get_host = lambda: raw
+                request.club_site = site
+                request.urlconf = "auctions.club_site_urls"
+        return self.get_response(request)

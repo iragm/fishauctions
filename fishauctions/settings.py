@@ -269,6 +269,8 @@ MIDDLEWARE = [
     # "debug_toolbar.middleware.DebugToolbarMiddleware",
     # First: every log line below it, the slow-request one included, carries this request's id.
     "auctions.log_context.RequestContextMiddleware",
+    # Before anything asks request.get_host(): a club website's host is checked here, not in ALLOWED_HOSTS.
+    "auctions.middleware.ClubSiteHostMiddleware",
     "auctions.middleware.SlowRequestMiddleware",  # So it times everything below it
     "django.middleware.security.SecurityMiddleware",
     "auctions.middleware.ContentSecurityPolicyMiddleware",  # Sets Content-Security-Policy
@@ -418,7 +420,8 @@ DATABASES = {
 
 ACCOUNT_AUTHENTICATED_LOGIN_REDIRECTS = True
 LOGIN_REDIRECT_URL = "/"
-LOGIN_URL = "/login/"
+# A name, so a club website reverses it to its own /a/login/.
+LOGIN_URL = "account_login"
 ACCOUNT_FORMS = {
     "signup": "auctions.forms.CustomSignupForm",
     "reset_password": "auctions.forms.CustomResetPasswordForm",

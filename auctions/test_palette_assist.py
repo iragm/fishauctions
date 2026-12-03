@@ -2251,6 +2251,8 @@ class DriftTests(PaletteAssistTestCase):
         "record_donation_email": "contact_donation_vendor",
         # A person types a transcription into the document's Edit page, the text box under the scan.
         "save_transcription": "update_document",
+        # A website page's Delete button posts to the same page view its Save does.
+        "remove_site_page": "save_site_page",
     }
 
     def test_every_mcp_only_write_is_still_reachable_as_a_page(self):
