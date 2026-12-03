@@ -623,3 +623,321 @@ class SectionReviewTests(SkillTests):
         vendor.save(update_fields=["context"])
         vendor.refresh_from_db()
         self.assertIsNone(vendor.last_donated_on)
+
+
+class WebsiteFormTests(ClubSiteCase):
+    """Forms on a club's website (``auctions/site_forms.py``)."""
+
+    def setUp(self):
+        super().setUp()
+        from auctions.models import SiteForm, SiteFormField
+
+        self.club.contact_email = "board@example.com"
+        self.club.save()
+        self.form = SiteForm.objects.create(site=self.site, title="Contact us", notify="board@example.com")
+        self.question = SiteFormField.objects.create(form=self.form, label="Message", kind="long", required=True)
+        self.page = club_sites.save_page(
+            self.site, self.admin, title="Contact", path="contact", body="", form=self.form
+        )
+        # The send limit counts by address in a cache every run shares, and test databases reuse ids.
+        number = uuid.uuid4().int
+        self.address = f"10.{number % 250}.{number // 250 % 250}.{number // 62500 % 250}"
+
+    def send(self, data=None, client=None, path="/contact/"):
+        payload = {"name": "Sam", "email": "sam@example.com", f"q{self.question.pk}": "Hello there"}
+        payload.update(data or {})
+        with self.captureOnCommitCallbacks(execute=True):
+            return (client or self.client).post(path, payload, HTTP_HOST=self.host, REMOTE_ADDR=self.address)
+
+    def answers(self):
+        from auctions.models import SiteFormSubmission
+
+        return SiteFormSubmission.objects.filter(form=self.form)
+
+    def test_a_visitor_sends_the_contact_form_and_the_club_hears(self):
+        from post_office.models import Email
+
+        page = self.get("/contact/")
+        self.assertContains(page, "Contact us")
+        self.assertContains(page, 'name="name"')
+        response = self.send()
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response["Location"], f"/contact/?sent={self.form.pk}")
+        answer = self.answers().get()
+        self.assertEqual(answer.answers, [{"label": "Message", "value": "Hello there"}])
+        email = Email.objects.filter(to=["board@example.com"]).latest("pk")
+        self.assertIn("Hello there", email.message)
+        self.assertEqual(email.headers["Reply-To"], "sam@example.com")
+        self.assertFalse(Email.objects.filter(to=["sam@example.com"]).exists())
+        self.assertContains(self.get(f"/contact/?sent={self.form.pk}"), "Thanks")
+
+    def test_bots_missing_answers_and_closed_forms(self):
+        self.send({"website_address": "http://spam.example"})
+        self.assertFalse(self.answers().exists())
+        response = self.send({f"q{self.question.pk}": ""})
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(self.answers().exists())
+        self.form.is_open = False
+        self.form.save()
+        self.assertContains(self.get("/contact/"), "This form is closed.")
+        self.assertEqual(self.send().status_code, 200)
+        self.assertFalse(self.answers().exists())
+
+    def test_a_page_without_a_form_takes_no_posts(self):
+        response = self.client.post("/", {"name": "x"}, HTTP_HOST=self.host)
+        self.assertEqual(response.status_code, 405)
+
+    def test_too_many_sends_from_one_address(self):
+        with mock.patch.object(site_forms_module(), "SENDS_PER_HOUR", 1):
+            self.send()
+            response = self.send({"email": "other@example.com"})
+        self.assertContains(response, "Try again in an hour")
+        self.assertEqual(self.answers().count(), 1)
+
+    def test_event_sign_up_fills_up(self):
+        self.form.kind = "event"
+        self.form.capacity = 1
+        self.form.save()
+        self.send()
+        self.assertEqual(self.send({"email": "late@example.com"}).status_code, 200)
+        self.assertEqual(self.answers().count(), 1)
+        self.assertContains(self.get("/contact/"), "It&#x27;s full.")
+
+    def test_a_paid_event_sign_up_opens_an_invoice_that_isnt_dues(self):
+        from auctions.models import ClubMember
+        from auctions.views.club_pages import _get_or_create_membership_invoice
+
+        self.form.kind = "event"
+        self.form.price = 15
+        self.form.save()
+        self.client.force_login(self.member)
+        with mock.patch("auctions.site_forms.takes_payment", return_value=True):
+            response = self.send()
+        invoice = self.answers().get().invoice
+        self.assertEqual(response["Location"], f"/a/invoices/{invoice.no_login_link}/")
+        self.assertEqual(invoice.status, "UNPAID")
+        self.assertFalse(invoice.is_club_dues)
+        self.assertEqual(invoice.net, -15)
+        self.assertEqual(invoice.club_payment_description, f"{self.club.name}: Contact us")
+        member = ClubMember.objects.get(club=self.club, user=self.member)
+        self.assertNotEqual(_get_or_create_membership_invoice(self.club, member).pk, invoice.pk)
+        page = self.client.get(response["Location"], HTTP_HOST=self.host)
+        self.assertContains(page, "Contact us")
+        self.assertNotContains(page, "Annual membership fee")
+
+    def test_without_online_payment_a_price_is_paid_there(self):
+        self.form.kind = "event"
+        self.form.price = 15
+        self.form.save()
+        response = self.send()
+        self.assertEqual(response["Location"], f"/contact/?sent={self.form.pk}")
+        self.assertIsNone(self.answers().get().invoice)
+
+    def test_joining_needs_a_signed_in_person_and_an_open_club(self):
+        from auctions.models import ClubMember
+
+        self.form.kind = "join"
+        self.form.save()
+        self.assertContains(self.get("/contact/"), "Sign in to join")
+        self.assertEqual(self.send().status_code, 200)
+        self.assertFalse(self.answers().exists())
+        self.client.force_login(self.outsider)
+        self.assertContains(self.send(), "isn&#x27;t taking new members")
+        self.club.allow_joining = True
+        self.club.save()
+        response = self.send()
+        self.assertEqual(response.status_code, 302)
+        member = ClubMember.objects.get(club=self.club, user=self.outsider)
+        self.assertEqual(member.source, "website")
+        self.assertEqual(self.answers().get().member, member)
+
+    def test_mailing_list_keeps_each_address_once_and_emails_nobody(self):
+        from post_office.models import Email
+
+        self.form.kind = "mailing"
+        self.form.save()
+        before = Email.objects.count()
+        self.send()
+        self.send({"email": "SAM@example.com"})
+        self.assertEqual(self.answers().count(), 1)
+        self.assertEqual(Email.objects.count(), before)
+
+    def test_answers_page_and_spreadsheet(self):
+        self.send({f"q{self.question.pk}": "=HYPERLINK(1)"})
+        url = reverse("club_site_form_answers", kwargs={"slug": self.club.slug, "pk": self.form.pk})
+        self.client.force_login(self.member)
+        self.assertEqual(self.client.get(url).status_code, 403)
+        self.client.force_login(self.admin)
+        self.assertContains(self.client.get(url), "Sam")
+        sheet = self.client.get(url + "?download=1").content.decode()
+        self.assertIn("'=HYPERLINK(1)", sheet)
+        answer = self.answers().get()
+        self.client.post(url, {"action": "delete", "answer": answer.pk})
+        self.assertFalse(self.answers().exists())
+
+    def test_the_editor_builds_a_form_with_questions(self):
+        from auctions.models import SiteForm
+
+        self.client.force_login(self.admin)
+        url = reverse("club_site_form_add", kwargs={"slug": self.club.slug})
+        self.assertEqual(self.client.get(url).status_code, 200)
+        base = {
+            "title": "Swap sign-up",
+            "kind": "event",
+            "is_open": "on",
+            "fields-TOTAL_FORMS": "1",
+            "fields-INITIAL_FORMS": "0",
+            "fields-MIN_NUM_FORMS": "0",
+            "fields-MAX_NUM_FORMS": "1000",
+            "fields-0-label": "Table size",
+            "fields-0-kind": "choice",
+            "fields-0-order": "0",
+        }
+        response = self.client.post(url, base)
+        self.assertContains(response, "Add the options")
+        response = self.client.post(url, {**base, "fields-0-choices": "Half\nFull", "notify": "nope"})
+        self.assertContains(response, "isn&#x27;t an email address")
+        response = self.client.post(url, {**base, "fields-0-choices": "Half\nFull", "price": "10"})
+        self.assertContains(response, "Connect PayPal or Square")
+        response = self.client.post(url, {**base, "fields-0-choices": "Half\nFull"})
+        self.assertEqual(response.status_code, 302)
+        made = SiteForm.objects.get(site=self.site, title="Swap sign-up")
+        self.assertEqual([field.label for field in made.fields.all()], ["Table size"])
+        self.assertContains(self.client.get(reverse("club_site", kwargs={"slug": self.club.slug})), "Swap sign-up")
+
+    def test_answers_go_only_to_the_clubs_own_addresses(self):
+        from auctions import site_forms
+
+        self.form.notify = "stranger@example.com, m@example.com"
+        self.form.save()
+        self.assertEqual(site_forms.notify_addresses(self.form), ["m@example.com"])
+        self.form.notify = "stranger@example.com"
+        self.form.save()
+        fallback = self.club.contact_routing_email or self.club.contact_email
+        self.assertEqual(site_forms.notify_addresses(self.form), [fallback])
+        self.client.force_login(self.admin)
+        url = reverse("club_site_form_edit", kwargs={"slug": self.club.slug, "pk": self.form.pk})
+        response = self.client.post(
+            url,
+            {
+                "title": "Contact us",
+                "kind": "contact",
+                "notify": "stranger@example.com",
+                "fields-TOTAL_FORMS": "0",
+                "fields-INITIAL_FORMS": "0",
+            },
+        )
+        self.assertContains(response, "isn&#x27;t a member&#x27;s address")
+
+    def test_unpaid_places_free_up_and_one_address_signs_up_once(self):
+        from datetime import timedelta
+
+        from auctions import site_forms
+
+        self.form.kind = "event"
+        self.form.capacity = 2
+        self.form.price = 5
+        self.form.save()
+        with mock.patch("auctions.site_forms.takes_payment", return_value=True):
+            self.send()
+            self.assertContains(self.send({"email": "SAM@example.com"}), "already signed up")
+            self.send({"email": "pat@example.com"})
+            self.assertEqual(site_forms.spaces_left(self.form), 0)
+            self.answers().update(created_on=timezone.now() - timedelta(minutes=site_forms.HOLD_MINUTES + 1))
+            self.assertEqual(site_forms.spaces_left(self.form), 2)
+            self.assertEqual(self.send({"email": "next@example.com"}).status_code, 302)
+        self.assertEqual(self.answers().count(), 3)
+
+    def test_a_paid_sign_up_reaches_the_clubs_books(self):
+        from auctions.models import ClubMoney
+
+        self.form.kind = "event"
+        self.form.price = 12
+        self.form.save()
+        with mock.patch("auctions.site_forms.takes_payment", return_value=True):
+            self.send()
+        invoice = self.answers().get().invoice
+        self.assertEqual(invoice.memo, "Sam <sam@example.com>")
+        invoice.status = "PAID"
+        invoice.save()
+        row = ClubMoney.objects.get(invoice=invoice)
+        self.assertEqual(row.amount, 12)
+        self.assertEqual(row.category, ClubMoney.CATEGORY_REGISTRATION_FEE)
+        self.assertIn("Sam <sam@example.com>", row.description)
+
+    def test_two_questions_with_one_name_stay_two_columns(self):
+        from auctions.models import SiteFormField
+
+        second = SiteFormField.objects.create(form=self.form, label="Message", kind="text", order=1)
+        self.send({f"q{second.pk}": "Second"})
+        self.client.force_login(self.admin)
+        url = reverse("club_site_form_answers", kwargs={"slug": self.club.slug, "pk": self.form.pk})
+        sheet = self.client.get(url + "?download=1").content.decode()
+        self.assertIn("Hello there,Second", sheet)
+
+    def test_deleting_an_account_deletes_what_it_sent(self):
+        from auctions.account_deletion import _delete_personal_rows
+
+        self.client.force_login(self.member)
+        self.send()
+        _delete_personal_rows(self.member)
+        self.assertFalse(self.answers().exists())
+
+    def test_old_answers_are_forgotten(self):
+        from datetime import timedelta
+
+        from auctions import site_forms
+
+        self.send()
+        self.answers().update(created_on=timezone.now() - timedelta(days=site_forms.KEEP_DAYS + 1))
+        self.send({"email": "new@example.com"})
+        self.assertEqual(site_forms.purge_old(), 1)
+        self.assertEqual(self.answers().get().email, "new@example.com")
+
+
+def site_forms_module():
+    from auctions import site_forms
+
+    return site_forms
+
+
+class WebsiteFormSkillTests(SkillTests):
+    def test_an_agent_builds_a_form_and_puts_it_on_a_page(self):
+        from auctions.models import SiteForm
+
+        result = self.run_skill(
+            "save_site_form",
+            {
+                "title": "Join us",
+                "kind": "general",
+                "questions": [
+                    {"question": "Tanks you keep", "answer": "number"},
+                    {"question": "Interests", "answer": "choices", "options": ["Cichlids", "Plants"], "required": True},
+                ],
+            },
+        )
+        self.assertNotIn("error", result, result)
+        made = SiteForm.objects.get(site=self.site)
+        self.assertEqual([field.kind for field in made.fields.all()], ["number", "choices"])
+        self.assertIn(
+            "error", self.run_skill("save_site_form", {"form": "Join us", "questions": [{"answer": "choice"}]})
+        )
+        self.assertEqual(made.fields.count(), 2)
+        self.run_skill("save_site_form", {"form": "Join us", "open": False})
+        made.refresh_from_db()
+        self.assertFalse(made.is_open)
+        self.assertNotIn(
+            "error", self.run_skill("save_site_page", {"title": "Join", "path": "join", "form": "Join us"})
+        )
+        self.assertEqual(SitePage.objects.get(site=self.site, path="join").form, made)
+        self.run_skill("save_site_page", {"page": "Join", "body_html": "<p>Hi</p>"})
+        self.assertEqual(SitePage.objects.get(site=self.site, path="join").form, made)
+        read = self.run_skill("read_site_form", {"form": "Join us"})
+        self.assertEqual(read["on_pages"], ["/join/"])
+        self.assertEqual(read["questions"][1]["options"], ["Cichlids", "Plants"])
+        self.assertEqual(self.run_skill("read_site_form_answers", {"form": "Join us"})["total"], 0)
+        self.assertIn("error", self.run_skill("read_site_form", {"form": "Join us"}, user=self.member))
+        self.run_skill("save_site_page", {"page": "Join", "form": "none"})
+        self.assertIsNone(SitePage.objects.get(site=self.site, path="join").form)
+        self.assertNotIn("error", self.run_skill("remove_site_form", {"form": "Join us"}))
+        self.assertFalse(SiteForm.objects.filter(site=self.site).exists())

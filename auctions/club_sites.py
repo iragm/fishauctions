@@ -394,6 +394,9 @@ def save_page(site, user, *, page=None, title: str, path: str, body: str, **flag
     for field in ("kind", "published", "members_only", "show_in_menu", "menu_order"):
         if field in flags and flags[field] is not None:
             setattr(page, field, flags[field])
+    if "form" in flags:
+        # None takes the form off the page.
+        page.form = flags["form"]
     try:
         with transaction.atomic():
             page.save()

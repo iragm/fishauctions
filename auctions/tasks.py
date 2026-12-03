@@ -508,6 +508,14 @@ def purge_square_offsite_payments(self):
 
 
 @shared_task(bind=True, ignore_result=True)
+def purge_site_form_answers(self):
+    """Forget what visitors sent through club website forms, past retention (auctions/site_forms.py)."""
+    from auctions import site_forms
+
+    site_forms.purge_old()
+
+
+@shared_task(bind=True, ignore_result=True)
 def purge_blockers(self):
     """Forget blocker rows past retention (auctions/blockers.py): some hold what a person wrote to support."""
     from auctions import blockers

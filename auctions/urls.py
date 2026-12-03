@@ -1036,6 +1036,13 @@ urlpatterns = [
     path("clubs/<slug:slug>/site/posts/<int:pk>/", views.ClubSitePostView.as_view(), name="club_site_post_edit"),
     path("clubs/<slug:slug>/site/board/add/", views.ClubSiteOfficerView.as_view(), name="club_site_officer_add"),
     path("clubs/<slug:slug>/site/board/<int:pk>/", views.ClubSiteOfficerView.as_view(), name="club_site_officer_edit"),
+    path("clubs/<slug:slug>/site/forms/add/", views.ClubSiteFormView.as_view(), name="club_site_form_add"),
+    path("clubs/<slug:slug>/site/forms/<int:pk>/", views.ClubSiteFormView.as_view(), name="club_site_form_edit"),
+    path(
+        "clubs/<slug:slug>/site/forms/<int:pk>/answers/",
+        views.ClubSiteFormAnswersView.as_view(),
+        name="club_site_form_answers",
+    ),
     path("clubs/<slug:slug>/site/menu/add/", views.ClubSiteMenuLinkView.as_view(), name="club_site_link_add"),
     path("clubs/<slug:slug>/site/menu/<int:pk>/", views.ClubSiteMenuLinkView.as_view(), name="club_site_link_edit"),
     path(

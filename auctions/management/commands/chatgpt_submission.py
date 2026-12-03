@@ -136,6 +136,8 @@ _DESTROYS = {
     "remove_site_post": "It deletes a news post from a club's public website.",
     "remove_site_officer": "It deletes a person's entry, and photo, from a club website's board page.",
     "remove_site_menu_link": "It deletes a link from a club website's menu.",
+    "save_site_form": "It adds or changes a form on a club's website.",
+    "remove_site_form": "It deletes a form, and every answer sent through it, from a club's website.",
     "set_invoice_status": (
         "It changes whether an invoice counts as paid, which the checkout desk and the seller payout act "
         "on; marking it paid can also renew a club membership and email the person, and setting the "

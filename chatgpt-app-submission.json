@@ -918,6 +918,30 @@
         "destructive_justification": "It only reads, so it deletes, overwrites and sends nothing."
       }
     },
+    "read_site_form": {
+      "annotations": {
+        "readOnlyHint": true,
+        "openWorldHint": false,
+        "destructiveHint": false
+      },
+      "justifications": {
+        "read_only_justification": "Only looks up and returns data (one form on a club's website).",
+        "open_world_justification": "Stays inside this site's own auctions and clubs, scoped to what the signed-in user may already see or do there.",
+        "destructive_justification": "It only reads, so it deletes, overwrites and sends nothing."
+      }
+    },
+    "read_site_form_answers": {
+      "annotations": {
+        "readOnlyHint": true,
+        "openWorldHint": false,
+        "destructiveHint": false
+      },
+      "justifications": {
+        "read_only_justification": "Only looks up and returns data (what people sent through one form on a club's website, newest first, and whether each paid).",
+        "open_world_justification": "Stays inside this site's own auctions and clubs, scoped to what the signed-in user may already see or do there.",
+        "destructive_justification": "It only reads, so it deletes, overwrites and sends nothing."
+      }
+    },
     "read_site_page": {
       "annotations": {
         "readOnlyHint": true,
@@ -1122,6 +1146,18 @@
         "destructive_justification": "It deletes one option from an auction's custom random field and overwrites that value on every lot that had it with one of the remaining options."
       }
     },
+    "remove_site_form": {
+      "annotations": {
+        "readOnlyHint": false,
+        "openWorldHint": false,
+        "destructiveHint": true
+      },
+      "justifications": {
+        "read_only_justification": "Changes data on this site: delete one form from a club's website, with every answer sent through it.",
+        "open_world_justification": "Stays inside this site's own auctions and clubs, scoped to what the signed-in user may already see or do there.",
+        "destructive_justification": "It deletes a form, and every answer sent through it, from a club's website."
+      }
+    },
     "remove_site_menu_link": {
       "annotations": {
         "readOnlyHint": false,
@@ -1307,6 +1343,18 @@
         "read_only_justification": "Changes data on this site: turn a lot's photo the right way up, and pick which picture is its thumbnail.",
         "open_world_justification": "Stays inside this site's own auctions and clubs, scoped to what the signed-in user may already see or do there.",
         "destructive_justification": "It deletes nothing and takes no payment, and whatever it adds or changes can be corrected afterwards, on the website or with another tool here."
+      }
+    },
+    "save_site_form": {
+      "annotations": {
+        "readOnlyHint": false,
+        "openWorldHint": false,
+        "destructiveHint": true
+      },
+      "justifications": {
+        "read_only_justification": "Changes data on this site: add a form to a club's website, or change one.",
+        "open_world_justification": "Stays inside this site's own auctions and clubs, scoped to what the signed-in user may already see or do there.",
+        "destructive_justification": "It adds or changes a form on a club's website."
       }
     },
     "save_site_menu_link": {

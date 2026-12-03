@@ -1190,7 +1190,7 @@ class CreateSquarePaymentLinkView(SquareAPIMixin, View):
     """Create a Square payment link for an invoice"""
 
     def _invoice_error_redirect(self, invoice):
-        if invoice.club:
+        if invoice.is_club_dues:
             return redirect(reverse("club_membership_pay", kwargs={"slug": invoice.club.slug}))
         return redirect(reverse("invoice_no_login", kwargs={"uuid": invoice.no_login_link}))
 

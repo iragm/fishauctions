@@ -75,6 +75,7 @@ REPOINTED = frozenset(
         "auctions.ClubEvent.created_by",
         "auctions.ClubHistory.user",
         "auctions.SitePageRevision.saved_by",
+        "auctions.SiteFormSubmission.user",
         "auctions.ClubMember.added_by",
         "auctions.ClubMoney.created_by",
         "auctions.SquareOffsitePayment.resolved_by",

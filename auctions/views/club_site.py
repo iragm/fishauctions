@@ -7,6 +7,7 @@ the editor and the sign-in hand-off run on this site.
 
 from __future__ import annotations
 
+import csv
 import secrets
 from urllib.parse import urlencode
 
@@ -16,26 +17,49 @@ from django.contrib.auth import login
 from django.contrib.auth.decorators import login_required
 from django.contrib.auth.mixins import LoginRequiredMixin
 from django.core.exceptions import PermissionDenied
-from django.http import Http404, HttpResponse, HttpResponseBadRequest, HttpResponseRedirect
+from django.db import transaction
+from django.db.models import Q
+from django.http import Http404, HttpResponse, HttpResponseBadRequest, HttpResponseNotAllowed, HttpResponseRedirect
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import Resolver404, resolve, reverse
+from django.utils import timezone
 from django.utils.http import url_has_allowed_host_and_scheme
 from django.views import View
 
-from auctions import club_sites
+from auctions import club_sites, site_forms
+from auctions.client_ip import rate_limit_address
 from auctions.club_site_forms import (
     ClubSiteForm,
+    SiteFormFieldFormSet,
+    SiteFormForm,
     SiteMenuLinkForm,
     SiteOfficerForm,
     SitePageForm,
     SitePostForm,
     SponsorLogoForm,
 )
-from auctions.models import DonationVendor, SiteMenuLink, SiteOfficer, SitePage, SitePageRevision, SitePost
-from auctions.views.base import ClubViewMixin, safe_next_url
+from auctions.models import (
+    DonationVendor,
+    SiteForm,
+    SiteFormSubmission,
+    SiteMenuLink,
+    SiteOfficer,
+    SitePage,
+    SitePageRevision,
+    SitePost,
+)
+from auctions.services import club_managed_auctions_for, csv_cell, needs_email_reverification
+from auctions.views.base import (
+    ClubViewMixin,
+    _get_or_create_membership_invoice,
+    _membership_renewal_state,
+    safe_next_url,
+)
 
 __all__ = [
     "ClubSiteEnableView",
+    "ClubSiteFormAnswersView",
+    "ClubSiteFormView",
     "ClubSiteMenuLinkView",
     "ClubSiteOfficerView",
     "ClubSitePostView",
@@ -90,6 +114,16 @@ def club_site_page(request, path=""):
     if request.path != canonical:
         query = request.META.get("QUERY_STRING")
         return HttpResponseRedirect(canonical + (f"?{query}" if query else ""))
+    site_form = page.form if page.form_id and page.form.site_id == site.pk else None
+    visitor = None
+    if site_form is not None:
+        visitor = site_forms.build(site_form, request.POST if request.method == "POST" else None, request.user)
+        if request.method == "POST":
+            response = _send_form(request, site, page, site_form, visitor)
+            if response is not None:
+                return response
+    elif request.method == "POST":
+        return HttpResponseNotAllowed(["GET"])
     context = {
         **_chrome(request, site, can_edit),
         "page": page,
@@ -97,8 +131,63 @@ def club_site_page(request, path=""):
         "body": club_sites.clean_body(page.body),
         **club_sites.section(page, request.user),
         "edit_url": _editor_url("club_site_page_edit", site, page.pk),
+        **_form_context(request, site_form, visitor),
     }
     return render(request, "auctions/club_site/page.html", context)
+
+
+def _form_context(request, site_form, visitor):
+    if site_form is None:
+        return {}
+    closed = ""
+    if not site_form.is_open:
+        closed = "This form is closed."
+    elif site_form.kind == SiteForm.KIND_EVENT and site_forms.spaces_left(site_form) == 0:
+        closed = "It's full."
+    sent = request.GET.get("sent") == str(site_form.pk)
+    return {
+        "site_form": site_form,
+        "visitor_form": visitor,
+        "form_closed": closed,
+        "form_sent": sent,
+        "form_thanks": site_form.thanks or "Thanks, it's sent.",
+        "needs_sign_in": site_form.kind == SiteForm.KIND_JOIN and not request.user.is_authenticated,
+        "sign_in_url": f"{reverse('account_login')}?{urlencode({'next': request.path})}",
+        "honeypot": site_forms.HONEYPOT,
+        "pays_online": bool(site_form.price) and site_forms.takes_payment(site_form.site.club),
+    }
+
+
+def _send_form(request, site, page, site_form, visitor):
+    """Take a visitor's answer: ``None`` to show the page again with the problem, else where to go next."""
+    if not visitor.is_valid():
+        return None
+    if visitor.is_spam:
+        # Looks sent, to the bot.
+        return HttpResponseRedirect(f"{club_sites.page_url(page.path)}?sent={site_form.pk}")
+    if site_forms.too_many(site, rate_limit_address(request)):
+        visitor.add_error(None, "That's a lot of sends. Try again in an hour.")
+        return None
+    if site_form.kind == SiteForm.KIND_JOIN and request.user.is_authenticated:
+        live = club_managed_auctions_for(site.club).filter(Q(date_end__isnull=True) | Q(date_end__gte=timezone.now()))
+        if needs_email_reverification(request.user) and live.exists():
+            # Joining puts them in the club's live auctions too, so the email has to be confirmed first.
+            return redirect(f"{reverse('reverify_email')}?{urlencode({'next': request.path})}")
+    try:
+        submission = site_forms.submit(site_form, visitor, request.user)
+    except site_forms.Refused as refused:
+        visitor.add_error(None, str(refused))
+        return None
+    if submission.invoice_id:
+        return redirect(reverse("invoice_no_login", kwargs={"uuid": submission.invoice.no_login_link}))
+    member = submission.member
+    club = site.club
+    if site_form.kind == SiteForm.KIND_JOIN and member is not None:
+        _, _, should_pay, _ = _membership_renewal_state(club, member)
+        if should_pay:
+            invoice = _get_or_create_membership_invoice(club, member)
+            return redirect(reverse("invoice_no_login", kwargs={"uuid": invoice.no_login_link}))
+    return HttpResponseRedirect(f"{club_sites.page_url(page.path)}?sent={site_form.pk}")
 
 
 def _chrome(request, site, can_edit):
@@ -274,6 +363,7 @@ class ClubSiteView(_SiteEditorMixin, View):
             posts=self.site.posts.all()[:50],
             officers=self.site.officers.all(),
             links=self.site.menu_links.all(),
+            site_forms=self.site.forms.all(),
             sponsors=club_sites.sponsors(self.club),
             site_url=club_sites.site_url(self.site),
         )
@@ -321,6 +411,7 @@ class ClubSitePageView(_SiteEditorMixin, View):
             show_in_menu=data["show_in_menu"],
             menu_order=data["menu_order"],
             kind=data["kind"],
+            form=data.get("form"),
         )
 
 
@@ -435,3 +526,88 @@ class ClubSiteSponsorLogoView(_SiteEditorMixin, View):
         else:
             messages.error(request, "That logo couldn't be used. Try a PNG or JPEG.")
         return redirect("club_site", slug=self.club.slug)
+
+
+class ClubSiteFormView(_SiteEditorMixin, View):
+    """Add, change or delete one website form and its questions."""
+
+    def _form(self, pk):
+        return get_object_or_404(SiteForm, site=self.site, pk=pk) if pk else None
+
+    def _render(self, request, form, questions, item):
+        context = self._context(form=form, questions=questions, item=item)
+        return render(request, "auctions/club_site/form_form.html", context)
+
+    def get(self, request, slug, pk=None):
+        item = self._form(pk)
+        form = SiteFormForm(instance=item, site=self.site)
+        return self._render(request, form, SiteFormFieldFormSet(instance=item or SiteForm(site=self.site)), item)
+
+    def post(self, request, slug, pk=None):
+        item = self._form(pk)
+        if item and request.POST.get("action") == "delete":
+            item.delete()
+            messages.success(request, f"Deleted {item.title} and its answers.")
+            return redirect("club_site", slug=self.club.slug)
+        form = SiteFormForm(request.POST, instance=item or SiteForm(site=self.site), site=self.site)
+        questions = SiteFormFieldFormSet(request.POST, instance=form.instance)
+        if not (form.is_valid() and questions.is_valid()):
+            return self._render(request, form, questions, item)
+        with transaction.atomic():
+            saved = form.save()
+            questions.instance = saved
+            questions.save()
+        messages.success(request, f"Saved {saved.title}.")
+        return redirect("club_site_form_edit", slug=self.club.slug, pk=saved.pk)
+
+
+class ClubSiteFormAnswersView(_SiteEditorMixin, View):
+    """What people sent through one form, as a list or a spreadsheet, and deleting one answer."""
+
+    shown = 200
+
+    def get(self, request, slug, pk):
+        site_form = get_object_or_404(SiteForm, site=self.site, pk=pk)
+        answers = site_form.submissions.select_related("invoice")
+        if request.GET.get("download"):
+            return self._csv(site_form, answers)
+        rows = [(answer, site_forms.paid_label(answer)) for answer in answers[: self.shown]]
+        context = self._context(site_form=site_form, rows=rows, total=answers.count(), keep_days=site_forms.KEEP_DAYS)
+        return render(request, "auctions/club_site/form_answers.html", context)
+
+    def post(self, request, slug, pk):
+        site_form = get_object_or_404(SiteForm, site=self.site, pk=pk)
+        if request.POST.get("action") == "delete":
+            get_object_or_404(SiteFormSubmission, form=site_form, pk=request.POST.get("answer") or 0).delete()
+            messages.success(request, "Deleted.")
+        return redirect("club_site_form_answers", slug=self.club.slug, pk=site_form.pk)
+
+    def _csv(self, site_form, answers):
+        # Columns by label and how many times it came before, so two questions both called Notes stay two.
+        columns = []
+
+        def keyed(rows):
+            seen = {}
+            for row in rows:
+                label = row.get("label") or ""
+                seen[label] = seen.get(label, 0) + 1
+                yield (label, seen[label]), row.get("value", "")
+
+        for key, _value in keyed({"label": field.label} for field in site_form.fields.all()):
+            columns.append(key)
+        for answer in answers:
+            for key, _value in keyed(answer.answers):
+                if key not in columns:
+                    columns.append(key)
+        response = HttpResponse(content_type="text/csv")
+        response["Content-Disposition"] = f'attachment; filename="form-{site_form.pk}.csv"'
+        writer = csv.writer(response)
+        header = ["Sent", "Name", "Email", *(label for label, _nth in columns), "Payment"]
+        writer.writerow([csv_cell(cell) for cell in header])
+        for answer in answers:
+            values = dict(keyed(answer.answers))
+            cells = [answer.created_on.isoformat(), answer.name, answer.email]
+            cells += [values.get(column, "") for column in columns]
+            cells.append(site_forms.paid_label(answer))
+            writer.writerow([csv_cell(cell) for cell in cells])
+        return response
