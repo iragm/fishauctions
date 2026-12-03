@@ -37,6 +37,7 @@ __all__ = [
     "club_site_robots",
     "club_site_sso_callback",
     "club_site_sso_start",
+    "club_site_to_main_site",
 ]
 
 _SSO_SESSION_KEY = "club_site_sso"
@@ -57,7 +58,7 @@ def club_site_page(request, path=""):
     site = _club_site_or_404(request)
     path = (path or "").strip("/")
     page, moved_to = club_sites.page_at(site, path)
-    if page is None and moved_to is not None:
+    if page is None and moved_to is not None and _may_see(request, site, moved_to):
         return HttpResponseRedirect(club_sites.page_url(moved_to.path))
     if page is None and path and _this_site_has(request.path):
         # A link written as a bare path somewhere in this site's own pages; the club has nothing there.
@@ -93,6 +94,21 @@ def club_site_page(request, path=""):
     return render(request, "auctions/club_site/page.html", context)
 
 
+def _may_see(request, site, page) -> bool:
+    if club_sites.can_edit(request.user, site.club):
+        return True
+    return page.published and (not page.members_only or club_sites.is_member(site.club, request.user))
+
+
+def club_site_to_main_site(request, rest):
+    """An account, admin or OAuth page asked for on a club host: it lives on this site only."""
+    _club_site_or_404(request)
+    if request.method not in ("GET", "HEAD"):
+        raise Http404
+    query = request.META.get("QUERY_STRING")
+    return HttpResponseRedirect(club_sites.main_site_url(f"/{rest}") + (f"?{query}" if query else ""))
+
+
 def _this_site_has(path: str) -> bool:
     if path.strip("/").split("/")[0] not in club_sites.APP_SEGMENTS:
         return False
@@ -112,6 +128,8 @@ def club_site_sso_start(request):
     """``/a/login/`` on a club host: sign in on this site, which hands back a one-time code."""
     _club_site_or_404(request)
     host = club_sites.host_of(request)
+    if not club_sites.signs_in_here(host):
+        raise Http404
     next_url = request.GET.get("next") or "/"
     if not url_has_allowed_host_and_scheme(next_url, allowed_hosts={request.get_host()}):
         next_url = "/"
@@ -151,8 +169,7 @@ def club_site_authorize(request):
     """
     host = (request.GET.get("host") or "").strip().lower()
     state = request.GET.get("state") or ""
-    site = club_sites.site_for_host(host)
-    if site is None or not state or len(state) > 100:
+    if not club_sites.signs_in_here(host) or not state or len(state) > 100:
         raise Http404
     code = club_sites.issue_code(request.user, host, state)
     scheme = "http" if settings.DEBUG else "https"
@@ -227,7 +244,16 @@ class ClubSitePageView(_SiteEditorMixin, View):
         if not form.is_valid():
             return render(request, "auctions/club_site/page_form.html", self._context(form=form, page=page))
         data = form.cleaned_data
-        saved = club_sites.save_page(
+        try:
+            saved = self._save(request, page, data)
+        except club_sites.PathTaken as taken:
+            form.add_error("path", str(taken))
+            return render(request, "auctions/club_site/page_form.html", self._context(form=form, page=page))
+        messages.success(request, f"Saved {saved.title}.")
+        return redirect("club_site", slug=self.club.slug)
+
+    def _save(self, request, page, data):
+        return club_sites.save_page(
             self.site,
             request.user,
             page=page,
@@ -239,8 +265,6 @@ class ClubSitePageView(_SiteEditorMixin, View):
             show_in_menu=data["show_in_menu"],
             menu_order=data["menu_order"],
         )
-        messages.success(request, f"Saved {saved.title}.")
-        return redirect("club_site", slug=self.club.slug)
 
 
 class ClubSitePageHistoryView(_SiteEditorMixin, View):

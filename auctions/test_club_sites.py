@@ -8,6 +8,7 @@ from django.conf import settings
 from django.contrib.auth.models import User
 from django.test import Client, RequestFactory, TestCase, override_settings
 from django.urls import reverse
+from django.utils import timezone
 
 from auctions import club_sites, palette_actions
 from auctions.models import AgentProposal, Club, ClubMember, ClubSite, SitePage, SitePageRedirect, SitePageRevision
@@ -105,6 +106,52 @@ class PublicSiteTests(ClubSiteCase):
         SitePage.objects.filter(pk=page.pk).update(body="<script>steal()</script><p>Hi</p>")
         response = self.get("/x/")
         self.assertNotContains(response, "<script>steal")
+
+    def test_pictures_and_known_embeds_survive_and_others_do_not(self):
+        body = (
+            '<p><img src="/media/django-summernote/fish.jpg" width="300" onerror="x()"></p>'
+            '<img src="javascript:alert(1)"><img src="data:image/png;base64,AAAA">'
+            '<iframe src="https://docs.google.com/forms/d/e/x/viewform?embedded=true" width="640" height="900">Loading</iframe>'
+            '<iframe src="https://www.youtube.com/embed/abc"></iframe>'
+            '<iframe src="https://evil.example/frame"></iframe><iframe src="http://docs.google.com/x"></iframe>'
+        )
+        cleaned = club_sites.clean_body(body)
+        self.assertIn('src="/media/django-summernote/fish.jpg"', cleaned)
+        self.assertIn("width:300px", cleaned)
+        self.assertNotIn("onerror", cleaned)
+        self.assertNotIn("javascript", cleaned)
+        self.assertNotIn("data:", cleaned)
+        self.assertIn("docs.google.com/forms", cleaned)
+        self.assertIn("height:900px", cleaned)
+        self.assertIn("youtube.com/embed", cleaned)
+        self.assertNotIn("evil.example", cleaned)
+        self.assertNotIn("http://docs", cleaned)
+        self.assertNotIn("Loading", cleaned)
+        self.assertEqual(club_sites.clean_body(cleaned), cleaned)
+
+    def test_members_only_means_paid_up_where_the_club_charges_dues(self):
+        club_sites.save_page(self.site, self.admin, title="Secret", path="secret", body="<p>s</p>", members_only=True)
+        self.client.force_login(self.member)
+        with mock.patch.object(Club, "charges_dues", new_callable=mock.PropertyMock, return_value=True):
+            self.assertEqual(self.get("/secret/").status_code, 404)
+            ClubMember.objects.filter(user=self.member).update(membership_last_paid=timezone.localdate())
+            self.assertEqual(self.get("/secret/").status_code, 200)
+
+    def test_an_old_address_does_not_reveal_where_a_hidden_page_went(self):
+        page = club_sites.save_page(self.site, self.admin, title="Board", path="board", body="")
+        club_sites.save_page(
+            self.site, self.admin, page=page, title="Board", path="board-2027", body="", members_only=True
+        )
+        self.assertEqual(self.get("/board/").status_code, 404)
+
+    def test_account_pages_live_on_this_site_only(self):
+        response = self.get("/a/password/reset/?x=1")
+        self.assertEqual(response["Location"], f"https://{DOMAIN}/password/reset/?x=1")
+        self.assertEqual(urlsplit(self.get("/a/admin/")["Location"]).netloc, DOMAIN)
+        self.assertEqual(urlsplit(self.get("/a/login/code/")["Location"]).netloc, DOMAIN)
+        self.assertEqual(
+            self.client.post("/a/password/reset/", {"email": "a@example.com"}, HTTP_HOST=self.host).status_code, 404
+        )
 
     def test_drafts_and_members_only_pages(self):
         club_sites.save_page(self.site, self.admin, title="Draft", path="draft", body="<p>d</p>", published=False)
@@ -233,6 +280,19 @@ class SignInTests(ClubSiteCase):
         self.assertEqual(self.client.get(url, {"host": "evil.example", "state": "x"}).status_code, 404)
         club_sites.set_enabled(self.club, False)
         self.assertEqual(self.client.get(url, {"host": self.host, "state": "x"}).status_code, 404)
+
+    def test_a_clubs_own_domain_is_not_handed_codes_yet(self):
+        from auctions.models import ClubSiteDomain
+
+        ClubSiteDomain.objects.create(site=self.site, hostname=f"{_label()}.example", verified=True)
+        host = self.site.domains.get().hostname
+        self.assertEqual(self.client.get("/", HTTP_HOST=host).status_code, 200)
+        self.assertEqual(self.client.get("/a/login/", HTTP_HOST=host).status_code, 404)
+        self.client.force_login(self.member)
+        self.assertEqual(self.client.get(reverse("club_site_authorize"), {"host": host, "state": "x"}).status_code, 404)
+        # Unverifying it stops it answering at once, cache or no cache.
+        self.site.domains.update(verified=False)
+        self.assertEqual(self.client.get("/", HTTP_HOST=host).status_code, 400)
 
     def test_next_never_leaves_the_club_host(self):
         club_client = Client()

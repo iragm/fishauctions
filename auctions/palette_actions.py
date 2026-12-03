@@ -8773,18 +8773,21 @@ def save_site_page(request, params: dict[str, Any]) -> dict[str, Any]:
     if not form.is_valid():
         return _form_problem(form)
     cleaned = form.cleaned_data
-    saved = club_sites.save_page(
-        site,
-        request.user,
-        page=page,
-        title=cleaned["title"],
-        path=cleaned["path"],
-        body=cleaned["body"],
-        published=cleaned["published"],
-        members_only=cleaned["members_only"],
-        show_in_menu=cleaned["show_in_menu"],
-        menu_order=cleaned["menu_order"],
-    )
+    try:
+        saved = club_sites.save_page(
+            site,
+            request.user,
+            page=page,
+            title=cleaned["title"],
+            path=cleaned["path"],
+            body=cleaned["body"],
+            published=cleaned["published"],
+            members_only=cleaned["members_only"],
+            show_in_menu=cleaned["show_in_menu"],
+            menu_order=cleaned["menu_order"],
+        )
+    except club_sites.PathTaken as taken:
+        return _error(str(taken))
     return _ok(
         f"{'Saved' if page else 'Added'} {saved.title} at /{saved.path}.",
         club=club.name,
@@ -13872,6 +13875,7 @@ register(
             "club": _SITE_CLUB,
         },
         danger=DANGER_CONFIRM,
+        destructive=True,
         resolver=set_club_site,
         confirm_template="Change the website",
         examples=["make our website green"],
@@ -13892,7 +13896,8 @@ register(
             "path": "string, optional. Its address, like about or events/2027; blank for the home page.",
             "body_html": (
                 "string, optional. The whole page as HTML; replaces what's there, so start from "
-                "read_site_page. Scripts are removed; Google Forms, Maps and Calendar, YouTube and Vimeo embeds stay."
+                "read_site_page. Pictures stay; scripts go, and so does any embed except Google Forms, "
+                "Docs, Drive, Maps and Calendar, YouTube, Vimeo, Facebook, JotForm and Instagram."
             ),
             "published": "boolean, optional, default true. False keeps it as a draft only editors see.",
             "members_only": "boolean, optional, default false. Only the club's members can read it.",
@@ -13901,6 +13906,7 @@ register(
             "club": _SITE_CLUB,
         },
         danger=DANGER_CONFIRM,
+        destructive=True,
         resolver=save_site_page,
         confirm_template="Save a website page",
         examples=["add a page about our meetings to the website", "move the bylaws page to /about/bylaws"],

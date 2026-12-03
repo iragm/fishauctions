@@ -813,6 +813,8 @@ def club_setting_labels(club) -> dict[str, str]:
 
 #: Club settings no guide names, and why.
 CLUB_SETTINGS_NOT_IN_HELP: dict[str, str] = {
+    "club_site": "Club websites are on for one club while it is tried out; the guide comes when every club can have one.",
+    "club_site_page_add": "Club websites are on for one club while it is tried out; the guide comes when every club can have one.",
     **dict.fromkeys(
         (
             "welcome_opening",

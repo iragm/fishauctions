@@ -17,6 +17,8 @@ Sign-in never happens on a club host. ``/a/login/`` there sends the visitor to
 single-use code that expires in ``SSO_CODE_SECONDS`` and is only good on the host it was issued for.
 The club host checks the ``state`` it put in its own session and starts a session of its own. No
 third-party cookie, and Google, Apple and passkeys only ever see this site's domain.
+For now only
+``<subdomain>.<SITE_DOMAIN>`` hosts are handed codes (``signs_in_here``).
 
 Page bodies are kept as sanitised HTML and sanitised again when shown, so a tighter rule later
 reaches old pages too. Every save writes a ``SitePageRevision``; only ``REVISIONS_KEPT`` per page
@@ -28,12 +30,17 @@ from __future__ import annotations
 import ipaddress
 import re
 import secrets
+from urllib.parse import urlsplit
 
+from bs4 import BeautifulSoup
 from django.conf import settings
 from django.core.cache import cache
-from django.db import transaction
+from django.db import IntegrityError, transaction
 
-from .html_sanitize import sanitize_summernote_html
+from .html_sanitize import ALLOWED_SUMMERNOTE_TAGS, sanitize_summernote_html
+
+#: Tags a club page keeps: ordinary rich text, pictures, and the embeds ``clean_body`` checks.
+SITE_TAGS = ALLOWED_SUMMERNOTE_TAGS | {"img", "iframe"}
 
 #: First path segments a club page can't use: the rest of this site, sign-in, and files.
 RESERVED_SEGMENTS = frozenset({"a", "sso", "static", "media", ".well-known"})
@@ -70,6 +77,42 @@ APP_SEGMENTS = frozenset(
         "summernote",
         "user",
         "users",
+    }
+)
+#: First segments under ``/a/`` that a club host sends on to this site: accounts, admin and OAuth.
+MAIN_SITE_ONLY = frozenset(
+    {
+        r"\.well-known",
+        "3rdparty",
+        "admin",
+        "apple",
+        "confirm-email",
+        "email",
+        "facebook",
+        "google",
+        "inactive",
+        "login",
+        "mcp",
+        "o",
+        "password",
+        "reauthenticate",
+        "social",
+    }
+)
+#: Hosts a club page may frame. Anything else in an iframe is dropped when the page is saved and shown.
+EMBED_HOSTS = frozenset(
+    {
+        "docs.google.com",
+        "calendar.google.com",
+        "drive.google.com",
+        "www.google.com",
+        "maps.google.com",
+        "www.youtube.com",
+        "www.youtube-nocookie.com",
+        "player.vimeo.com",
+        "www.facebook.com",
+        "form.jotform.com",
+        "www.instagram.com",
     }
 )
 #: Versions kept per page.
@@ -188,9 +231,9 @@ def site_for_host(host: str):
         return None
     key = _host_key(host)
     site_pk = cache.get(key)
+    ours = site_domain()
     if site_pk is None:
         site_pk = 0
-        ours = site_domain()
         if ours and host.endswith("." + ours):
             label = host[: -len(ours) - 1]
             if "." not in label:
@@ -204,7 +247,11 @@ def site_for_host(host: str):
         cache.set(key, site_pk, HOST_CACHE_SECONDS)
     if not site_pk:
         return None
-    return ClubSite.objects.select_related("club").filter(pk=site_pk, club__site_enabled=True).first()
+    sites = ClubSite.objects.select_related("club").filter(pk=site_pk, club__site_enabled=True)
+    if not (ours and host.endswith("." + ours)):
+        # A cached domain is checked again, so one unverified or moved stops answering at once.
+        sites = sites.filter(domains__hostname=host, domains__verified=True)
+    return sites.first()
 
 
 def site_for_club(club, *, create: bool = True):
@@ -263,8 +310,44 @@ def main_site_url(path: str) -> str:
     return f"{scheme}://{site_domain()}{path}"
 
 
+def _embed_allowed(src: str) -> bool:
+    parts = urlsplit(src or "")
+    return parts.scheme == "https" and (parts.hostname or "") in EMBED_HOSTS
+
+
+def _image_allowed(src: str) -> bool:
+    parts = urlsplit(src or "")
+    if parts.scheme in ("http", "https"):
+        return bool(parts.hostname)
+    return not parts.scheme and not parts.netloc and (src or "").startswith("/")
+
+
 def clean_body(html: str | None) -> str:
-    return sanitize_summernote_html(html or "")
+    """A page body as it may be stored and shown: Summernote's rules, plus pictures and the embeds in
+    ``EMBED_HOSTS`` (a Google Form, a map, a video), which ordinary rich text on this site never has.
+    """
+    soup = BeautifulSoup(html or "", "html.parser")
+    for tag in soup.find_all(["img", "iframe"]):
+        # Embed snippets size themselves with attributes, which the sanitiser drops; style survives.
+        sizes = [f"{name}:{tag[name]}px" for name in ("width", "height") if str(tag.get(name, "")).strip().isdigit()]
+        if sizes:
+            tag["style"] = ";".join([*sizes, tag.get("style", "")]).strip(";")
+    cleaned = sanitize_summernote_html(str(soup), allowed_tags=SITE_TAGS)
+    soup = BeautifulSoup(cleaned, "html.parser")
+    for tag in soup.find_all("iframe"):
+        if not _embed_allowed(tag.get("src", "")):
+            tag.decompose()
+            continue
+        tag["loading"] = "lazy"
+        tag["allowfullscreen"] = ""
+        tag["referrerpolicy"] = "strict-origin-when-cross-origin"
+        tag.clear()
+    for tag in soup.find_all("img"):
+        if not _image_allowed(tag.get("src", "")):
+            tag.decompose()
+            continue
+        tag["loading"] = "lazy"
+    return str(soup)
 
 
 def page_at(site, path: str):
@@ -289,6 +372,10 @@ def path_problem(site, path: str, page=None) -> str:
     return ""
 
 
+class PathTaken(ValueError):
+    """Another page took the address between the form's check and the save."""
+
+
 @transaction.atomic
 def save_page(site, user, *, page=None, title: str, path: str, body: str, **flags):
     """Create or change a page, keeping a revision and a redirect from an old address."""
@@ -302,7 +389,11 @@ def save_page(site, user, *, page=None, title: str, path: str, body: str, **flag
     for field in ("published", "members_only", "show_in_menu", "menu_order"):
         if field in flags and flags[field] is not None:
             setattr(page, field, flags[field])
-    page.save()
+    try:
+        with transaction.atomic():
+            page.save()
+    except IntegrityError as error:
+        raise PathTaken(path_problem(site, path, page) or "Another page is already at that address.") from error
     # A page now at an address frees it from any redirect; the address it left points at it.
     SitePageRedirect.objects.filter(site=site, old_path=path).delete()
     if old_path is not None and old_path != path:
@@ -336,10 +427,23 @@ def is_member(club, user) -> bool:
 
     if not user or not user.is_authenticated:
         return False
-    return ClubMember.objects.filter(club=club, user=user, is_deleted=False).exists()
+    rows = ClubMember.objects.filter(club=club, user=user, is_deleted=False).select_related(
+        "club", "membership_carried_by__club"
+    )
+    # Joining is a click, so a club that charges dues shows members-only pages to paid members only.
+    return any(not club.charges_dues or row.renews_through.is_paid_member for row in rows)
 
 
 # ---------------------------------------------------------------------------------------------- sign-in
+
+
+def signs_in_here(host: str) -> bool:
+    """Whether a host may be handed a sign-in code: for now only ``<subdomain>.<SITE_DOMAIN>``, which this
+    site answers for whatever a club does with its own DNS. A club's own domain joins once it can be
+    checked, at that moment, to still point here; otherwise whoever moved it could collect codes.
+    """
+    ours = site_domain()
+    return bool(ours and host.endswith("." + ours) and site_for_host(host))
 
 
 def _code_key(code: str) -> str:

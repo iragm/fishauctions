@@ -124,6 +124,12 @@ def behaviour(action: palette_actions.Action) -> str:
 #: reviewer is checking exactly this, and it is never in the opening clause of a description, which
 #: says what a tool is *for*. ``test_mcp.SubmissionFileTests`` fails a destructive tool with no entry.
 _DESTROYS = {
+    "save_site_page": (
+        "It overwrites a page of a club's public website; the page's earlier versions are kept, and "
+        "restore_site_page puts one back."
+    ),
+    "set_club_site": "It changes the address a club's website answers on, so links to the old one stop working.",
+    "remove_site_page": "It deletes a page of a club's public website with every saved version of it.",
     "set_invoice_status": (
         "It changes whether an invoice counts as paid, which the checkout desk and the seller payout act "
         "on; marking it paid can also renew a club membership and email the person, and setting the "
