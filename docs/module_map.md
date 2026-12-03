@@ -127,7 +127,7 @@ this only quotes its opening sentence.
   `ClubSiteForm`, `SitePageForm`
 - **`club_site_urls.py`** (32 lines)
   The URLconf a club website's host is answered with (``ClubSiteHostMiddleware`` picks it).
-- **`club_sites.py`** (472 lines)
+- **`club_sites.py`** (474 lines)
   Club websites: a club's own site, served by this app on the club's domain.
 - **`command_palette.py`** (1669 lines)
   Shared logic for the command palette, behind the JSON views.
@@ -478,7 +478,7 @@ this only quotes its opening sentence.
 - **`test_club_settings.py`** (691 lines)
   A club's own settings pages: BAP, general settings and email routing.
   `ClubBapSettingsViewTests`, `ClubSettingsViewTests`, `ClubEmailRoutingTests`, `RoutedSenderDisplayNameTests`, `SesSendsTheMessagesOwnFromAddressTests`, `InboundEmailRoutingAPITests`, `AuctionSlugSanitizationTests`, `AuctionEmailSenderTests`, `ClubEmailSettingsFormTests`
-- **`test_club_sites.py`** (446 lines)
+- **`test_club_sites.py`** (460 lines)
   Club websites (``auctions/club_sites.py``): routing by host, sign-in across, the editor and its skills.
   `RulesTests`, `ClubSiteCase`, `PublicSiteTests`, `SignInTests`, `EditorTests`, `SkillTests`, `EnableThroughProposalTests`
 - **`test_club_users.py`** (1490 lines)
@@ -1254,7 +1254,7 @@ Every view on the site, split by the part of it the view belongs to.
 - **`club_reports.py`** (852 lines)
   What a club's officers read: history, stats, the treasurer's report, money in and out.
   `ClubHistoryView`, `ClubStatsView`, `ClubTreasurerReportView`, `ClubTreasurerReportExportView`, `ClubMoneyCreateView`, `ClubMoneyBalanceView`, `ClubMemberCSVImportView`, `ClubMemberCSVExportView`
-- **`club_site.py`** (298 lines)
+- **`club_site.py`** (305 lines)
   A club's own website: the pages it serves on its own host, sign-in across to it, and the editor.
   `club_site_page`, `club_site_to_main_site`, `club_site_robots`, `club_site_sso_start`, `club_site_sso_callback`, `club_site_authorize`, `ClubSiteView`, `ClubSitePageView`, `ClubSitePageHistoryView`, `ClubSiteEnableView`
 - **`discord.py`** (972 lines)

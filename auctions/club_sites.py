@@ -236,7 +236,9 @@ def site_for_host(host: str):
         site_pk = 0
         if ours and host.endswith("." + ours):
             label = host[: -len(ours) - 1]
-            if "." not in label:
+            # Exactly a label as subdomains are stored: the collation would also match a trailing space or
+            # an accent, and the site would then answer, and take sign-in codes, on that near host too.
+            if _LABEL.fullmatch(label):
                 found = ClubSite.objects.filter(subdomain=label, club__site_enabled=True).values_list("pk", flat=True)
                 site_pk = found.first() or 0
         else:
