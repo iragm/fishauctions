@@ -55,12 +55,44 @@ class LogWebsocketExceptions:
             raise
 
 
+class ClubSiteOriginValidator:
+    """``AllowedHostsOriginValidator``, plus a club website's own host (``auctions/club_sites.py``).
+
+    A page on a club's host opens its websocket on that same host, which is in no setting: it is let
+    through when the Origin is exactly the host it connected to and that host serves an enabled site.
+    """
+
+    def __init__(self, app):
+        self.app = app
+        self.fallback = AllowedHostsOriginValidator(app)
+
+    async def __call__(self, scope, receive, send):
+        if scope.get("type") == "websocket" and await self._club_host_origin(scope):
+            return await self.app(scope, receive, send)
+        return await self.fallback(scope, receive, send)
+
+    @staticmethod
+    async def _club_host_origin(scope):
+        from urllib.parse import urlsplit
+
+        from channels.db import database_sync_to_async
+
+        from auctions import club_sites
+
+        headers = dict(scope.get("headers") or [])
+        origin = urlsplit(headers.get(b"origin", b"").decode("latin1")).hostname or ""
+        host = headers.get(b"host", b"").decode("latin1").strip().lower().rsplit(":", 1)[0]
+        if not origin or origin != host:
+            return False
+        return await database_sync_to_async(club_sites.site_for_host)(host) is not None
+
+
 application = ProtocolTypeRouter(
     {
         # Django's ASGI application to handle traditional HTTP requests
         "http": django_asgi_app,
         # WebSocket chat handler
-        "websocket": AllowedHostsOriginValidator(
+        "websocket": ClubSiteOriginValidator(
             AuthMiddlewareStack(
                 LogWebsocketExceptions(
                     URLRouter(

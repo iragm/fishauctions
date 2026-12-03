@@ -2321,6 +2321,30 @@ def add_palette_shortcut(request, params: dict[str, Any]) -> dict[str, Any]:
     return _ok(f"“{phrase}” now goes straight to {label}.")
 
 
+def enable_club_site(request, params: dict[str, Any]) -> dict[str, Any]:
+    """Turn a club's website on or off (``auctions/club_sites.py``); it is off for every club until this."""
+    from auctions import club_sites
+    from auctions.models import ClubHistory
+
+    if not request.user.is_superuser:
+        raise PermissionDenied
+    club = _club(params)
+    if club is None:
+        return _error("There is no one club by that number or name.")
+    flag = palette_actions._flag(params, "enabled")
+    enabled = True if flag is None else flag
+    if bool(club.site_enabled) == enabled:
+        return _ok(f"{club.name}'s website was already {'on' if enabled else 'off'}.", club=club.pk)
+    club_sites.set_enabled(club, enabled)
+    ClubHistory.objects.create(
+        club=club,
+        user=request.user,
+        action=f"Website turned {'on' if enabled else 'off'}, through an approved proposal.",
+        applies_to="SETTINGS",
+    )
+    return _ok(f"{club.name}'s website is now {'on' if enabled else 'off'}.", club=club.pk)
+
+
 def _club_and_account(params: dict[str, Any]):
     """``make_club_admin``'s club and account as ``(club, user, "")``, or ``(None, None, why not)``. An
     email address with no account yet comes back as the address in ``user``'s place."""
@@ -2440,6 +2464,7 @@ UPDATABLE_CLUB_FIELDS = {
     "homepage": 255,
     "facebook_page": 255,
     "discord_invite_link": 255,
+    "instagram": 255,
     "location": 500,
     "contact_email": 255,
     "contact_method": 20,
@@ -2469,7 +2494,7 @@ def _club_changes(params: dict[str, Any]):
     for field, length in UPDATABLE_CLUB_FIELDS.items():
         if field in params:
             value = _str(params, field)
-            if field in ("homepage", "facebook_page", "discord_invite_link"):
+            if field in ("homepage", "facebook_page", "discord_invite_link", "instagram"):
                 value = club_onboarding.web_address(value)
             changes[field] = value[:length]
     if "name" in changes:
@@ -2951,6 +2976,21 @@ APPROVAL_ONLY: dict[str, Action] = {
             resolver=record_outreach,
         ),
         Action(
+            name="enable_club_site",
+            description=(
+                "Turn a club's own website on or off. Off for every club until a step like this turns it "
+                "on; its admins then build it from the club page."
+            ),
+            params={
+                "club": "string, required. The club's number, or its exact name.",
+                "enabled": "boolean, optional, default true. False turns the website off again.",
+            },
+            danger=DANGER_CONFIRM,
+            idempotent=True,
+            confirm_template="Turn a club website on or off",
+            resolver=enable_club_site,
+        ),
+        Action(
             name="trust_user",
             description="Trust an account: it can then promote auctions, take payments and email invoices.",
             params={"user": "string, required. The account's username, or its number."},
@@ -3028,6 +3068,7 @@ APPROVAL_ONLY: dict[str, Action] = {
                 "homepage": "string, optional. The club's own website. Never a Facebook or Meetup page.",
                 "facebook_page": "string, optional. Its Facebook page or group.",
                 "discord_invite_link": "string, optional. An invite to its Discord server.",
+                "instagram": "string, optional. Its Instagram page.",
                 "location": "string, optional. Where it meets, as an address Google Maps would find.",
                 "contact_email": "string, optional. Where membership questions should go.",
                 "contact_method": "string, optional. email, webform or facebook: how to reach it.",
@@ -3225,6 +3266,7 @@ PROPOSAL_CHECKS = {
     "add_club": lambda arguments: club_onboarding.club_fields(arguments)[1],
     "make_club_admin": lambda arguments: _club_and_account(arguments)[2],
     "set_user_features": _features_problem,
+    "enable_club_site": lambda arguments: "" if _club(arguments) else "There is no one club by that number or name.",
     "set_interest": _interest_problem,
     "update_club": lambda arguments: _club_changes(arguments)[3],
     "link_auction_to_club": lambda arguments: _auction_and_club(arguments)[2],

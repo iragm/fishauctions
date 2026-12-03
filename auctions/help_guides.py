@@ -832,6 +832,7 @@ CLUB_SETTINGS_NOT_IN_HELP: dict[str, str] = {
             "homepage",
             "facebook_page",
             "discord_invite_link",
+            "instagram",
             "description",
             "location",
             "location_coordinates",

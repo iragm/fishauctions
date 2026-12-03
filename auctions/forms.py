@@ -4782,6 +4782,7 @@ class ClubEditForm(forms.ModelForm):
             "homepage",
             "facebook_page",
             "discord_invite_link",
+            "instagram",
             "allow_joining",
             "enable_breeder_award_program",
             "description",
@@ -4798,6 +4799,7 @@ class ClubEditForm(forms.ModelForm):
             "homepage": forms.URLInput(attrs={"placeholder": "https://www.yourclub.org"}),
             "facebook_page": forms.URLInput(attrs={"placeholder": "https://www.facebook.com/groups/yourclub"}),
             "discord_invite_link": forms.URLInput(attrs={"placeholder": "https://discord.gg/yourclub"}),
+            "instagram": forms.URLInput(attrs={"placeholder": "https://www.instagram.com/yourclub"}),
             "description": SummernoteWidget(attrs={"summernote": {"width": "100%", "height": "300px"}}),
             "location": forms.TextInput(attrs={"placeholder": "Search for your club's location"}),
             "mailing_address": forms.Textarea(attrs={"rows": 3, "placeholder": "PO Box 123\nCity, State 12345"}),
@@ -4815,6 +4817,7 @@ class ClubEditForm(forms.ModelForm):
             "homepage",
             "facebook_page",
             "discord_invite_link",
+            "instagram",
             Div(
                 Div("allow_joining", css_class="col-6"),
                 Div("enable_breeder_award_program", css_class="col-6"),

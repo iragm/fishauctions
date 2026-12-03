@@ -95,6 +95,15 @@ def _has_ai_page(user) -> bool:
     return assist_enabled_for(user)
 
 
+def _has_club_site(user) -> bool:
+    """A club of theirs has its website turned on (``auctions/club_sites.py``)."""
+    from .models import ClubMember
+
+    if not getattr(user, "is_authenticated", False):
+        return False
+    return ClubMember.objects.filter(user=user, is_deleted=False, club__site_enabled=True).exists()
+
+
 def _has_library(user) -> bool:
     from .documents.search import can_use_library
 
@@ -944,6 +953,24 @@ ROUTE_LIST: list[Route] = [
         keywords=["barcode pdf"],
     ),
     _r(
+        "club_site",
+        "Club website",
+        "Club admin",
+        scope=SCOPE_CLUB,
+        admin=ADMIN_CLUB,
+        keywords=["website", "site", "pages", "web page"],
+        gate=_has_club_site,
+    ),
+    _r(
+        "club_site_page_add",
+        "Add a page to the club website",
+        "Club admin",
+        scope=SCOPE_CLUB,
+        admin=ADMIN_CLUB,
+        keywords=["new page", "website page"],
+        gate=_has_club_site,
+    ),
+    _r(
         "club_event_add",
         "Add a club event",
         "Club admin",
@@ -1249,6 +1276,10 @@ _DUPLICATE = "Same page as another entry in the catalog."
 _ACTION_ONLY = "POST-only action; the palette has a real skill for this instead of navigating."
 
 EXCLUDED: dict[str, str] = {
+    "club_site_authorize": "Signs a browser in on a club's own website; reached only by a redirect from it.",
+    "club_site_enable": "The owner's switch on the club page; enable_club_site on /mcp/admin/ for an agent.",
+    "club_site_page_edit": "One page of a club website, opened from the website's page list; save_site_page for an agent.",
+    "club_site_page_history": "One page's saved versions, opened from the website's page list; read_site_page lists them.",
     "blog_post": "The retired blog. Every old post's address redirects to the help section it moved to.",
     "add_to_calendar": "Needs a pickup location; the Add to calendar button sits next to each one on the auction page.",
     "auction_paddles_pdf": "Downloaded from Print bidder paddles, which first asks for plain paper in the printer.",

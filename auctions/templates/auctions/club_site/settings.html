@@ -1,0 +1,25 @@
+{% extends "base.html" %}
+{% load crispy_forms_tags %}
+{% block title %}Website &mdash; {{ club.name }}{% endblock %}
+{% block content %}
+<div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+  <a href="{{ site_url }}" target="_blank" rel="noopener">{{ site_url }}</a>
+  <a href="{% url 'club_site_page_add' club.slug %}" class="btn btn-primary"><i class="bi bi-plus-lg"></i> Add a page</a>
+</div>
+<div class="card mb-4"><div class="card-body p-0">
+<table class="table mb-0">
+  <tbody>
+  {% for page in pages %}
+  <tr>
+    <td><a href="{% url 'club_site_page_edit' club.slug page.pk %}">{{ page.title }}</a>{% if not page.published %} <span class="text-muted">(draft)</span>{% endif %}{% if page.members_only %} <i class="bi bi-lock" title="Members only"></i>{% endif %}</td>
+    <td class="text-muted">/{{ page.path }}</td>
+    <td class="text-end"><a href="{% url 'club_site_page_history' club.slug page.pk %}" class="btn btn-sm btn-primary">History</a></td>
+  </tr>
+  {% empty %}
+  <tr><td class="text-muted">No pages yet.</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div></div>
+<div class="card"><div class="card-body">{% crispy form %}</div></div>
+{% endblock %}

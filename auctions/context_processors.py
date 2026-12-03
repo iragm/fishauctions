@@ -234,6 +234,22 @@ def dismissed_cookies_tos(request):
 
 @once_per_request
 def site_config(request):
+    club_site = getattr(request, "club_site", None)
+    if club_site:
+        # A club's own website: its name in the navbar, and nothing of ours anywhere.
+        return {
+            **_site_config(request),
+            "club_site": club_site,
+            "navbar_brand": club_site.club.name,
+            "copyright_message": "",
+            "show_footer_icon": False,
+            "enable_club_finder": False,
+            "enable_promo_page": False,
+        }
+    return _site_config(request)
+
+
+def _site_config(request):
     return {
         "navbar_brand": settings.NAVBAR_BRAND,
         "copyright_message": settings.COPYRIGHT_MESSAGE,

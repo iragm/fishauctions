@@ -534,6 +534,9 @@ class Club(CloudflareImageMixin, models.Model):
     homepage = models.CharField(max_length=255, blank=True, null=True)
     facebook_page = models.CharField(max_length=255, blank=True, null=True)
     discord_invite_link = models.CharField(max_length=255, blank=True, null=True)
+    instagram = models.CharField(max_length=255, blank=True, default="")
+    # Club websites (``auctions/club_sites.py``) are off for every club until a superuser turns them on.
+    site_enabled = models.BooleanField(default=False)
     contact_email = models.CharField(
         max_length=255,
         blank=True,
@@ -3412,6 +3415,88 @@ class ClubAnnouncement(models.Model):
     def sent_by_email(self):
         """Whether a provider accepted an email campaign for it."""
         return bool(self.mailchimp_campaign_id or self.brevo_campaign_id)
+
+
+class ClubSite(models.Model):
+    """A club's own website, served on its own domain or ``<subdomain>.<SITE_DOMAIN>``.
+
+    Everything about how it works is in ``auctions/club_sites.py``; this is only what a club chose.
+    """
+
+    THEME_CHOICES = (("classic", "Classic"),)
+
+    club = models.OneToOneField(Club, on_delete=models.CASCADE, related_name="site")
+    subdomain = models.CharField(max_length=63, unique=True)
+    theme = models.CharField(max_length=20, choices=THEME_CHOICES, default="classic")
+    primary_color = models.CharField(max_length=7, default="#1f5f8b")
+    accent_color = models.CharField(max_length=7, default="#e07a1f")
+    created_on = models.DateTimeField(auto_now_add=True)
+
+    def __str__(self):
+        return f"{self.club} website"
+
+
+class ClubSiteDomain(models.Model):
+    """A hostname that serves a club's site. Only a verified one is answered."""
+
+    site = models.ForeignKey(ClubSite, on_delete=models.CASCADE, related_name="domains")
+    hostname = models.CharField(max_length=253, unique=True)
+    verified = models.BooleanField(default=False)
+    is_primary = models.BooleanField(default=False)
+    created_on = models.DateTimeField(auto_now_add=True)
+
+    def __str__(self):
+        return self.hostname
+
+
+class SitePage(models.Model):
+    """One page of a club's site, at a path the club picked. The home page's path is empty."""
+
+    site = models.ForeignKey(ClubSite, on_delete=models.CASCADE, related_name="pages")
+    path = models.CharField(max_length=255, blank=True, default="")
+    title = models.CharField(max_length=255)
+    body = models.TextField(blank=True, default="")
+    published = models.BooleanField(default=True)
+    members_only = models.BooleanField(default=False)
+    show_in_menu = models.BooleanField(default=True)
+    menu_order = models.PositiveIntegerField(default=0)
+    updated_on = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        unique_together = (("site", "path"),)
+        ordering = ("menu_order", "title")
+
+    def __str__(self):
+        return f"/{self.path}" if self.path else "/"
+
+
+class SitePageRedirect(models.Model):
+    """An address a page used to have, kept when its path changes so old links keep working."""
+
+    site = models.ForeignKey(ClubSite, on_delete=models.CASCADE, related_name="redirects")
+    old_path = models.CharField(max_length=255)
+    page = models.ForeignKey(SitePage, on_delete=models.CASCADE, related_name="old_paths")
+
+    class Meta:
+        unique_together = (("site", "old_path"),)
+
+
+class SitePageRevision(models.Model):
+    """A saved version of a page, kept out of ``ClubHistory`` so page bodies never bloat it.
+
+    Only (page, saved_on) is indexed; ``club_sites.REVISIONS_KEPT`` per page survive.
+    """
+
+    page = models.ForeignKey(SitePage, on_delete=models.CASCADE, related_name="revisions")
+    saved_by = models.ForeignKey(User, null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
+    saved_on = models.DateTimeField(auto_now_add=True)
+    title = models.CharField(max_length=255)
+    path = models.CharField(max_length=255, blank=True, default="")
+    body = models.TextField(blank=True, default="")
+
+    class Meta:
+        indexes = [models.Index(fields=["page", "saved_on"])]
+        ordering = ("-saved_on", "-pk")
 
 
 class HashedAPIKey(models.Model):
