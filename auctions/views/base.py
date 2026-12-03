@@ -549,6 +549,64 @@ def _sync_tos_alternate_split(tos, invoice=None):
         tos.update_alternate_split_from_membership(invoice)
 
 
+def _get_or_create_membership_invoice(club, member):
+    """Find or create an unpaid renewal invoice for this member's club."""
+    # Match on club_member first: that is what the invoice below is created with, so it is the only
+    # lookup guaranteed to find an existing renewal invoice. Without it, members with an email but
+    # no account never match and a new UNPAID invoice is created on every page view.
+    invoice = Invoice.objects.filter(
+        club=club,
+        auction=None,
+        club_member=member,
+        # An event sign-up's invoice is a club invoice too, but it isn't dues.
+        renewal_needed=True,
+        renewal_processed=False,
+        status="UNPAID",
+    ).first()
+    if invoice is None and member.email:
+        invoice = Invoice.objects.filter(
+            club=club,
+            auction=None,
+            auctiontos_user__email__iexact=member.email,
+            renewal_needed=True,
+            renewal_processed=False,
+            status="UNPAID",
+        ).first()
+    if invoice is None and member.user:
+        invoice = Invoice.objects.filter(
+            club=club,
+            auction=None,
+            buyer=member.user,
+            renewal_needed=True,
+            renewal_processed=False,
+            status="UNPAID",
+        ).first()
+    if invoice is None:
+        invoice = Invoice.objects.create(
+            club=club,
+            club_member=member,
+            buyer=member.user or None,
+            status="UNPAID",
+            renewal_needed=True,
+        )
+    return invoice
+
+
+def _membership_renewal_state(club, member):
+    """Return (is_expired, expiring_soon, should_show_payment, can_pay). Somebody who never paid isn't
+    expired, but is still offered payment: it's how they join.
+    """
+    today = timezone.localdate()
+    expiration = member.membership_expiration_date
+    is_expired = member.is_expired
+    expiring_soon = bool(club.charges_dues and expiration and 0 <= (expiration - today).days <= 30)
+    can_pay = bool(club.charges_dues and (club.can_accept_paypal or club.can_accept_square))
+    should_show_payment = (
+        can_pay and not member.membership_carried_by_id and (is_expired or expiring_soon or not member.is_paid_member)
+    )
+    return is_expired, expiring_soon, should_show_payment, can_pay
+
+
 def _ensure_invoice_renewal_state(invoice):
     if not invoice:
         return

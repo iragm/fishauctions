@@ -185,12 +185,12 @@ class SiteFormForm(_SiteItemForm):
         events = ClubEvent.objects.filter(club=club) if club else ClubEvent.objects.none()
         self.fields["event"].queryset = events.order_by("-date_start")
         self.fields["event"].help_text = "Event sign-ups only."
-        self.fields["notify"].help_text = "Blank for the club's contact address."
+        self.fields["notify"].help_text = "Members' addresses; blank for the club's contact address."
         self.fields["price"].help_text = "Event sign-ups only, in whole dollars, paid by PayPal or Square."
         self.fields["capacity"].help_text = "Event sign-ups only; blank for no limit."
 
     def clean_notify(self):
-        addresses, problem = site_forms.clean_notify(self.cleaned_data.get("notify"))
+        addresses, problem = site_forms.clean_notify(self.cleaned_data.get("notify"), self.site.club)
         if problem:
             raise forms.ValidationError(problem)
         return addresses

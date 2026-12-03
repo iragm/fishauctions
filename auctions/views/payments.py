@@ -321,7 +321,7 @@ class PayPalAPIMixin:
                 ),
                 "cancel_url": self.request.build_absolute_uri(
                     reverse("club_detail", kwargs={"slug": invoice.club.slug})
-                    if invoice.club and not invoice.auction
+                    if invoice.is_club_dues
                     else reverse("invoice_no_login", kwargs={"uuid": invoice.no_login_link})
                 ),
             },

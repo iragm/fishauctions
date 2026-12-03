@@ -12108,6 +12108,9 @@ class Invoice(CachedPropertiesMixin, models.Model):
             who = self.club_member.display_name
         elif self.buyer:
             who = self.buyer.get_full_name().strip() or self.buyer.username
+        elif self.club_id and not auction and self.memo:
+            # A website sign-up by someone not signed in: the memo names them.
+            who = self.memo
         else:
             who = f"invoice #{self.pk}"
         where = f" in {auction}" if auction else ""
@@ -12153,11 +12156,16 @@ class Invoice(CachedPropertiesMixin, models.Model):
                 ClubMoney.CATEGORY_ROUNDING: f"Invoice rounding for {who} in {auction}",
             }
         elif self.status == "PAID":
-            # Club-only: only the renewal fee, booked and reversed by delta.
+            # Club-only: the renewal fee, or an event sign-up's price, booked and reversed by delta.
             membership = _q(self.membership_fee_amount)
             if membership:
                 desired = {ClubMoney.CATEGORY_MEMBERSHIP: membership}
                 descriptions = {ClubMoney.CATEGORY_MEMBERSHIP: f"Membership dues from {who}"}
+            # A website event sign-up: its price is the invoice's one charge.
+            adjustment = -_q(self.manual_adjustment_amount)
+            if adjustment and not self.is_club_dues:
+                desired[ClubMoney.CATEGORY_REGISTRATION_FEE] = adjustment
+                descriptions[ClubMoney.CATEGORY_REGISTRATION_FEE] = f"{self.club_payment_description} from {who}"
 
         # What the ledger ALREADY shows for this invoice, per category.
         booked = {}
@@ -14130,7 +14138,12 @@ class SquareSeller(models.Model):
                         "address_line_1": invoice.auctiontos_user.address[:500],
                     }
 
-            if invoice.club:
+            if invoice.club and not invoice.is_club_dues:
+                # A website event sign-up: back to the invoice, which says it's paid.
+                redirect_url = request.build_absolute_uri(
+                    reverse("invoice_no_login", kwargs={"uuid": invoice.no_login_link})
+                )
+            elif invoice.club:
                 club_path = None
                 if member_pk:
                     member = ClubMember.objects.filter(pk=member_pk, club=invoice.club, is_deleted=False).first()

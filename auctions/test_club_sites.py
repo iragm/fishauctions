@@ -632,6 +632,8 @@ class WebsiteFormTests(ClubSiteCase):
         super().setUp()
         from auctions.models import SiteForm, SiteFormField
 
+        self.club.contact_email = "board@example.com"
+        self.club.save()
         self.form = SiteForm.objects.create(site=self.site, title="Contact us", notify="board@example.com")
         self.question = SiteFormField.objects.create(form=self.form, label="Message", kind="long", required=True)
         self.page = club_sites.save_page(
@@ -802,6 +804,84 @@ class WebsiteFormTests(ClubSiteCase):
         made = SiteForm.objects.get(site=self.site, title="Swap sign-up")
         self.assertEqual([field.label for field in made.fields.all()], ["Table size"])
         self.assertContains(self.client.get(reverse("club_site", kwargs={"slug": self.club.slug})), "Swap sign-up")
+
+    def test_answers_go_only_to_the_clubs_own_addresses(self):
+        from auctions import site_forms
+
+        self.form.notify = "stranger@example.com, m@example.com"
+        self.form.save()
+        self.assertEqual(site_forms.notify_addresses(self.form), ["m@example.com"])
+        self.form.notify = "stranger@example.com"
+        self.form.save()
+        fallback = self.club.contact_routing_email or self.club.contact_email
+        self.assertEqual(site_forms.notify_addresses(self.form), [fallback])
+        self.client.force_login(self.admin)
+        url = reverse("club_site_form_edit", kwargs={"slug": self.club.slug, "pk": self.form.pk})
+        response = self.client.post(
+            url,
+            {
+                "title": "Contact us",
+                "kind": "contact",
+                "notify": "stranger@example.com",
+                "fields-TOTAL_FORMS": "0",
+                "fields-INITIAL_FORMS": "0",
+            },
+        )
+        self.assertContains(response, "isn&#x27;t a member&#x27;s address")
+
+    def test_unpaid_places_free_up_and_one_address_signs_up_once(self):
+        from datetime import timedelta
+
+        from auctions import site_forms
+
+        self.form.kind = "event"
+        self.form.capacity = 2
+        self.form.price = 5
+        self.form.save()
+        with mock.patch("auctions.site_forms.takes_payment", return_value=True):
+            self.send()
+            self.assertContains(self.send({"email": "SAM@example.com"}), "already signed up")
+            self.send({"email": "pat@example.com"})
+            self.assertEqual(site_forms.spaces_left(self.form), 0)
+            self.answers().update(created_on=timezone.now() - timedelta(minutes=site_forms.HOLD_MINUTES + 1))
+            self.assertEqual(site_forms.spaces_left(self.form), 2)
+            self.assertEqual(self.send({"email": "next@example.com"}).status_code, 302)
+        self.assertEqual(self.answers().count(), 3)
+
+    def test_a_paid_sign_up_reaches_the_clubs_books(self):
+        from auctions.models import ClubMoney
+
+        self.form.kind = "event"
+        self.form.price = 12
+        self.form.save()
+        with mock.patch("auctions.site_forms.takes_payment", return_value=True):
+            self.send()
+        invoice = self.answers().get().invoice
+        self.assertEqual(invoice.memo, "Sam <sam@example.com>")
+        invoice.status = "PAID"
+        invoice.save()
+        row = ClubMoney.objects.get(invoice=invoice)
+        self.assertEqual(row.amount, 12)
+        self.assertEqual(row.category, ClubMoney.CATEGORY_REGISTRATION_FEE)
+        self.assertIn("Sam <sam@example.com>", row.description)
+
+    def test_two_questions_with_one_name_stay_two_columns(self):
+        from auctions.models import SiteFormField
+
+        second = SiteFormField.objects.create(form=self.form, label="Message", kind="text", order=1)
+        self.send({f"q{second.pk}": "Second"})
+        self.client.force_login(self.admin)
+        url = reverse("club_site_form_answers", kwargs={"slug": self.club.slug, "pk": self.form.pk})
+        sheet = self.client.get(url + "?download=1").content.decode()
+        self.assertIn("Hello there,Second", sheet)
+
+    def test_deleting_an_account_deletes_what_it_sent(self):
+        from auctions.account_deletion import _delete_personal_rows
+
+        self.client.force_login(self.member)
+        self.send()
+        _delete_personal_rows(self.member)
+        self.assertFalse(self.answers().exists())
 
     def test_old_answers_are_forgotten(self):
         from datetime import timedelta

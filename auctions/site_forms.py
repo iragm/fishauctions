@@ -33,6 +33,9 @@ KEEP_DAYS = 730
 #: Sends one address may make to one site in an hour, before the form asks them to wait.
 SENDS_PER_HOUR = 10
 MAX_CHOICES = 50
+MAX_NOTIFY = 5
+#: Minutes an unpaid event sign-up holds its place while the person pays.
+HOLD_MINUTES = 30
 HONEYPOT = "website_address"
 
 
@@ -112,26 +115,38 @@ def build(site_form, data=None, user=None) -> VisitorForm:
     return VisitorForm(data, site_form=site_form, initial=initial)
 
 
+def club_addresses(club) -> set[str]:
+    """Addresses a form may email: the club's own contact address and its current members' addresses.
+
+    A form's answers go to the club, never to an address someone outside it typed in.
+    """
+    from .models import ClubMember
+
+    found = {address.lower() for address in (club.contact_email, club.contact_routing_email) if address}
+    members = ClubMember.objects.filter(club=club, is_deleted=False)
+    for email, account_email in members.values_list("email", "user__email"):
+        found.update(address.lower() for address in (email, account_email) if address)
+    return found
+
+
 def notify_addresses(site_form) -> list[str]:
-    """Who hears about a new answer: the form's own addresses, else the club's contact address."""
+    """Who hears about a new answer: the form's own addresses still at the club, else its contact address."""
+    club = site_form.site.club
+    allowed = club_addresses(club)
     found = []
     for raw in (site_form.notify or "").replace(";", ",").split(","):
         raw = raw.strip()
-        try:
-            validate_email(raw)
-        except forms.ValidationError:
-            continue
-        if raw.lower() not in (address.lower() for address in found):
+        if raw.lower() in allowed and raw.lower() not in (address.lower() for address in found):
             found.append(raw)
     if found:
-        return found
-    club = site_form.site.club
+        return found[:MAX_NOTIFY]
     fallback = club.contact_routing_email or club.contact_email
     return [fallback] if fallback else []
 
 
-def clean_notify(raw: str) -> tuple[str, str]:
-    """``(addresses, problem)`` for the notify box: comma-separated email addresses, or blank."""
+def clean_notify(raw: str, club) -> tuple[str, str]:
+    """``(addresses, problem)`` for the notify box: the club's own addresses, comma-separated, or blank."""
+    allowed = club_addresses(club)
     good = []
     for part in (raw or "").replace(";", ",").split(","):
         part = part.strip()
@@ -141,7 +156,11 @@ def clean_notify(raw: str) -> tuple[str, str]:
             validate_email(part)
         except forms.ValidationError:
             return "", f"“{part}” isn't an email address."
+        if part.lower() not in allowed:
+            return "", f"“{part}” isn't a member's address or the club's contact address."
         good.append(part)
+    if len(good) > MAX_NOTIFY:
+        return "", f"At most {MAX_NOTIFY} addresses."
     return ", ".join(good), ""
 
 
@@ -157,16 +176,34 @@ def too_many(site, address: str) -> bool:
     return count > SENDS_PER_HOUR
 
 
+def holding_places(site_form):
+    """Sign-ups that take a place: paid, free, or waiting less than ``HOLD_MINUTES`` for payment."""
+    from django.db.models import Q
+
+    fresh = timezone.now() - datetime.timedelta(minutes=HOLD_MINUTES)
+    return site_form.submissions.filter(Q(invoice__isnull=True) | Q(invoice__status="PAID") | Q(created_on__gte=fresh))
+
+
 def spaces_left(site_form):
-    """Places left on an event sign-up, or ``None`` with no limit."""
+    """Places left on an event sign-up, or ``None`` with no limit. An unpaid place frees up after a while."""
     if not site_form.capacity:
         return None
-    return max(site_form.capacity - site_form.submissions.count(), 0)
+    return max(site_form.capacity - holding_places(site_form).count(), 0)
 
 
 def takes_payment(club) -> bool:
-    """Whether a price on an event sign-up can be paid online: without PayPal or Square, it's paid there."""
-    return bool(club.can_accept_paypal or club.can_accept_square)
+    """Whether a price on an event sign-up can be paid online, by the same rules as the invoice's pay buttons:
+    without them, it's paid at the event.
+    """
+    paypal = bool(settings.PAYPAL_CLIENT_ID and settings.PAYPAL_SECRET) or club.uses_own_paypal_credentials
+    if paypal and (club.uses_site_paypal or club.uses_own_paypal_credentials):
+        return True
+    seller = club.effective_paypal_seller
+    if paypal and seller and seller.paypal_merchant_id and seller.user.userdata.is_trusted:
+        return True
+    square = getattr(settings, "SQUARE_APPLICATION_ID", None) and getattr(settings, "SQUARE_CLIENT_SECRET", None)
+    seller = club.effective_square_seller
+    return bool(square and seller and seller.square_merchant_id and seller.user.userdata.is_trusted)
 
 
 class Refused(ValueError):
@@ -190,6 +227,9 @@ def submit(site_form, visitor: VisitorForm, user=None):
         club = site_form.site.club
         if not site_form.is_open:
             msg = "This form is closed."
+            raise Refused(msg)
+        if site_form.kind == SiteForm.KIND_EVENT and holding_places(site_form).filter(email__iexact=email).exists():
+            msg = "That email is already signed up."
             raise Refused(msg)
         if site_form.kind == SiteForm.KIND_EVENT and spaces_left(site_form) == 0:
             msg = "It's full."
@@ -228,7 +268,10 @@ def submit(site_form, visitor: VisitorForm, user=None):
             member = ClubMember.objects.filter(club=club, user=user, is_deleted=False).first()
         invoice = None
         if site_form.kind == SiteForm.KIND_EVENT and site_form.price and takes_payment(club):
-            invoice = Invoice.objects.create(club=club, buyer=user, status="UNPAID", renewal_needed=False)
+            # The memo names the payer for the club, whatever happens to the answer later.
+            invoice = Invoice.objects.create(
+                club=club, buyer=user, status="UNPAID", renewal_needed=False, memo=f"{name} <{email}>"[:500]
+            )
             InvoiceAdjustment.objects.create(
                 invoice=invoice, adjustment_type="ADD", amount=site_form.price, notes=site_form.title[:150]
             )
@@ -264,6 +307,8 @@ def _tell_the_club(submission_pk: int) -> None:
     lines += [f"{row['label']}: {row['value']}" for row in submission.answers]
     if submission.invoice_id:
         lines.append("Payment: asked for online; the form's answers page shows when it's paid.")
+    elif site_form.kind == site_form.KIND_EVENT and site_form.price:
+        lines.append(f"Payment: ${site_form.price}, to pay at the event.")
     try:
         mail.send(
             to,

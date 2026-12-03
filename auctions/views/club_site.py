@@ -49,7 +49,12 @@ from auctions.models import (
     SitePost,
 )
 from auctions.services import club_managed_auctions_for, csv_cell, needs_email_reverification
-from auctions.views.base import ClubViewMixin, safe_next_url
+from auctions.views.base import (
+    ClubViewMixin,
+    _get_or_create_membership_invoice,
+    _membership_renewal_state,
+    safe_next_url,
+)
 
 __all__ = [
     "ClubSiteEnableView",
@@ -149,13 +154,12 @@ def _form_context(request, site_form, visitor):
         "needs_sign_in": site_form.kind == SiteForm.KIND_JOIN and not request.user.is_authenticated,
         "sign_in_url": f"{reverse('account_login')}?{urlencode({'next': request.path})}",
         "honeypot": site_forms.HONEYPOT,
+        "pays_online": bool(site_form.price) and site_forms.takes_payment(site_form.site.club),
     }
 
 
 def _send_form(request, site, page, site_form, visitor):
     """Take a visitor's answer: ``None`` to show the page again with the problem, else where to go next."""
-    from auctions.views.club_pages import _get_or_create_membership_invoice, _membership_renewal_state
-
     if not visitor.is_valid():
         return None
     if visitor.is_spam:
@@ -579,19 +583,31 @@ class ClubSiteFormAnswersView(_SiteEditorMixin, View):
         return redirect("club_site_form_answers", slug=self.club.slug, pk=site_form.pk)
 
     def _csv(self, site_form, answers):
-        labels = [field.label for field in site_form.fields.all()]
+        # Columns by label and how many times it came before, so two questions both called Notes stay two.
+        columns = []
+
+        def keyed(rows):
+            seen = {}
+            for row in rows:
+                label = row.get("label") or ""
+                seen[label] = seen.get(label, 0) + 1
+                yield (label, seen[label]), row.get("value", "")
+
+        for key, _value in keyed({"label": field.label} for field in site_form.fields.all()):
+            columns.append(key)
         for answer in answers:
-            for row in answer.answers:
-                if row.get("label") not in labels:
-                    labels.append(row.get("label"))
+            for key, _value in keyed(answer.answers):
+                if key not in columns:
+                    columns.append(key)
         response = HttpResponse(content_type="text/csv")
         response["Content-Disposition"] = f'attachment; filename="form-{site_form.pk}.csv"'
         writer = csv.writer(response)
-        writer.writerow(["Sent", "Name", "Email", *labels, "Payment"])
+        header = ["Sent", "Name", "Email", *(label for label, _nth in columns), "Payment"]
+        writer.writerow([csv_cell(cell) for cell in header])
         for answer in answers:
-            values = {row.get("label"): row.get("value", "") for row in answer.answers}
+            values = dict(keyed(answer.answers))
             cells = [answer.created_on.isoformat(), answer.name, answer.email]
-            cells += [values.get(label, "") for label in labels]
+            cells += [values.get(column, "") for column in columns]
             cells.append(site_forms.paid_label(answer))
             writer.writerow([csv_cell(cell) for cell in cells])
         return response

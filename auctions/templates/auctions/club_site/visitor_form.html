@@ -9,7 +9,7 @@
   {% else %}
   {% if site_form.intro %}<p>{{ site_form.intro|linebreaksbr }}</p>{% endif %}
   {% if site_form.event %}<p class="site-muted">{{ site_form.event.title }} &middot; {{ site_form.event.date_start|date:"l, F j, g:i A" }}</p>{% endif %}
-  {% if site_form.price %}<p class="site-muted">${{ site_form.price }}</p>{% endif %}
+  {% if site_form.price %}<p class="site-muted">${{ site_form.price }}{% if not pays_online %}, paid at the event{% endif %}</p>{% endif %}
   <form method="post" action="#form-{{ site_form.pk }}" novalidate>
     {% csrf_token %}
     {% for error in visitor_form.non_field_errors %}<p class="site-form-error">{{ error }}</p>{% endfor %}
@@ -24,7 +24,7 @@
     </div>
     {% endif %}
     {% endfor %}
-    <button type="submit" class="site-button">{% if site_form.kind == "join" %}Join{% elif site_form.kind == "mailing" %}Sign up{% elif site_form.price %}Sign up and pay{% else %}Send{% endif %}</button>
+    <button type="submit" class="site-button">{% if site_form.kind == "join" %}Join{% elif site_form.kind == "mailing" %}Sign up{% elif pays_online %}Sign up and pay{% else %}Send{% endif %}</button>
   </form>
   {% endif %}
 </section>
