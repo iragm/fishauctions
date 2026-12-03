@@ -569,3 +569,43 @@ class SectionSkillTests(SkillTests):
         vendor.refresh_from_db()
         self.assertFalse(vendor.show_on_site)
         self.assertEqual(vendor.website, "https://fishstore.example")
+
+
+class SectionReviewTests(SkillTests):
+    def test_a_post_keeps_its_address_and_an_old_one_follows_it(self):
+        import datetime
+
+        post = club_sites.save_post(self.site, title="Fall swap", body="", published_on=datetime.date(2024, 9, 3))
+        club_sites.save_post(self.site, post=post, title="Fall swap!!", body="", published_on=post.published_on)
+        self.assertEqual(club_sites.post_url(post), "/2024/09/03/fall-swap/")
+        club_sites.save_post(self.site, post=post, title="Fall swap", body="", published_on=datetime.date(2024, 9, 4))
+        self.assertRedirects(
+            self.get("/2024/09/03/fall-swap/"), "/2024/09/04/fall-swap/", fetch_redirect_response=False
+        )
+
+    def test_two_posts_with_one_title_can_each_be_picked(self):
+        import datetime
+
+        from auctions.models import SitePost
+
+        for day in (1, 2):
+            club_sites.save_post(self.site, title="Recap", body="", published_on=datetime.date(2026, 10, day))
+        asked = self.run_skill("remove_site_post", {"post": "Recap"})
+        choice = asked["options"][0]["value"]
+        self.assertNotIn("error", self.run_skill("remove_site_post", {"post": choice}))
+        self.assertEqual(SitePost.objects.filter(site=self.site).count(), 1)
+
+    def test_dated_page_addresses_and_backslash_links_are_refused(self):
+        self.assertTrue(club_sites.normalize_path("2024/09/03/x")[1])
+        self.assertEqual(club_sites.safe_link("/\\\\evil.example"), "")
+
+    def test_an_old_received_vendor_is_not_put_on_the_website_by_an_unrelated_save(self):
+        from auctions.models import DonationVendor
+
+        vendor = DonationVendor.objects.create(club=self.club, name="Old Store")
+        DonationVendor.objects.filter(pk=vendor.pk).update(status=DonationVendor.STATUS_RECEIVED, last_donated_on=None)
+        vendor = DonationVendor.objects.get(pk=vendor.pk)
+        vendor.context = "notes"
+        vendor.save(update_fields=["context"])
+        vendor.refresh_from_db()
+        self.assertIsNone(vendor.last_donated_on)

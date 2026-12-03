@@ -8687,6 +8687,7 @@ def club_site(request, params: dict[str, Any]) -> dict[str, Any]:
                 "date": str(post.published_on),
                 "path": club_sites.post_url(post),
                 "published": post.published,
+                "members_only": post.members_only,
             }
             for post in site.posts.all()[:LIST_LIMIT]
         ],
@@ -8855,15 +8856,49 @@ def _site_item(site, model, hint: str, label: str, noun: str):
     if not hint:
         return None, _need(f"Which {noun}?")
     items = model.objects.filter(site=site)
-    exact = list(items.filter(**{f"{label}__iexact": hint})[:2])
+    if re.fullmatch(r"#\d+", hint):
+        # The value a "which one?" offers, for two with the same name.
+        item = items.filter(pk=int(hint[1:])).first()
+        return (item, None) if item else (None, _error(f"There's no {noun} {hint}."))
+    exact = list(items.filter(**{f"{label}__iexact": hint})[: AMBIGUOUS_LIMIT + 1])
     matches = exact or list(items.filter(**{f"{label}__icontains": hint})[: AMBIGUOUS_LIMIT + 1])
     if len(matches) > 1:
         return None, _need(
-            f"Which {noun}?", [{"label": getattr(match, label), "value": getattr(match, label)} for match in matches]
+            f"Which {noun}?",
+            [{"label": _site_item_label(match, label), "value": f"#{match.pk}"} for match in matches],
         )
     if not matches:
         return None, _error(f"There's no {noun} called “{hint}”.")
     return matches[0], None
+
+
+def _site_item_label(item, label: str) -> str:
+    when = getattr(item, "published_on", None)
+    return f"{getattr(item, label)} ({when})" if when else str(getattr(item, label))
+
+
+def read_site_post(request, params: dict[str, Any]) -> dict[str, Any]:
+    """One news post as HTML, before changing it with save_site_post."""
+    from . import club_sites
+    from .models import SitePost
+
+    club, site, problem = _club_site_or_problem(request, params)
+    if problem:
+        return problem
+    post, problem = _site_item(site, SitePost, _str(params, "post"), "title", "post")
+    if problem:
+        return problem
+    return {
+        "found": True,
+        "club": club.name,
+        "title": post.title,
+        "date": str(post.published_on),
+        "path": club_sites.post_url(post),
+        "published": post.published,
+        "members_only": post.members_only,
+        "body_html": post.body,
+        "summary": f"{post.title}, {post.published_on}.",
+    }
 
 
 def save_site_post(request, params: dict[str, Any]) -> dict[str, Any]:
@@ -8892,15 +8927,18 @@ def save_site_post(request, params: dict[str, Any]) -> dict[str, Any]:
     if not form.is_valid():
         return _form_problem(form)
     cleaned = form.cleaned_data
-    saved = club_sites.save_post(
-        site,
-        post=post,
-        title=cleaned["title"],
-        body=cleaned["body"],
-        published_on=cleaned["published_on"],
-        published=cleaned["published"],
-        members_only=cleaned["members_only"],
-    )
+    try:
+        saved = club_sites.save_post(
+            site,
+            post=post,
+            title=cleaned["title"],
+            body=cleaned["body"],
+            published_on=cleaned["published_on"],
+            published=cleaned["published"],
+            members_only=cleaned["members_only"],
+        )
+    except club_sites.PathTaken as taken:
+        return _error(str(taken))
     return _ok(f"{'Saved' if post else 'Added'} {saved.title} at {club_sites.post_url(saved)}.", club=club.name)
 
 
@@ -14111,16 +14149,29 @@ register(
 
 register(
     Action(
+        name="read_site_post",
+        description="One news post of a club's website as HTML, before changing it with save_site_post.",
+        params={"post": "string, required. The post's title, or #number when asked which.", "club": _SITE_CLUB},
+        danger=DANGER_SAFE,
+        resolver=read_site_post,
+        lookup=True,
+        examples=["show me the meeting recap post"],
+        needs=NEEDS_CLUB_ADMIN,
+    )
+)
+
+register(
+    Action(
         name="save_site_post",
         description=(
             "Add a news post to a club's website, or change one. Name the post to change it and only what "
             "changes; leave post out to add one. It lives at /YYYY/MM/DD/title/."
         ),
         params={
-            "post": "string, optional. The post to change, by title. Omit to add a post.",
+            "post": "string, optional. The post to change, by title (or #number when asked which). Omit to add one.",
             "title": "string, optional. Its title; required for a new post.",
             "date": "string, optional, default today. YYYY-MM-DD.",
-            "body_html": "string, optional. The whole post as HTML; replaces what's there.",
+            "body_html": "string, optional. The whole post as HTML; replaces what's there, so start from read_site_post.",
             "published": "boolean, optional, default true. False keeps it as a draft.",
             "members_only": "boolean, optional, default false. Only the club's members can read it.",
             "club": _SITE_CLUB,
@@ -14139,7 +14190,7 @@ register(
         name="save_site_officer",
         description=(
             "Add someone to a club website's board page, or change them. Their email shows only if "
-            "show_email is true. Photos are added on the website settings page."
+            "show_email is true. A photo is added on that person's own edit page, from the website's Board list."
         ),
         params={
             "officer": "string, optional. The person to change, by name. Omit to add someone.",
@@ -17281,6 +17332,7 @@ MCP_ONLY_SKILLS: dict[str, str] = {
     "save_site_page": _SPEAK_THE_FORM,
     "remove_site_page": _PRECISE_TARGET,
     "restore_site_page": _PRECISE_TARGET,
+    "read_site_post": _AGENT_OUTPUT,
     "save_site_post": _SPEAK_THE_FORM,
     "save_site_officer": _SPEAK_THE_FORM,
     "save_site_menu_link": _SPEAK_THE_FORM,

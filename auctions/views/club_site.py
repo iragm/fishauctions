@@ -374,7 +374,11 @@ class _SiteItemView(_SiteEditorMixin, View):
         form = self.form_class(request.POST, request.FILES, instance=item or self.model(site=self.site), site=self.site)
         if not form.is_valid():
             return self._render(request, form, item)
-        self.save(form)
+        try:
+            self.save(form)
+        except club_sites.PathTaken as taken:
+            form.add_error(None, str(taken))
+            return self._render(request, form, item)
         messages.success(request, "Saved.")
         return redirect("club_site", slug=self.club.slug)
 

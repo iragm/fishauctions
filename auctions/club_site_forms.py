@@ -8,6 +8,7 @@ from django import forms
 from django_summernote.widgets import SummernoteWidget
 
 from . import club_sites
+from .forms import clean_new_image_upload
 from .models import ClubSite, DonationVendor, SiteMenuLink, SiteOfficer, SitePage, SitePost
 
 
@@ -117,6 +118,9 @@ class SiteOfficerForm(_SiteItemForm):
         labels = {"title": "Role", "show_email": "Show the email address", "order": "Position"}
         widgets = {"about": forms.Textarea(attrs={"rows": 3})}
 
+    def clean_photo(self):
+        return clean_new_image_upload(self.cleaned_data.get("photo"))
+
     def clean_email(self):
         email = (self.cleaned_data.get("email") or "").strip()
         if email:
@@ -142,3 +146,6 @@ class SponsorLogoForm(forms.ModelForm):
     class Meta:
         model = DonationVendor
         fields = ["logo"]
+
+    def clean_logo(self):
+        return clean_new_image_upload(self.cleaned_data.get("logo"))

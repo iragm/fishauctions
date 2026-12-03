@@ -1145,3 +1145,31 @@ def use_the_signed_in_session_lifetime(sender, user, request, **kwargs):
     session = getattr(request, "session", None) if request is not None else None
     if session is not None:
         session.set_expiry(None)
+
+
+# Club website pictures (``auctions/club_sites.py``): a replaced or deleted one leaves no file behind, so
+# a board member taken off the page is not still served from /media/.
+_SITE_PICTURES = {"auctions.SiteOfficer": "photo", "auctions.DonationVendor": "logo"}
+
+
+def _drop_file_after_commit(field_file):
+    if field_file and field_file.name:
+        storage, name = field_file.storage, field_file.name
+        transaction.on_commit(lambda: storage.delete(name))
+
+
+@receiver(pre_save, sender="auctions.SiteOfficer")
+@receiver(pre_save, sender="auctions.DonationVendor")
+def drop_replaced_site_picture(sender, instance, **kwargs):
+    if not instance.pk:
+        return
+    field = _SITE_PICTURES[sender._meta.label]
+    old = sender.objects.filter(pk=instance.pk).values_list(field, flat=True).first()
+    new = getattr(instance, field)
+    if old and old != (new.name if new else ""):
+        _drop_file_after_commit(getattr(sender.objects.get(pk=instance.pk), field))
+
+
+@receiver(post_delete, sender="auctions.SiteOfficer")
+def drop_deleted_officer_photo(sender, instance, **kwargs):
+    _drop_file_after_commit(instance.photo)

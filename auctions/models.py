@@ -2891,6 +2891,12 @@ class DonationVendor(models.Model):
     def __str__(self):
         return str(self.name)
 
+    @classmethod
+    def from_db(cls, db, field_names, values):
+        instance = super().from_db(db, field_names, values)
+        instance._loaded_status = instance.__dict__.get("status")
+        return instance
+
     def save(self, *args, **kwargs):
         self.email = normalize_email(self.email)
         # Unsubscribed anywhere on the site is unsubscribed here.
@@ -2902,12 +2908,14 @@ class DonationVendor(models.Model):
             self.status = self.STATUS_DO_NOT_CONTACT
             if "update_fields" in kwargs and kwargs["update_fields"] is not None:
                 kwargs["update_fields"] = list(kwargs["update_fields"]) + ["status"]
-        if self.status == self.STATUS_RECEIVED and not self.last_donated_on:
-            # The first "received" dates the sponsorship; a later gift is the date field on the vendor.
+        if self.status == self.STATUS_RECEIVED and getattr(self, "_loaded_status", None) != self.STATUS_RECEIVED:
+            # Becoming "received" dates the sponsorship; rows that already were, before this field, stay
+            # off the website until the club dates them.
             self.last_donated_on = timezone.localdate()
             if "update_fields" in kwargs and kwargs["update_fields"] is not None:
                 kwargs["update_fields"] = list(kwargs["update_fields"]) + ["last_donated_on"]
         super().save(*args, **kwargs)
+        self._loaded_status = self.status
 
     #: Bootstrap icon per contact method. The vendor list used one shop icon for every row, which
     #: said nothing; this is the one fact about a vendor you want before you click.
@@ -3541,6 +3549,17 @@ class SitePost(models.Model):
     class Meta:
         unique_together = (("site", "published_on", "slug"),)
         ordering = ("-published_on", "-pk")
+
+
+class SitePostRedirect(models.Model):
+    """An address a post had before its date or title moved it, so links shared to it keep working."""
+
+    site = models.ForeignKey(ClubSite, on_delete=models.CASCADE, related_name="post_redirects")
+    old_path = models.CharField(max_length=255)
+    post = models.ForeignKey(SitePost, on_delete=models.CASCADE, related_name="old_paths")
+
+    class Meta:
+        unique_together = (("site", "old_path"),)
 
 
 class SiteOfficer(models.Model):
