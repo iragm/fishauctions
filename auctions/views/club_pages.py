@@ -331,6 +331,8 @@ def _get_or_create_membership_invoice(club, member):
         club=club,
         auction=None,
         club_member=member,
+        # An event sign-up's invoice is a club invoice too, but it isn't dues.
+        renewal_needed=True,
         renewal_processed=False,
         status="UNPAID",
     ).first()
@@ -339,6 +341,7 @@ def _get_or_create_membership_invoice(club, member):
             club=club,
             auction=None,
             auctiontos_user__email__iexact=member.email,
+            renewal_needed=True,
             renewal_processed=False,
             status="UNPAID",
         ).first()
@@ -347,6 +350,7 @@ def _get_or_create_membership_invoice(club, member):
             club=club,
             auction=None,
             buyer=member.user,
+            renewal_needed=True,
             renewal_processed=False,
             status="UNPAID",
         ).first()

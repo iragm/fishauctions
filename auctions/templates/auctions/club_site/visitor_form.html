@@ -1,0 +1,30 @@
+<section class="site-form" id="form-{{ site_form.pk }}">
+  {% if site_form.title %}<h2>{{ site_form.title }}</h2>{% endif %}
+  {% if form_sent %}
+  <p class="site-form-thanks">{{ form_thanks }}</p>
+  {% elif form_closed %}
+  <p class="site-muted">{{ form_closed }}</p>
+  {% elif needs_sign_in %}
+  <p><a class="site-button" href="{{ sign_in_url }}">Sign in to join</a></p>
+  {% else %}
+  {% if site_form.intro %}<p>{{ site_form.intro|linebreaksbr }}</p>{% endif %}
+  {% if site_form.event %}<p class="site-muted">{{ site_form.event.title }} &middot; {{ site_form.event.date_start|date:"l, F j, g:i A" }}</p>{% endif %}
+  {% if site_form.price %}<p class="site-muted">${{ site_form.price }}</p>{% endif %}
+  <form method="post" action="#form-{{ site_form.pk }}" novalidate>
+    {% csrf_token %}
+    {% for error in visitor_form.non_field_errors %}<p class="site-form-error">{{ error }}</p>{% endfor %}
+    {% for field in visitor_form %}
+    {% if field.name == honeypot %}
+    <div class="site-form-trap" aria-hidden="true"><label for="{{ field.id_for_label }}">{{ field.label }}</label><input type="text" name="{{ field.html_name }}" id="{{ field.id_for_label }}" tabindex="-1" autocomplete="off"></div>
+    {% else %}
+    <div class="site-form-row">
+      {% if field.widget_type == "checkbox" %}{{ field }} <label for="{{ field.id_for_label }}">{{ field.label }}</label>{% else %}<label for="{{ field.id_for_label }}">{{ field.label }}{% if field.field.required %} *{% endif %}</label>{{ field }}{% endif %}
+      {% if field.help_text %}<div class="site-muted">{{ field.help_text }}</div>{% endif %}
+      {% for error in field.errors %}<div class="site-form-error">{{ error }}</div>{% endfor %}
+    </div>
+    {% endif %}
+    {% endfor %}
+    <button type="submit" class="site-button">{% if site_form.kind == "join" %}Join{% elif site_form.kind == "mailing" %}Sign up{% elif site_form.price %}Sign up and pay{% else %}Send{% endif %}</button>
+  </form>
+  {% endif %}
+</section>

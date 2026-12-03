@@ -8789,7 +8789,12 @@ def save_site_page(request, params: dict[str, Any]) -> dict[str, Any]:
         "members_only": flag("members_only", page.members_only if page else False),
         "show_in_menu": flag("in_menu", page.show_in_menu if page else True),
         "menu_order": _int(params, "menu_position", page.menu_order if page else 0),
+        "form": page.form_id if page else None,
     }
+    if "form" in params:
+        data["form"], problem = _site_form_pk(site, _str(params, "form"))
+        if problem:
+            return problem
     form = SitePageForm(data, instance=page or SitePage(site=site), site=site)
     if not form.is_valid():
         return _form_problem(form)
@@ -8807,6 +8812,7 @@ def save_site_page(request, params: dict[str, Any]) -> dict[str, Any]:
             show_in_menu=cleaned["show_in_menu"],
             menu_order=cleaned["menu_order"],
             kind=cleaned["kind"],
+            form=cleaned["form"],
         )
     except club_sites.PathTaken as taken:
         return _error(str(taken))
@@ -9027,6 +9033,217 @@ def remove_site_menu_link(request, params: dict[str, Any]) -> dict[str, Any]:
     from .models import SiteMenuLink
 
     return _remove_site_item(request, params, SiteMenuLink, "menu_link", "label", "menu link")
+
+
+def _site_form_pk(site, hint: str):
+    """A page's form by title, or none: ``(pk or None, problem)``."""
+    from .models import SiteForm
+
+    if (hint or "").strip().lower() in ("", "none", "no form"):
+        return None, None
+    found, problem = _site_item(site, SiteForm, hint, "title", "form")
+    return (found.pk if found else None), problem
+
+
+def _site_form_row(site_form) -> dict[str, Any]:
+    from . import club_sites, site_forms
+
+    return {
+        "title": site_form.title,
+        "for": site_form.kind,
+        "open": site_form.is_open,
+        "intro": site_form.intro,
+        "after_sending": site_form.thanks,
+        "email_answers_to": site_forms.notify_addresses(site_form),
+        "event": site_form.event.title if site_form.event_id else None,
+        "price": site_form.price,
+        "places": site_form.capacity,
+        "places_left": site_forms.spaces_left(site_form),
+        "on_pages": [club_sites.page_url(page.path) for page in site_form.pages.all()],
+        "questions": [
+            {
+                "question": field.label,
+                "answer": field.kind,
+                "required": field.required,
+                "options": site_forms.choices_of(field),
+                "hint": field.help,
+            }
+            for field in site_form.fields.all()
+        ],
+        "answers": site_form.submissions.count(),
+    }
+
+
+def read_site_form(request, params: dict[str, Any]) -> dict[str, Any]:
+    """A website form, its questions and which pages show it, before changing it with save_site_form."""
+    from .models import SiteForm
+
+    club, site, problem = _club_site_or_problem(request, params)
+    if problem:
+        return problem
+    site_form, problem = _site_item(site, SiteForm, _str(params, "form"), "title", "form")
+    if problem:
+        return problem
+    row = _site_form_row(site_form)
+    return {
+        "found": True,
+        "club": club.name,
+        **row,
+        "summary": f"{site_form.title}: {len(row['questions'])} question(s), {row['answers']} answer(s).",
+        "followups": [
+            {
+                "label": "Answers",
+                "url": reverse("club_site_form_answers", kwargs={"slug": club.slug, "pk": site_form.pk}),
+            }
+        ],
+    }
+
+
+def _questions_data(raw) -> tuple[dict | None, dict | None]:
+    """Formset data replacing every question with ``raw``: ``(data, problem)``."""
+    if not isinstance(raw, list):
+        return None, _error("questions is a list of {question, answer, required, options, hint}.")
+    data = {}
+    for index, item in enumerate(raw):
+        if not isinstance(item, dict):
+            return None, _error("Each question is an object with at least a question.")
+        options = item.get("options") or ""
+        if isinstance(options, list):
+            options = "\n".join(str(option) for option in options)
+        prefix = f"fields-{index}-"
+        data[prefix + "label"] = str(item.get("question") or "").strip()
+        data[prefix + "kind"] = str(item.get("answer") or "text").strip()
+        if item.get("required") in (True, "true", "True", 1):
+            data[prefix + "required"] = "on"
+        data[prefix + "choices"] = str(options)
+        data[prefix + "help"] = str(item.get("hint") or "")
+        data[prefix + "order"] = str(index)
+    data.update(
+        {
+            "fields-TOTAL_FORMS": str(len(raw)),
+            "fields-INITIAL_FORMS": "0",
+            "fields-MIN_NUM_FORMS": "0",
+            "fields-MAX_NUM_FORMS": "1000",
+        }
+    )
+    return data, None
+
+
+def save_site_form(request, params: dict[str, Any]) -> dict[str, Any]:
+    """Add or change a website form through ``SiteFormForm``; ``questions`` replaces them all."""
+    from .club_site_forms import SiteFormFieldFormSet, SiteFormForm
+    from .models import SiteForm
+
+    club, site, problem = _club_site_or_problem(request, params)
+    if problem:
+        return problem
+    site_form = None
+    if _str(params, "form"):
+        site_form, problem = _site_item(site, SiteForm, _str(params, "form"), "title", "form")
+        if problem:
+            return problem
+    flag = _flag(params, "open")
+
+    def keep(key, attr, default=""):
+        if key in params:
+            return params.get(key) if params.get(key) is not None else ""
+        return getattr(site_form, attr) if site_form else default
+
+    event = site_form.event_id if site_form else None
+    if "event" in params:
+        event = None
+        hint = _str(params, "event")
+        if hint:
+            match = (
+                site.club.events.filter(title__icontains=hint).order_by("-date_start").first()
+                if not hint.isdigit()
+                else site.club.events.filter(pk=int(hint)).first()
+            )
+            if match is None:
+                return _error(f"{club.name} has no event called “{hint}”.")
+            event = match.pk
+    data = {
+        "title": _str(params, "title") or (site_form.title if site_form else ""),
+        "kind": _str(params, "kind") or (site_form.kind if site_form else SiteForm.KIND_CONTACT),
+        "intro": keep("intro", "intro"),
+        "thanks": keep("after_sending", "thanks"),
+        "notify": keep("email_answers_to", "notify"),
+        "event": event or "",
+        "price": keep("price", "price", None) or "",
+        "capacity": keep("places", "capacity", None) or "",
+        "is_open": (site_form.is_open if site_form else True) if flag is None else flag,
+    }
+    if not data["title"]:
+        return _need("What's the form called?")
+    if not data["is_open"]:
+        data.pop("is_open")
+    form = SiteFormForm(data, instance=site_form or SiteForm(site=site), site=site)
+    if not form.is_valid():
+        return _form_problem(form)
+    questions = None
+    if "questions" in params:
+        question_data, problem = _questions_data(params.get("questions"))
+        if problem:
+            return problem
+        questions = SiteFormFieldFormSet(question_data, instance=SiteForm(site=site))
+        if not questions.is_valid():
+            for errors in questions.errors:
+                if errors:
+                    return _error(" ".join(str(message) for messages in errors.values() for message in messages))
+            return _error(" ".join(questions.non_form_errors()))
+    with transaction.atomic():
+        saved = form.save()
+        if questions is not None:
+            saved.fields.all().delete()
+            questions.instance = saved
+            questions.save()
+    return _ok(f"{'Saved' if site_form else 'Added'} the form {saved.title}.", club=club.name)
+
+
+def remove_site_form(request, params: dict[str, Any]) -> dict[str, Any]:
+    """Delete one website form and every answer sent through it."""
+    from .models import SiteForm
+
+    return _remove_site_item(request, params, SiteForm, "form", "title", "form")
+
+
+def read_site_form_answers(request, params: dict[str, Any]) -> dict[str, Any]:
+    """What people sent through one website form, newest first."""
+    from . import site_forms
+    from .models import SiteForm
+
+    club, site, problem = _club_site_or_problem(request, params)
+    if problem:
+        return problem
+    site_form, problem = _site_item(site, SiteForm, _str(params, "form"), "title", "form")
+    if problem:
+        return problem
+    answers = site_form.submissions.select_related("invoice")
+    total = answers.count()
+    rows = [
+        {
+            "sent": user_time(request.user, answer.created_on),
+            "name": answer.name,
+            "email": answer.email,
+            "answers": answer.answers,
+            "payment": site_forms.paid_label(answer) or None,
+        }
+        for answer in answers[:LIST_LIMIT]
+    ]
+    return {
+        "found": True,
+        "club": club.name,
+        "form": site_form.title,
+        "total": total,
+        "answers": rows,
+        "summary": f"{total} answer(s) to {site_form.title}.",
+        "followups": [
+            {
+                "label": "All answers",
+                "url": reverse("club_site_form_answers", kwargs={"slug": club.slug, "pk": site_form.pk}),
+            }
+        ],
+    }
 
 
 def update_club_event(request, params: dict[str, Any]) -> dict[str, Any]:
@@ -14105,6 +14322,7 @@ register(
             "members_only": "boolean, optional, default false. Only the club's members can read it.",
             "in_menu": "boolean, optional, default true. Listed in the website's menu.",
             "menu_position": "integer, optional, default 0. Lower comes first in the menu.",
+            "form": "string, optional. A website form to show under the text, by title; none takes it off.",
             "club": _SITE_CLUB,
         },
         danger=DANGER_CONFIRM,
@@ -14272,6 +14490,84 @@ register(
         resolver=remove_site_menu_link,
         confirm_template="Delete a menu link",
         examples=["remove the shop link from the menu"],
+        needs=NEEDS_CLUB_ADMIN,
+    )
+)
+
+register(
+    Action(
+        name="read_site_form",
+        description=(
+            "One form on a club's website: what it's for, its questions, who hears about answers and the "
+            "pages that show it, before changing it with save_site_form."
+        ),
+        params={"form": "string, required. The form's title, or #number when asked which.", "club": _SITE_CLUB},
+        danger=DANGER_SAFE,
+        resolver=read_site_form,
+        lookup=True,
+        examples=["what does our contact form ask"],
+        needs=NEEDS_CLUB_ADMIN,
+    )
+)
+
+register(
+    Action(
+        name="save_site_form",
+        description=(
+            "Add a form to a club's website, or change one: contact, join the club, event sign-up, mailing "
+            "list or other. Name the form to change it and only what changes. Every form asks a name and an "
+            "email first. A page shows it once save_site_page names it."
+        ),
+        params={
+            "form": "string, optional. The form to change, by title (or #number when asked which). Omit to add one.",
+            "title": "string, optional. Its title; required for a new form.",
+            "kind": "string, optional, default contact. contact, join, event, mailing or general.",
+            "intro": "string, optional. A line above the questions.",
+            "after_sending": "string, optional. What the visitor sees once it's sent.",
+            "email_answers_to": "string, optional. Comma-separated addresses; blank for the club's contact address.",
+            "event": "string, optional. For an event sign-up: the club event, by title.",
+            "price": "integer, optional. For an event sign-up: whole dollars, paid by PayPal or Square.",
+            "places": "integer, optional. For an event sign-up: how many can sign up.",
+            "open": "boolean, optional, default true. False stops it taking answers.",
+            "questions": (
+                "array of object, optional. Replaces every question, in order. Each: question (string), "
+                "answer (text, long, phone, number, date, choice, choices or checkbox), required (boolean), "
+                "options (array of string, for choice and choices), hint (string)."
+            ),
+            "club": _SITE_CLUB,
+        },
+        danger=DANGER_CONFIRM,
+        destructive=True,
+        resolver=save_site_form,
+        confirm_template="Save a website form",
+        examples=["add a contact form to our website", "make a sign-up form for the swap meet"],
+        needs=NEEDS_CLUB_ADMIN,
+    )
+)
+
+register(
+    Action(
+        name="remove_site_form",
+        description="Delete one form from a club's website, with every answer sent through it. It can't be undone.",
+        params={"form": "string, required. The form's title, or #number when asked which.", "club": _SITE_CLUB},
+        danger=DANGER_CONFIRM,
+        destructive=True,
+        resolver=remove_site_form,
+        confirm_template="Delete a website form",
+        examples=["delete the old raffle form"],
+        needs=NEEDS_CLUB_ADMIN,
+    )
+)
+
+register(
+    Action(
+        name="read_site_form_answers",
+        description="What people sent through one form on a club's website, newest first, and whether each paid.",
+        params={"form": "string, required. The form's title, or #number when asked which.", "club": _SITE_CLUB},
+        danger=DANGER_SAFE,
+        resolver=read_site_form_answers,
+        lookup=True,
+        examples=["who signed up for the swap meet", "any new messages from the contact form"],
         needs=NEEDS_CLUB_ADMIN,
     )
 )
@@ -17339,6 +17635,10 @@ MCP_ONLY_SKILLS: dict[str, str] = {
     "remove_site_post": _PRECISE_TARGET,
     "remove_site_officer": _PRECISE_TARGET,
     "remove_site_menu_link": _PRECISE_TARGET,
+    "read_site_form": _AGENT_OUTPUT,
+    "save_site_form": _SPEAK_THE_FORM,
+    "remove_site_form": _PRECISE_TARGET,
+    "read_site_form_answers": _AGENT_OUTPUT,
     "add_species": _SPEAK_THE_FORM,
     "name_a_species": _SPEAK_THE_FORM,
     "set_lot_species": _SPEAK_THE_FORM,
@@ -17454,6 +17754,7 @@ SKILLS: dict[str, str] = {
     "ClubSitePostView": "save_site_post",
     "ClubSiteOfficerView": "save_site_officer",
     "ClubSiteMenuLinkView": "save_site_menu_link",
+    "ClubSiteFormView": "save_site_form",
     "AuctionTOSAdmin": "update_person",
     # One setting at a time; dates and rules text stay on the page.
     "AuctionUpdate": "update_auction_setting",
@@ -17575,6 +17876,10 @@ _PALETTE = "The palette's own endpoint. It is the thing running the skills."
 
 #: Views with no skill, and why.
 NOT_A_SKILL: dict[str, str] = {
+    "ClubSiteFormAnswersView": (
+        "Its only write is deleting one visitor's answer, a click beside it; read_site_form_answers reads "
+        "them for an agent."
+    ),
     "ClubSiteSponsorLogoView": (
         "Takes a picture file from the computer it is on; an assistant sets a sponsor's website and dates "
         "with update_donation_vendor."

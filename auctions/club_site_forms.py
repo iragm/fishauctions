@@ -7,9 +7,19 @@ from crispy_forms.layout import Submit
 from django import forms
 from django_summernote.widgets import SummernoteWidget
 
-from . import club_sites
+from . import club_sites, site_forms
 from .forms import clean_new_image_upload
-from .models import ClubSite, DonationVendor, SiteMenuLink, SiteOfficer, SitePage, SitePost
+from .models import (
+    ClubEvent,
+    ClubSite,
+    DonationVendor,
+    SiteForm,
+    SiteFormField,
+    SiteMenuLink,
+    SiteOfficer,
+    SitePage,
+    SitePost,
+)
 
 
 class ClubSiteForm(forms.ModelForm):
@@ -55,10 +65,11 @@ class ClubSiteForm(forms.ModelForm):
 class SitePageForm(forms.ModelForm):
     class Meta:
         model = SitePage
-        fields = ["title", "path", "kind", "body", "published", "members_only", "show_in_menu", "menu_order"]
+        fields = ["title", "path", "kind", "body", "form", "published", "members_only", "show_in_menu", "menu_order"]
         labels = {
             "path": "Address",
             "kind": "Shows",
+            "form": "Form",
             "show_in_menu": "In the menu",
             "menu_order": "Menu position",
         }
@@ -72,6 +83,8 @@ class SitePageForm(forms.ModelForm):
         self.fields["body"].required = False
         self.fields["kind"].help_text = "Under the text, the club's news, events, board or sponsors."
         self.fields["kind"].required = False
+        self.fields["form"].queryset = SiteForm.objects.filter(site=site) if site else SiteForm.objects.none()
+        self.fields["form"].help_text = "Under the text."
         self.helper = FormHelper()
         self.helper.form_tag = False
 
@@ -149,3 +162,65 @@ class SponsorLogoForm(forms.ModelForm):
 
     def clean_logo(self):
         return clean_new_image_upload(self.cleaned_data.get("logo"))
+
+
+class SiteFormForm(_SiteItemForm):
+    class Meta:
+        model = SiteForm
+        fields = ["title", "kind", "intro", "thanks", "notify", "event", "price", "capacity", "is_open"]
+        labels = {
+            "kind": "For",
+            "intro": "Above the questions",
+            "thanks": "After sending",
+            "notify": "Email answers to",
+            "price": "Price",
+            "capacity": "Places",
+            "is_open": "Open",
+        }
+        widgets = {"intro": forms.Textarea(attrs={"rows": 3})}
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        club = self.site.club if self.site else None
+        events = ClubEvent.objects.filter(club=club) if club else ClubEvent.objects.none()
+        self.fields["event"].queryset = events.order_by("-date_start")
+        self.fields["event"].help_text = "Event sign-ups only."
+        self.fields["notify"].help_text = "Blank for the club's contact address."
+        self.fields["price"].help_text = "Event sign-ups only, in whole dollars, paid by PayPal or Square."
+        self.fields["capacity"].help_text = "Event sign-ups only; blank for no limit."
+
+    def clean_notify(self):
+        addresses, problem = site_forms.clean_notify(self.cleaned_data.get("notify"))
+        if problem:
+            raise forms.ValidationError(problem)
+        return addresses
+
+    def clean(self):
+        cleaned = super().clean()
+        if cleaned.get("kind") != SiteForm.KIND_EVENT:
+            cleaned["price"] = None
+            cleaned["capacity"] = None
+            cleaned["event"] = None
+        elif cleaned.get("price") and self.site and not site_forms.takes_payment(self.site.club):
+            self.add_error("price", "Connect PayPal or Square to take payments, or leave this blank.")
+        return cleaned
+
+
+class SiteFormFieldForm(forms.ModelForm):
+    class Meta:
+        model = SiteFormField
+        fields = ["label", "kind", "required", "choices", "help", "order"]
+        labels = {"label": "Question", "kind": "Answer", "choices": "Options", "help": "Hint", "order": "Position"}
+        widgets = {"choices": forms.Textarea(attrs={"rows": 2, "placeholder": "One per line"})}
+
+    def clean(self):
+        cleaned = super().clean()
+        if cleaned.get("kind") in ("choice", "choices") and not cleaned.get("DELETE"):
+            if not site_forms.choices_of(SiteFormField(choices=cleaned.get("choices") or "")):
+                self.add_error("choices", "Add the options, one per line.")
+        return cleaned
+
+
+SiteFormFieldFormSet = forms.inlineformset_factory(
+    SiteForm, SiteFormField, form=SiteFormFieldForm, extra=3, can_delete=True, max_num=50, validate_max=True
+)

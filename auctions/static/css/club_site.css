@@ -25,6 +25,16 @@ iframe { max-width: 100%; }
 .site-card-title { font-weight: 700; }
 .site-photo { width: 8rem; height: 8rem; object-fit: cover; border-radius: 50%; }
 .site-logo-card { max-height: 6rem; width: auto; }
+.site-form { margin-top: 2rem; max-width: 36rem; }
+.site-form-row { margin-bottom: 1rem; }
+.site-form-row label { display: block; font-weight: 600; }
+.site-form-row input[type="checkbox"] + label, .site-form-row ul label { display: inline; font-weight: 400; }
+.site-form-row ul { list-style: none; padding: 0; margin: 0; }
+.site-form input:not([type="checkbox"]):not([type="radio"]), .site-form select, .site-form textarea { width: 100%; padding: .5rem; border: 1px solid #bbb; border-radius: .25rem; font: inherit; }
+.site-form-error { color: #b00020; }
+.site-form-thanks { font-weight: 600; }
+.site-form-trap { position: absolute; left: -9999px; }
+.site-button { display: inline-block; background: var(--site-accent); color: var(--site-on-accent); border: 0; border-radius: .25rem; padding: .6rem 1.2rem; font: inherit; font-weight: 600; text-decoration: none; cursor: pointer; }
 
 /* Themes: the same markup, five looks. */
 .theme-modern { font-family: "Helvetica Neue", Arial, sans-serif; }

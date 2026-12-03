@@ -68,6 +68,7 @@ class MergeCoverageTests(TestCase):
         "auctions.Invoice.club_member",
         "auctions.InvoicePayment.club_member",
         "auctions.SquareOffsitePayment.member",
+        "auctions.SiteFormSubmission.member",
     }
     #: A phone holds the closed member's own pass, which deactivating voids; the duplicate flag is cleared.
     MEMBER_LEFT = {"auctions.AppleDeviceRegistration.member", "auctions.ClubMember.possible_duplicate"}

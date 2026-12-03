@@ -267,7 +267,7 @@ class PayPalAPIMixin:
             breakdown["discount"] = {"currency_code": currency, "value": f"{discount_value:.2f}"}
 
         if invoice.club:
-            description = f"Club membership fee for {invoice.club.name}"[:127]
+            description = invoice.club_payment_description[:127]
         elif invoice.auctiontos_user and invoice.auction:
             description = f"Bidder {invoice.auctiontos_user.bidder_number} in {invoice.auction.title}"[:127]
         else:
@@ -894,7 +894,7 @@ class CreatePayPalOrderView(PayPalAPIMixin, View):
     """Create a PayPal order for an invoice and redirect to PayPal checkout"""
 
     def _invoice_error_redirect(self, invoice):
-        if invoice.club:
+        if invoice.is_club_dues:
             return redirect(reverse("club_membership_pay", kwargs={"slug": invoice.club.slug}))
         return redirect(reverse("invoice_no_login", kwargs={"uuid": invoice.no_login_link}))
 
@@ -943,10 +943,10 @@ class PayPalSuccessView(PayPalAPIMixin, View):
         member_pk = request.GET.get("member_pk") or ""
         if not invoice and invoice_for_creds:
             # An unconfirmed payment lands the buyer back where they were paying.
-            if invoice_for_creds.club:
+            if invoice_for_creds.is_club_dues:
                 return redirect(reverse("club_membership_pay", kwargs={"slug": invoice_for_creds.club.slug}))
             invoice = invoice_for_creds
-        if invoice and invoice.club:
+        if invoice and invoice.is_club_dues:
             return redirect(_club_membership_success_url(invoice.club, member_pk, invoice))
         if invoice:
             return redirect(reverse("invoice_no_login", kwargs={"uuid": invoice.no_login_link}))

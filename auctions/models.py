@@ -2628,6 +2628,7 @@ class ClubMember(CachedPropertiesMixin, ContactRecord):
         BapAward.objects.filter(club_member=duplicate).update(club_member=self)
         InvoicePayment.objects.filter(club_member=duplicate).update(club_member=self)
         SquareOffsitePayment.objects.filter(member=duplicate).update(member=self)
+        SiteFormSubmission.objects.filter(member=duplicate).update(member=self)
         # An unpaid dues invoice renews whoever it names.
         Invoice.objects.filter(club_member=duplicate).update(club_member=self)
         for column in ("auction_email_member", "contact_email_member", "donation_email_member"):
@@ -3501,6 +3502,7 @@ class SitePage(models.Model):
     members_only = models.BooleanField(default=False)
     show_in_menu = models.BooleanField(default=True)
     menu_order = models.PositiveIntegerField(default=0)
+    form = models.ForeignKey("SiteForm", null=True, blank=True, on_delete=models.SET_NULL, related_name="pages")
     updated_on = models.DateTimeField(auto_now=True)
 
     class Meta:
@@ -3576,6 +3578,93 @@ class SiteOfficer(models.Model):
 
     class Meta:
         ordering = ("order", "pk")
+
+
+class SiteForm(models.Model):
+    """A form on a club's website: contact, join, event sign-up, a mailing list, or anything else.
+
+    It shows under the text of each page that names it. How each kind behaves is in ``auctions/site_forms.py``.
+    """
+
+    KIND_CONTACT = "contact"
+    KIND_JOIN = "join"
+    KIND_EVENT = "event"
+    KIND_MAILING = "mailing"
+    KIND_GENERAL = "general"
+    KIND_CHOICES = (
+        (KIND_CONTACT, "Contact"),
+        (KIND_JOIN, "Join the club"),
+        (KIND_EVENT, "Event sign-up"),
+        (KIND_MAILING, "Mailing list"),
+        (KIND_GENERAL, "Other"),
+    )
+
+    site = models.ForeignKey(ClubSite, on_delete=models.CASCADE, related_name="forms")
+    kind = models.CharField(max_length=20, choices=KIND_CHOICES, default=KIND_CONTACT)
+    title = models.CharField(max_length=200)
+    intro = models.TextField(blank=True, default="")
+    thanks = models.CharField(max_length=500, blank=True, default="")
+    notify = models.CharField(max_length=500, blank=True, default="")
+    event = models.ForeignKey(ClubEvent, null=True, blank=True, on_delete=models.SET_NULL, related_name="site_forms")
+    price = models.PositiveIntegerField(null=True, blank=True)
+    capacity = models.PositiveIntegerField(null=True, blank=True)
+    is_open = models.BooleanField(default=True)
+    created_on = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ("title", "pk")
+
+    def __str__(self):
+        return self.title
+
+
+class SiteFormField(models.Model):
+    """One question on a website form, after the name and email every form asks."""
+
+    KIND_CHOICES = (
+        ("text", "Short answer"),
+        ("long", "Paragraph"),
+        ("phone", "Phone"),
+        ("number", "Number"),
+        ("date", "Date"),
+        ("choice", "Pick one"),
+        ("choices", "Pick any"),
+        ("checkbox", "Tick box"),
+    )
+
+    form = models.ForeignKey(SiteForm, on_delete=models.CASCADE, related_name="fields")
+    label = models.CharField(max_length=200)
+    kind = models.CharField(max_length=20, choices=KIND_CHOICES, default="text")
+    required = models.BooleanField(default=False)
+    choices = models.TextField(blank=True, default="")
+    help = models.CharField(max_length=255, blank=True, default="")
+    order = models.PositiveIntegerField(default=0)
+
+    class Meta:
+        ordering = ("order", "pk")
+
+    def __str__(self):
+        return self.label
+
+
+class SiteFormSubmission(models.Model):
+    """What someone sent through a website form. Kept ``site_forms.KEEP_DAYS``, then deleted."""
+
+    form = models.ForeignKey(SiteForm, on_delete=models.CASCADE, related_name="submissions")
+    user = models.ForeignKey(User, null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
+    name = models.CharField(max_length=200, blank=True, default="")
+    email = models.CharField(max_length=255, blank=True, default="")
+    answers = models.JSONField(default=list, blank=True)
+    member = models.ForeignKey(
+        ClubMember, null=True, blank=True, on_delete=models.SET_NULL, related_name="site_form_submissions"
+    )
+    invoice = models.ForeignKey(
+        "Invoice", null=True, blank=True, on_delete=models.SET_NULL, related_name="site_form_submissions"
+    )
+    created_on = models.DateTimeField(auto_now_add=True, db_index=True)
+
+    class Meta:
+        ordering = ("-created_on", "-pk")
 
 
 class SitePageRevision(models.Model):
@@ -11174,6 +11263,19 @@ class Invoice(CachedPropertiesMixin, models.Model):
         club = self.club or (self.auction.club if self.auction else None)
         return club.paypal_credentials if club else None
 
+    @property
+    def is_club_dues(self):
+        """A club's own invoice for dues, not an auction's, and not a website event sign-up's."""
+        return bool(self.club_id and not self.auction_id and self.renewal_needed)
+
+    @property
+    def club_payment_description(self):
+        """What a club-only invoice is for, as PayPal and Square show it."""
+        if self.is_club_dues or not self.club_id:
+            return f"Club membership fee for {self.club.name}" if self.club_id else "Membership fee"
+        first = self.adjustments.order_by("pk").first()
+        return f"{self.club.name}: {first.notes}" if first and first.notes else self.club.name
+
     @cached_property
     def show_payment_button(self):
         """True if we can show the PayPal or Square button"""
@@ -13972,7 +14074,7 @@ class SquareSeller(models.Model):
             from django.urls import reverse
 
             if invoice.club:
-                payment_note = f"Club membership fee for {invoice.club.name}"[:500]
+                payment_note = invoice.club_payment_description[:500]
             elif invoice.auctiontos_user and invoice.auction:
                 payment_note = f"Bidder {invoice.auctiontos_user.bidder_number} in {invoice.auction.title}"[:500]
             else:

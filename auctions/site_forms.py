@@ -1,0 +1,292 @@
+"""Forms on a club's website (``SiteForm``): building one for a visitor, taking what they send, and forgetting it.
+
+Every form asks a name and an email, then the club's own questions (``SiteFormField``). What happens to an
+answer depends on the form's kind:
+
+- contact and other: kept, and emailed to the club.
+- join: only for someone signed in; makes them a member the way the club page's Join does, then the view
+  sends them to pay dues if the club charges them.
+- event sign-up: kept, emailed to the club, refused once ``capacity`` is reached; with a ``price`` it opens
+  an invoice the view sends them to pay.
+- mailing list: kept once per address, emailed to nobody. Syncing it to Mailchimp or Brevo comes later.
+
+Nothing is ever emailed to the address a visitor typed, so a form can't be used to send mail to strangers.
+Answers are deleted ``KEEP_DAYS`` after they arrive (``purge_old``, daily).
+"""
+
+from __future__ import annotations
+
+import datetime
+import logging
+from email.utils import parseaddr
+
+from django import forms
+from django.conf import settings
+from django.core.cache import cache
+from django.core.validators import validate_email
+from django.db import transaction
+from django.utils import timezone
+
+logger = logging.getLogger(__name__)
+
+KEEP_DAYS = 730
+#: Sends one address may make to one site in an hour, before the form asks them to wait.
+SENDS_PER_HOUR = 10
+MAX_CHOICES = 50
+HONEYPOT = "website_address"
+
+
+def choices_of(field) -> list[str]:
+    """A pick-one or pick-any question's options, one per line in ``choices``."""
+    seen = []
+    for line in (field.choices or "").splitlines():
+        line = line.strip()
+        if line and line not in seen:
+            seen.append(line)
+    return seen[:MAX_CHOICES]
+
+
+def _key(field) -> str:
+    return f"q{field.pk}"
+
+
+def _django_field(field):
+    common = {"label": field.label, "required": field.required, "help_text": field.help}
+    if field.kind == "long":
+        return forms.CharField(max_length=5000, widget=forms.Textarea(attrs={"rows": 4}), **common)
+    if field.kind == "phone":
+        return forms.CharField(max_length=40, widget=forms.TextInput(attrs={"type": "tel"}), **common)
+    if field.kind == "number":
+        return forms.DecimalField(max_digits=12, decimal_places=2, **common)
+    if field.kind == "date":
+        return forms.DateField(widget=forms.DateInput(attrs={"type": "date"}), **common)
+    if field.kind == "choice":
+        options = [(option, option) for option in choices_of(field)]
+        return forms.ChoiceField(choices=[("", "")] + options, **common)
+    if field.kind == "choices":
+        options = [(option, option) for option in choices_of(field)]
+        return forms.MultipleChoiceField(choices=options, widget=forms.CheckboxSelectMultiple, **common)
+    if field.kind == "checkbox":
+        return forms.BooleanField(**common)
+    return forms.CharField(max_length=500, **common)
+
+
+class VisitorForm(forms.Form):
+    """The form a visitor fills in. Built per ``SiteForm`` by ``build``."""
+
+    name = forms.CharField(max_length=200)
+    email = forms.EmailField(max_length=255)
+
+    def __init__(self, *args, site_form, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.site_form = site_form
+        self.questions = list(site_form.fields.all())
+        for question in self.questions:
+            self.fields[_key(question)] = _django_field(question)
+        # Left empty by people; filled in by most bots.
+        self.fields[HONEYPOT] = forms.CharField(required=False, label="Leave this empty")
+
+    @property
+    def is_spam(self) -> bool:
+        return bool(self.is_bound and (self.data.get(HONEYPOT) or "").strip())
+
+    def answers(self) -> list[dict]:
+        """``[{"label", "value"}]``, in question order, every value a string."""
+        rows = []
+        for question in self.questions:
+            value = self.cleaned_data.get(_key(question))
+            if isinstance(value, list):
+                value = ", ".join(value)
+            elif isinstance(value, bool):
+                value = "Yes" if value else "No"
+            elif value is None:
+                value = ""
+            rows.append({"label": question.label, "value": str(value)})
+        return rows
+
+
+def build(site_form, data=None, user=None) -> VisitorForm:
+    initial = {}
+    if user is not None and user.is_authenticated:
+        initial = {"name": user.get_full_name().strip(), "email": user.email}
+    return VisitorForm(data, site_form=site_form, initial=initial)
+
+
+def notify_addresses(site_form) -> list[str]:
+    """Who hears about a new answer: the form's own addresses, else the club's contact address."""
+    found = []
+    for raw in (site_form.notify or "").replace(";", ",").split(","):
+        raw = raw.strip()
+        try:
+            validate_email(raw)
+        except forms.ValidationError:
+            continue
+        if raw.lower() not in (address.lower() for address in found):
+            found.append(raw)
+    if found:
+        return found
+    club = site_form.site.club
+    fallback = club.contact_routing_email or club.contact_email
+    return [fallback] if fallback else []
+
+
+def clean_notify(raw: str) -> tuple[str, str]:
+    """``(addresses, problem)`` for the notify box: comma-separated email addresses, or blank."""
+    good = []
+    for part in (raw or "").replace(";", ",").split(","):
+        part = part.strip()
+        if not part:
+            continue
+        try:
+            validate_email(part)
+        except forms.ValidationError:
+            return "", f"“{part}” isn't an email address."
+        good.append(part)
+    return ", ".join(good), ""
+
+
+def too_many(site, address: str) -> bool:
+    """Counts a send from ``address`` and says whether it's over ``SENDS_PER_HOUR`` for this site."""
+    key = f"site-form-sends:{site.pk}:{address}"
+    cache.add(key, 0, 3600)
+    try:
+        count = cache.incr(key)
+    except ValueError:
+        cache.set(key, 1, 3600)
+        count = 1
+    return count > SENDS_PER_HOUR
+
+
+def spaces_left(site_form):
+    """Places left on an event sign-up, or ``None`` with no limit."""
+    if not site_form.capacity:
+        return None
+    return max(site_form.capacity - site_form.submissions.count(), 0)
+
+
+def takes_payment(club) -> bool:
+    """Whether a price on an event sign-up can be paid online: without PayPal or Square, it's paid there."""
+    return bool(club.can_accept_paypal or club.can_accept_square)
+
+
+class Refused(ValueError):
+    """An answer this form won't take, with the sentence to show."""
+
+
+def submit(site_form, visitor: VisitorForm, user=None):
+    """Keep a valid visitor form's answer and do what its kind does. Returns the ``SiteFormSubmission``.
+
+    Raises ``Refused`` for a closed or full form, or a join by someone not signed in or not allowed to.
+    """
+    from .models import Club, ClubHistory, ClubMember, Invoice, InvoiceAdjustment, SiteForm, SiteFormSubmission
+
+    user = user if user is not None and user.is_authenticated else None
+    data = visitor.cleaned_data
+    email = data["email"].strip()
+    name = data["name"].strip()
+    with transaction.atomic():
+        # Locked, so two people can't take the last place.
+        site_form = SiteForm.objects.select_for_update().select_related("site__club").get(pk=site_form.pk)
+        club = site_form.site.club
+        if not site_form.is_open:
+            msg = "This form is closed."
+            raise Refused(msg)
+        if site_form.kind == SiteForm.KIND_EVENT and spaces_left(site_form) == 0:
+            msg = "It's full."
+            raise Refused(msg)
+        if site_form.kind == SiteForm.KIND_MAILING:
+            existing = site_form.submissions.filter(email__iexact=email).first()
+            if existing:
+                return existing
+        member = None
+        if site_form.kind == SiteForm.KIND_JOIN:
+            if user is None:
+                msg = "Sign in to join."
+                raise Refused(msg)
+            club = Club.objects.select_for_update().get(pk=club.pk)
+            member = ClubMember.objects.filter(club=club, user=user, is_deleted=False).first()
+            if member is None:
+                if not club.allow_joining:
+                    msg = "This club isn't taking new members here right now."
+                    raise Refused(msg)
+                member = ClubMember.objects.create(
+                    club=club,
+                    user=user,
+                    name=name or user.get_full_name().strip(),
+                    email=user.email,
+                    source="website",
+                    admin_edited=False,
+                )
+                ClubHistory.objects.create(
+                    club=club,
+                    user=user,
+                    action=f"{user.get_full_name()} joined the club on its website",
+                    applies_to="MEMBERS",
+                    member=member,
+                )
+        elif user is not None:
+            member = ClubMember.objects.filter(club=club, user=user, is_deleted=False).first()
+        invoice = None
+        if site_form.kind == SiteForm.KIND_EVENT and site_form.price and takes_payment(club):
+            invoice = Invoice.objects.create(club=club, buyer=user, status="UNPAID", renewal_needed=False)
+            InvoiceAdjustment.objects.create(
+                invoice=invoice, adjustment_type="ADD", amount=site_form.price, notes=site_form.title[:150]
+            )
+            invoice.recalculate()
+        submission = SiteFormSubmission.objects.create(
+            form=site_form,
+            user=user,
+            name=name,
+            email=email,
+            answers=visitor.answers(),
+            member=member,
+            invoice=invoice,
+        )
+        if site_form.kind != SiteForm.KIND_MAILING:
+            transaction.on_commit(lambda: _tell_the_club(submission.pk))
+    return submission
+
+
+def _tell_the_club(submission_pk: int) -> None:
+    from post_office import mail
+
+    from .email_routing import sender_with_display_name
+    from .models import SiteFormSubmission
+
+    submission = SiteFormSubmission.objects.select_related("form__site__club").filter(pk=submission_pk).first()
+    if submission is None:
+        return
+    site_form = submission.form
+    to = notify_addresses(site_form)
+    if not to:
+        return
+    lines = [f"Name: {submission.name}", f"Email: {submission.email}"]
+    lines += [f"{row['label']}: {row['value']}" for row in submission.answers]
+    if submission.invoice_id:
+        lines.append("Payment: asked for online; the form's answers page shows when it's paid.")
+    try:
+        mail.send(
+            to,
+            sender_with_display_name(site_form.site.club.name, parseaddr(settings.DEFAULT_FROM_EMAIL)[1]),
+            subject=f"{site_form.title}: {submission.name}"[:200],
+            message="\n".join(lines),
+            headers={"Reply-To": submission.email},
+        )
+    except Exception:
+        logger.exception("Could not queue the website form email for submission %s", submission_pk)
+
+
+def paid_label(submission) -> str:
+    invoice = submission.invoice
+    if invoice is None:
+        return ""
+    return "Paid" if invoice.status == "PAID" else "Not paid"
+
+
+def purge_old(now=None) -> int:
+    """Delete answers older than ``KEEP_DAYS``. Returns how many went."""
+    from .models import SiteFormSubmission
+
+    cutoff = (now or timezone.now()) - datetime.timedelta(days=KEEP_DAYS)
+    deleted, _ = SiteFormSubmission.objects.filter(created_on__lt=cutoff).delete()
+    return deleted
