@@ -364,12 +364,15 @@ def _main_if_none(site) -> None:
 
 
 def remove(domain) -> None:
-    from . import club_sites
+    from . import club_mail, club_sites
 
     site = domain.site
     club_sites.forget_site(site)
     cloudflare_id = domain.cloudflare_id
+    forwarded = domain.forward_email
     domain.delete()
+    if forwarded:
+        club_mail.forget(domain.hostname)
     cache.delete(_points_key(domain.hostname))
     _delete(cloudflare_id)
     _main_if_none(site)
@@ -514,6 +517,10 @@ def watch(now=None) -> dict:
 
 
 def _watch_one(domain, now, counts) -> None:
+    from . import club_mail
+
+    if domain.forward_email:
+        club_mail.check(domain)
     if domain.verified:
         due = domain.problem or domain.checked_on is None or now - domain.checked_on > timedelta(days=RECHECK_DAYS)
         if not due:

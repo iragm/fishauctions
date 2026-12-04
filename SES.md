@@ -55,9 +55,10 @@ module map and the linter. Behavior that isn't obvious from the wiring above:
   dropped. `FALLBACK_RECIPIENT` is normally on the domain SES receives for, so while Django is down
   each forward to it comes straight back through the Lambda — without this it ping-pongs until
   someone notices the bill.
-- **Recipient resolution** (`GET DJANGO_API_URL?address=<local-part>`): Django's 404 drops the
+- **Recipient resolution** (`GET DJANGO_API_URL?address=<full address>`): Django's 404 drops the
   message (unknown alias); any other error or timeout forwards to `FALLBACK_RECIPIENT` so mail is
-  never silently lost. For a `"kind": "donation"` reply, an *empty* recipient is a real answer (the
+  never silently lost -- except mail to a club's own domain (`auctions/club_mail.py`), which raises
+  instead so the delivery is retried: a club's private mail never goes to the site admin. For a `"kind": "donation"` reply, an *empty* recipient is a real answer (the
   club chose record-but-don't-forward) and must not become the fallback.
 - Donation replies are POSTed to `DJANGO_DONATION_API_URL` (best-effort, never retried, never blocks
   forwarding) **before** headers are rewritten, so Django sees the vendor's own `From`.

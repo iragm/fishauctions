@@ -539,6 +539,18 @@
         "destructive_justification": "It only reads, so it deletes, overwrites and sends nothing."
       }
     },
+    "forward_site_email": {
+      "annotations": {
+        "readOnlyHint": false,
+        "openWorldHint": false,
+        "destructiveHint": true
+      },
+      "justifications": {
+        "read_only_justification": "Changes data on this site: forward every email sent to a club website's own domain to one address the club has (its contact address or a member's), or stop.",
+        "open_world_justification": "Stays inside this site's own auctions and clubs, scoped to what the signed-in user may already see or do there.",
+        "destructive_justification": "It sends every email addressed to a club's domain to a different mailbox, or stops doing so."
+      }
+    },
     "go_to_page": {
       "annotations": {
         "readOnlyHint": true,

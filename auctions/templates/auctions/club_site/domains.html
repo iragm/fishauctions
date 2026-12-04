@@ -39,6 +39,26 @@
     <a class="small" href="mailto:?subject={{ domain.hostname|urlencode }}&amp;body={{ domain.steps_text|urlencode }}">Email these steps</a>
   </div>
   {% endif %}
+  {% if mail_ready and domain.verified %}
+  <div class="mt-3">
+    {% if domain.forward_email %}
+    <form method="post" class="d-flex flex-wrap gap-2 align-items-center">{% csrf_token %}<input type="hidden" name="domain" value="{{ domain.pk }}">
+      <span>Email to any address here goes to {{ domain.forward_to }}</span>
+      {% if domain.mail_ready %}<span class="badge text-bg-success">Working</span>{% endif %}
+      <button type="submit" name="action" value="stop_forward" class="btn btn-sm btn-secondary">Stop</button>
+    </form>
+    {% if domain.mail_steps %}
+    <table class="table table-sm mt-2 mb-0"><thead><tr><th>Type</th><th>Name</th><th>Value</th></tr></thead>
+      <tbody>{% for record in domain.mail_steps %}<tr><td>{{ record.type }}</td><td><code>{{ record.name }}</code></td><td><code>{{ record.value }}</code></td></tr>{% endfor %}</tbody></table>
+    {% endif %}
+    {% else %}
+    <form method="post" class="input-group input-group-sm">{% csrf_token %}<input type="hidden" name="domain" value="{{ domain.pk }}">
+      <input type="email" name="forward_to" class="form-control" placeholder="Forward its email to" required>
+      <button type="submit" name="action" value="forward" class="btn btn-primary">Forward</button>
+    </form>
+    {% endif %}
+  </div>
+  {% endif %}
 </div></div>
 {% endfor %}
 <a href="{% url 'club_site' club.slug %}" class="btn btn-secondary">Back to the website</a>

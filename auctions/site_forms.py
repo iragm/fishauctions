@@ -8,9 +8,11 @@ answer depends on the form's kind:
   sends them to pay dues if the club charges them.
 - event sign-up: kept, emailed to the club, refused once ``capacity`` is reached; with a ``price`` it opens
   an invoice the view sends them to pay.
-- mailing list: kept once per address, emailed to nobody. Syncing it to Mailchimp or Brevo comes later.
+- mailing list: kept once per address. The address gets one email asking it to confirm; once it does,
+  it joins the club's Mailchimp or Brevo list (``confirm``, ``add_to_list``) if the club has one.
 
-Nothing is ever emailed to the address a visitor typed, so a form can't be used to send mail to strangers.
+Nothing else is ever emailed to the address a visitor typed, and the confirmation carries nothing the
+visitor wrote, so a form can't be used to send mail to strangers.
 Answers are deleted ``KEEP_DAYS`` after they arrive (``purge_old``, daily).
 """
 
@@ -37,6 +39,10 @@ MAX_NOTIFY = 5
 #: Minutes an unpaid event sign-up holds its place while the person pays.
 HOLD_MINUTES = 30
 HONEYPOT = "website_address"
+CONFIRM_SALT = "site-mailing-confirm"
+CONFIRM_DAYS = 14
+CONFIRMS_PER_DAY = 100
+LIST_TAG = "Website sign-up"
 
 
 def choices_of(field) -> list[str]:
@@ -285,9 +291,114 @@ def submit(site_form, visitor: VisitorForm, user=None):
             member=member,
             invoice=invoice,
         )
-        if site_form.kind != SiteForm.KIND_MAILING:
+        if site_form.kind == SiteForm.KIND_MAILING:
+            transaction.on_commit(lambda: _ask_to_confirm(submission.pk))
+        else:
             transaction.on_commit(lambda: _tell_the_club(submission.pk))
     return submission
+
+
+def confirm_token(submission) -> str:
+    from django.core import signing
+
+    return signing.dumps(submission.pk, salt=CONFIRM_SALT)
+
+
+def _ask_to_confirm(submission_pk: int) -> None:
+    """The one email a mailing-list sign-up sends to the address typed: a link, and the club's name."""
+    from django.urls import reverse
+    from post_office import mail
+
+    from . import club_sites
+    from .email_routing import sender_with_display_name
+    from .models import SiteFormSubmission
+
+    submission = SiteFormSubmission.objects.select_related("form__site__club").filter(pk=submission_pk).first()
+    if submission is None or submission.confirmed_on:
+        return
+    site = submission.form.site
+    club = site.club
+    # A ceiling on what one site's forms can send to typed-in addresses, whatever a bot does.
+    key = f"site-confirm-sends:{site.pk}:{timezone.now().date()}"
+    cache.add(key, 0, 86400)
+    if cache.incr(key) > CONFIRMS_PER_DAY:
+        logger.warning("Website %s hit its daily mailing-list confirmation limit", site.pk)
+        return
+    path = reverse("club_site_confirm", kwargs={"token": confirm_token(submission)}, urlconf="auctions.club_site_urls")
+    link = club_sites.site_url(site).rstrip("/") + path
+    try:
+        mail.send(
+            [submission.email],
+            sender_with_display_name(club.name, parseaddr(settings.DEFAULT_FROM_EMAIL)[1]),
+            subject=f"Confirm {club.name} emails"[:200],
+            message=f"Confirm you'd like emails from {club.name}:\n\n{link}\n\nIf you didn't ask, ignore this.",
+        )
+    except Exception:
+        logger.exception("Could not queue the mailing-list confirmation for submission %s", submission_pk)
+
+
+def confirm(token: str):
+    """The sign-up a confirmation link names, now confirmed and on its way to the club's list; or None."""
+    from django.core import signing
+
+    from .models import SiteFormSubmission
+
+    try:
+        pk = signing.loads(token or "", salt=CONFIRM_SALT, max_age=CONFIRM_DAYS * 86400)
+    except signing.BadSignature:
+        return None
+    submission = SiteFormSubmission.objects.select_related("form__site__club").filter(pk=pk).first()
+    if submission is None:
+        return None
+    if not submission.confirmed_on:
+        updated = SiteFormSubmission.objects.filter(pk=pk, confirmed_on__isnull=True).update(
+            confirmed_on=timezone.now()
+        )
+        if updated:
+            from .tasks import add_site_signup_to_list
+
+            transaction.on_commit(lambda: add_site_signup_to_list.delay(pk))
+        submission.refresh_from_db()
+    return submission
+
+
+def add_to_list(submission) -> str:
+    """Put a confirmed sign-up on the club's Mailchimp audience or Brevo list. Returns where it went.
+
+    Someone already on the list keeps their status there: an address that unsubscribed stays unsubscribed.
+    """
+    from . import brevo, mailchimp
+
+    if not submission.confirmed_on:
+        return ""
+    club = submission.form.site.club
+    first, _, last = (submission.name or "").partition(" ")
+    if club.mailchimp_connected:
+        client = mailchimp.get_client(club)
+        if client:
+            list_id = club.mailchimp_audience_id
+            body = {
+                "email_address": submission.email,
+                "status_if_new": "subscribed",
+                "merge_fields": {"FNAME": first[:100], "LNAME": last[:100]},
+            }
+            client.lists.set_list_member(list_id, mailchimp.subscriber_hash(submission.email), body)
+            client.lists.update_list_member_tags(
+                list_id, mailchimp.subscriber_hash(submission.email), {"tags": [{"name": LIST_TAG, "status": "active"}]}
+            )
+            return "mailchimp"
+    if club.brevo_connected:
+        client = brevo.get_client(club)
+        if client:
+            body = {
+                "email": submission.email,
+                "attributes": {"FIRSTNAME": first[:100], "LASTNAME": last[:100]},
+                "listIds": [int(club.brevo_list_id)],
+                "updateEnabled": True,
+            }
+            client.request("POST", "/contacts", json_body=body)
+            return "brevo"
+    return ""
 
 
 def _tell_the_club(submission_pk: int) -> None:

@@ -538,6 +538,22 @@ def copy_club_site_media(self, site_pk, token):
         transaction.on_commit(lambda: copy_club_site_media.delay(site_pk, token))
 
 
+@shared_task(bind=True, ignore_result=True, max_retries=3, default_retry_delay=600)
+def add_site_signup_to_list(self, submission_pk):
+    """A confirmed website mailing-list sign-up joins the club's Mailchimp or Brevo list (auctions/site_forms.py)."""
+    from auctions import site_forms
+    from auctions.models import SiteFormSubmission
+
+    submission = SiteFormSubmission.objects.select_related("form__site__club").filter(pk=submission_pk).first()
+    if submission is None:
+        return
+    try:
+        site_forms.add_to_list(submission)
+    except Exception as exc:
+        logger.warning("Adding website sign-up %s to the club's list failed: %s", submission_pk, type(exc).__name__)
+        raise self.retry(exc=exc) from None
+
+
 @shared_task(bind=True, ignore_result=True, soft_time_limit=1500, time_limit=1800)
 def watch_club_domains(self):
     """Check club websites' own domains still point here, and nudge the ones that never did (auctions/club_domains.py)."""

@@ -763,16 +763,70 @@ class WebsiteFormTests(ClubSiteCase):
         self.assertEqual(member.source, "website")
         self.assertEqual(self.answers().get().member, member)
 
-    def test_mailing_list_keeps_each_address_once_and_emails_nobody(self):
+    def test_a_mailing_list_sign_up_confirms_before_it_joins_the_list(self):
+        import re
+
         from post_office.models import Email
+
+        from auctions import site_forms
 
         self.form.kind = "mailing"
         self.form.save()
-        before = Email.objects.count()
         self.send()
         self.send({"email": "SAM@example.com"})
         self.assertEqual(self.answers().count(), 1)
-        self.assertEqual(Email.objects.count(), before)
+        # One email to the typed address, with nothing in it the visitor wrote.
+        email = Email.objects.get(to=["sam@example.com"])
+        self.assertNotIn("Hello there", email.message)
+        self.assertNotIn("Sam", email.message.replace(self.club.name, ""))
+        path = urlsplit(re.search(r"https?://\S+", email.message).group(0)).path
+        self.assertTrue(path.startswith("/sso/confirm/"))
+        # Opening the link confirms nothing: a mail scanner opens links too.
+        self.assertContains(self.get(path), "Confirm")
+        self.assertIsNone(self.answers().get().confirmed_on)
+        with (
+            mock.patch("auctions.tasks.add_site_signup_to_list.delay") as queued,
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            self.assertContains(self.client.post(path, HTTP_HOST=self.host), "on the list")
+        answer = self.answers().get()
+        self.assertIsNotNone(answer.confirmed_on)
+        queued.assert_called_once_with(answer.pk)
+        # Only on its own site, and only a link this site signed.
+        other = ClubSite.objects.create(club=Club.objects.create(name=_label(), site_enabled=True), subdomain=_label())
+        self.assertEqual(self.client.post(path, HTTP_HOST=f"{other.subdomain}.{DOMAIN}").status_code, 404)
+        self.assertEqual(self.client.post("/sso/confirm/nonsense/", HTTP_HOST=self.host).status_code, 404)
+        self.assertEqual(site_forms.confirm(site_forms.confirm_token(answer)[:-2] + "xx"), None)
+
+    def test_a_confirmed_sign_up_joins_mailchimp_or_brevo(self):
+        from auctions import site_forms
+        from auctions.models import SiteFormSubmission
+
+        self.form.kind = "mailing"
+        self.form.save()
+        answer = SiteFormSubmission.objects.create(form=self.form, name="Sam Lee", email="sam@example.com")
+        self.assertEqual(site_forms.add_to_list(answer), "")
+        answer.confirmed_on = timezone.now()
+        self.assertEqual(site_forms.add_to_list(answer), "")
+        self.club.mailchimp_access_token = "token"
+        self.club.mailchimp_server_prefix = "us1"
+        self.club.mailchimp_audience_id = "list1"
+        self.club.save()
+        client = mock.MagicMock()
+        with mock.patch("auctions.mailchimp.get_client", return_value=client):
+            self.assertEqual(site_forms.add_to_list(answer), "mailchimp")
+        body = client.lists.set_list_member.call_args.args[2]
+        self.assertEqual((body["status_if_new"], body["merge_fields"]["FNAME"]), ("subscribed", "Sam"))
+        # Someone on the list already keeps their status there: no "status" to overwrite an unsubscribe.
+        self.assertNotIn("status", body)
+        self.club.mailchimp_access_token = ""
+        self.club.brevo_api_key = "key"
+        self.club.brevo_list_id = "7"
+        self.club.save()
+        client = mock.MagicMock()
+        with mock.patch("auctions.brevo.get_client", return_value=client):
+            self.assertEqual(site_forms.add_to_list(answer), "brevo")
+        self.assertEqual(client.request.call_args.kwargs["json_body"]["listIds"], [7])
 
     def test_answers_page_and_spreadsheet(self):
         self.send({f"q{self.question.pk}": "=HYPERLINK(1)"})
@@ -1277,7 +1331,7 @@ class _Cloudflare:
 
 
 @override_settings(**CLOUDFLARE)
-class DomainTests(ClubSiteCase):
+class _DomainCase(ClubSiteCase):
     def setUp(self):
         super().setUp()
         from auctions import club_domains
@@ -1290,6 +1344,8 @@ class DomainTests(ClubSiteCase):
         self.domain = f"www.{_label()}.example"
         self.url = reverse("club_site_domains", kwargs={"slug": self.club.slug})
 
+
+class DomainTests(_DomainCase):
     def test_a_domain_works_once_dns_and_its_certificate_do(self):
         self.client.force_login(self.admin)
         self.client.post(self.url, {"action": "add", "hostname": f"https://{self.domain.upper()}/"})
@@ -1477,3 +1533,98 @@ class DomainTests(ClubSiteCase):
         result = SkillTests.run_skill(self, "remove_site_domain", {"domain": self.domain})
         self.assertNotIn("error", result, result)
         self.assertFalse(self.site.domains.exists())
+
+
+@override_settings(
+    **CLOUDFLARE, CLUB_MAIL_REGION="us-east-2", SES_ROUTE_EMAILS_ENABLED=True, EMAIL_ROUTING_DOMAIN=DOMAIN
+)
+class ClubMailTests(_DomainCase):
+    """Forwarding email sent to a club's own domain (``auctions/club_mail.py``)."""
+
+    def setUp(self):
+        super().setUp()
+        from auctions import club_domains, club_mail
+
+        self.club.contact_email = "board@example.com"
+        self.club.save()
+        domain, _ = club_domains.add(self.site, self.domain)
+        self.cloudflare.point(self.domain, self.site)
+        self.cloudflare.status = "active"
+        club_domains.check(domain)
+        self.record = domain
+        self.ses = mock.MagicMock()
+        self.ses.exceptions.NotFoundException = KeyError
+        self.ses.get_email_identity.return_value = {
+            "DkimAttributes": {"Tokens": ["t1", "t2", "t3"], "Status": "PENDING"},
+            "VerifiedForSendingStatus": False,
+        }
+        patcher = mock.patch.object(club_mail, "_ses", return_value=self.ses)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def resolve(self, address):
+        from rest_framework.test import APIClient
+
+        with override_settings(INBOUND_ROUTING_SECRET="s3cret"):
+            return APIClient().get(
+                reverse("inbound_email_routing"), {"address": address}, HTTP_X_ROUTING_SECRET="s3cret"
+            )
+
+    def test_forwarding_works_once_mx_and_dkim_are_in(self):
+        from auctions import club_mail
+
+        self.assertIn("contact address", club_mail.start(self.record, "stranger@example.net"))
+        self.assertEqual(club_mail.start(self.record, "board@example.com"), "")
+        self.record.refresh_from_db()
+        self.assertTrue(self.record.forward_email)
+        self.assertFalse(self.record.mail_ready)
+        steps = club_mail.steps(self.record)
+        self.assertEqual(steps[0], {"type": "MX", "name": "www", "value": "10 inbound-smtp.us-east-2.amazonaws.com"})
+        self.assertEqual(steps[1]["name"], "t1._domainkey.www")
+        self.assertEqual(self.resolve(f"anything@{self.domain}").status_code, 404)
+
+        self.cloudflare.dns[(self.domain, "MX")] = [{"type": 15, "data": "10 inbound-smtp.us-east-2.amazonaws.com."}]
+        self.ses.get_email_identity.return_value = {"DkimAttributes": {"Status": "SUCCESS"}}
+        self.assertTrue(club_mail.check(self.record))
+        response = self.resolve(f"Treasurer@{self.domain.upper()}")
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual(response.json(), {"recipient": "board@example.com", "display_name": self.club.name})
+        # This site's own aliases still resolve the old way.
+        self.assertEqual(self.resolve(f"info@{DOMAIN}").status_code, 200)
+        # Once the address leaves the club, mail stops going to it.
+        self.club.contact_email = "new@example.com"
+        self.club.save()
+        self.assertEqual(self.resolve(f"x@{self.domain}").status_code, 404)
+
+        from auctions import club_domains
+
+        club_domains.remove(self.record)
+        self.ses.delete_email_identity.assert_called_once_with(EmailIdentity=self.domain)
+
+    def test_a_domain_with_its_own_mail_keeps_it(self):
+        from auctions import club_mail
+
+        self.cloudflare.dns[(self.domain, "MX")] = [{"type": 15, "data": "1 aspmx.l.google.com."}]
+        self.assertIn("aspmx.l.google.com", club_mail.start(self.record, "board@example.com"))
+        self.record.refresh_from_db()
+        self.assertFalse(self.record.forward_email)
+        self.ses.create_email_identity.assert_not_called()
+
+    def test_the_editor_and_an_agent_turn_it_on_and_off(self):
+        self.client.force_login(self.admin)
+        self.client.post(self.url, {"action": "forward", "domain": self.record.pk, "forward_to": "board@example.com"})
+        self.record.refresh_from_db()
+        self.assertTrue(self.record.forward_email)
+        self.assertContains(self.client.get(self.url), "inbound-smtp.us-east-2.amazonaws.com")
+        self.client.post(self.url, {"action": "stop_forward", "domain": self.record.pk})
+        self.record.refresh_from_db()
+        self.assertFalse(self.record.forward_email)
+        result = SkillTests.run_skill(
+            self, "forward_site_email", {"domain": self.domain, "forward_to": "board@example.com"}
+        )
+        self.assertNotIn("error", result, result)
+        self.assertEqual(result["records_to_add"][0]["type"], "MX")
+        result = SkillTests.run_skill(self, "forward_site_email", {"domain": self.domain, "forward_to": "off"})
+        self.assertNotIn("error", result, result)
+        self.record.refresh_from_db()
+        self.assertFalse(self.record.forward_email)
