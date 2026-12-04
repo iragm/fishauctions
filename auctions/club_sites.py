@@ -296,8 +296,7 @@ def set_enabled(club, enabled: bool) -> None:
 
 def site_url(site, request=None) -> str:
     """Where the site answers now: its primary verified domain, or its subdomain."""
-    domain = site.domains.filter(verified=True).order_by("-is_primary", "pk").first()
-    host = domain.hostname if domain else f"{site.subdomain}.{site_domain()}"
+    host = primary_host(site) or f"{site.subdomain}.{site_domain()}"
     scheme = "http" if settings.DEBUG else "https"
     return f"{scheme}://{host}/"
 
@@ -582,12 +581,22 @@ def is_member(club, user) -> bool:
 
 
 def signs_in_here(host: str) -> bool:
-    """Whether a host may be handed a sign-in code: for now only ``<subdomain>.<SITE_DOMAIN>``, which this
-    site answers for whatever a club does with its own DNS. A club's own domain joins once it can be
-    checked, at that moment, to still point here; otherwise whoever moved it could collect codes.
+    """Whether a host may be handed a sign-in code. ``<subdomain>.<SITE_DOMAIN>`` always may: this site
+    answers for it whatever a club does with its own DNS. A club's own domain may only while DNS shows it
+    still points here (``club_domains.points_here``), since whoever moved it could otherwise collect codes.
     """
+    from . import club_domains
+
     ours = site_domain()
-    return bool(ours and host.endswith("." + ours) and site_for_host(host))
+    if not ours or not site_for_host(host):
+        return False
+    return host.endswith("." + ours) or club_domains.points_here(host) is True
+
+
+def primary_host(site) -> str:
+    """The verified domain a site's other hosts send visitors to, or blank to stay where they are."""
+    domain = site.domains.filter(verified=True, is_primary=True).values_list("hostname", flat=True).first()
+    return domain or ""
 
 
 def _code_key(code: str) -> str:

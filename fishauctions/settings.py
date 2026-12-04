@@ -594,6 +594,12 @@ BEHIND_CLOUDFLARE = parse_bool_env(os.environ.get("BEHIND_CLOUDFLARE"), default=
 CLOUDFLARE_ZONE_ID = os.environ.get("CLOUDFLARE_ZONE_ID", "")
 CLOUDFLARE_CACHE_PURGE_API_TOKEN = os.environ.get("CLOUDFLARE_CACHE_PURGE_API_TOKEN", "")
 
+# Club websites on a club's own domain (auctions/club_domains.py), through Cloudflare for SaaS on the
+# zone above. The token needs Zone > SSL and Certificates > Edit; the target is a proxied hostname in
+# the zone that clubs point a CNAME at. Either unset hides custom domains; subdomains still work.
+CLOUDFLARE_SAAS_API_TOKEN = os.environ.get("CLOUDFLARE_SAAS_API_TOKEN", "")
+CLUB_SITE_CNAME_TARGET = os.environ.get("CLUB_SITE_CNAME_TARGET", "").strip().strip(".").lower()
+
 SECURE_REFERRER_POLICY = "strict-origin-when-cross-origin"
 
 # Trust nginx's X-Forwarded-Proto so build_absolute_uri() gives https.

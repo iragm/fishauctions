@@ -26,7 +26,7 @@ from django.utils import timezone
 from django.utils.http import url_has_allowed_host_and_scheme
 from django.views import View
 
-from auctions import club_sites, site_forms, site_import
+from auctions import club_domains, club_sites, site_forms, site_import
 from auctions.client_ip import rate_limit_address
 from auctions.club_site_forms import (
     ClubSiteForm,
@@ -39,6 +39,7 @@ from auctions.club_site_forms import (
     SponsorLogoForm,
 )
 from auctions.models import (
+    ClubSiteDomain,
     DonationVendor,
     SiteForm,
     SiteFormSubmission,
@@ -57,6 +58,7 @@ from auctions.views.base import (
 )
 
 __all__ = [
+    "ClubSiteDomainsView",
     "ClubSiteEnableView",
     "ClubSiteImportView",
     "ClubSiteFormAnswersView",
@@ -310,10 +312,13 @@ def club_site_authorize(request):
     code = club_sites.issue_code(request.user, host, state)
     scheme = "http" if settings.DEBUG else "https"
     target = f"{scheme}://{host}/sso/callback/?{urlencode({'code': code, 'state': state})}"
-    # Only to the host the club's site is stored under, not merely one that looked it up.
+    # Only to a host the club's site is stored under, not merely one that looked it up.
     site = club_sites.site_for_host(host)
-    home = f"{site.subdomain}.{club_sites.site_domain()}" if site else ""
-    if url_has_allowed_host_and_scheme(target, allowed_hosts={home}, require_https=not settings.DEBUG):
+    homes = set()
+    if site:
+        homes = {f"{site.subdomain}.{club_sites.site_domain()}"}
+        homes |= set(site.domains.filter(verified=True).values_list("hostname", flat=True))
+    if url_has_allowed_host_and_scheme(target, allowed_hosts=homes, require_https=not settings.DEBUG):
         return HttpResponseRedirect(target)
     raise Http404
 
@@ -629,3 +634,43 @@ class ClubSiteImportView(_SiteEditorMixin, View):
         else:
             messages.success(request, "Importing. This page shows how it went.")
         return redirect("club_site_import", slug=self.club.slug)
+
+
+class ClubSiteDomainsView(_SiteEditorMixin, View):
+    """The club's own domains: add one, see what to set at its DNS host, check it, make it the main one."""
+
+    def get(self, request, slug):
+        domains = list(self.site.domains.order_by("-is_primary", "pk"))
+        for domain in domains:
+            if not domain.verified and club_domains.enabled():
+                domain.steps = club_domains.steps(domain.hostname)
+                domain.steps_text = club_domains.steps_text(domain.hostname, domain.steps)
+        context = self._context(
+            domains=domains,
+            ready=club_domains.enabled(),
+            subdomain_url=f"{self.site.subdomain}.{club_sites.site_domain()}",
+        )
+        return render(request, "auctions/club_site/domains.html", context)
+
+    def post(self, request, slug):
+        action = request.POST.get("action")
+        if action == "add":
+            domain, problem = club_domains.add(self.site, request.POST.get("hostname"))
+            if problem:
+                messages.error(request, problem)
+            elif club_domains.check(domain) == "ok":
+                messages.success(request, f"{domain.hostname} works.")
+            return redirect("club_site_domains", slug=self.club.slug)
+        domain = get_object_or_404(ClubSiteDomain, site=self.site, pk=request.POST.get("domain") or 0)
+        if action == "remove":
+            club_domains.remove(domain)
+            messages.success(request, f"Removed {domain.hostname}.")
+        elif action == "primary":
+            club_domains.make_primary(domain)
+        else:
+            outcome = club_domains.check(domain)
+            if outcome == "ok":
+                messages.success(request, f"{domain.hostname} works.")
+            elif outcome == "unknown":
+                messages.error(request, "Couldn't check just now. Try again in a minute.")
+        return redirect("club_site_domains", slug=self.club.slug)

@@ -8694,6 +8694,7 @@ def club_site(request, params: dict[str, Any]) -> dict[str, Any]:
         "board": [{"role": officer.title, "name": officer.name} for officer in site.officers.all()],
         "menu_links": [{"label": link.label, "link": link.url} for link in site.menu_links.all()],
         "last_import": site_import.last_report(site),
+        "domains": [_site_domain_row(domain) for domain in site.domains.order_by("-is_primary", "pk")],
         "summary": f"{club.name}'s website is at {address}, with {len(pages)} page(s).",
         "followups": [{"label": "Website settings", "url": reverse("club_site", kwargs={"slug": club.slug})}],
     }
@@ -9051,6 +9052,59 @@ def import_club_site(request, params: dict[str, Any]) -> dict[str, Any]:
         club=club.name,
         followups=[{"label": "Import", "url": reverse("club_site_import", kwargs={"slug": club.slug})}],
     )
+
+
+def _site_domain_row(domain) -> dict[str, Any]:
+    return {
+        "domain": domain.hostname,
+        "working": domain.verified,
+        "main": domain.is_primary,
+        "problem": domain.problem,
+    }
+
+
+def add_site_domain(request, params: dict[str, Any]) -> dict[str, Any]:
+    """Put a club's website on its own domain, or check one already added (``auctions/club_domains.py``)."""
+    from . import club_domains
+
+    club, site, problem = _club_site_or_problem(request, params)
+    if problem:
+        return problem
+    domain, problem = club_domains.add(site, _str(params, "domain"), primary=bool(params.get("main")))
+    if problem:
+        return _error(problem)
+    club_domains.check(domain)
+    domain.refresh_from_db()
+    row = _site_domain_row(domain)
+    if domain.verified:
+        summary = f"{domain.hostname} shows {club.name}'s website."
+    else:
+        found = club_domains.steps(domain.hostname)
+        row["dns_host"] = found["provider"]
+        row["record_to_add"] = found["record"]
+        row["note"] = found["note"]
+        summary = f"Added {domain.hostname}; it works once its DNS points here. Ask again to check."
+    return _ok(
+        summary,
+        club=club.name,
+        **row,
+        followups=[{"label": "Domains", "url": reverse("club_site_domains", kwargs={"slug": club.slug})}],
+    )
+
+
+def remove_site_domain(request, params: dict[str, Any]) -> dict[str, Any]:
+    """Take a domain off a club's website."""
+    from . import club_domains, club_sites
+
+    club, site, problem = _club_site_or_problem(request, params)
+    if problem:
+        return problem
+    hostname, _ = club_sites.normalize_hostname(_str(params, "domain"))
+    domain = site.domains.filter(hostname=hostname).first() if hostname else None
+    if domain is None:
+        return _error(f"{club.name}'s website has no domain {_str(params, 'domain') or ''}".strip() + ".")
+    club_domains.remove(domain)
+    return _ok(f"Removed {domain.hostname} from {club.name}'s website.", club=club.name)
 
 
 def _site_form_pk(site, hint: str):
@@ -14533,6 +14587,40 @@ register(
 
 register(
     Action(
+        name="add_site_domain",
+        description=(
+            "Put a club's website on the club's own domain, like www.example.org, or check one already added. "
+            "It answers once the club's DNS points the domain here: this says which record to add and where."
+        ),
+        params={
+            "domain": "string, required. The domain, like www.example.org.",
+            "main": "boolean, optional. Make it the address the site's other addresses send visitors to.",
+            "club": _SITE_CLUB,
+        },
+        danger=DANGER_CONFIRM,
+        resolver=add_site_domain,
+        confirm_template="Add a website domain",
+        examples=["put our website on www.ourclub.org", "is our domain working yet"],
+        needs=NEEDS_CLUB_ADMIN,
+    )
+)
+
+register(
+    Action(
+        name="remove_site_domain",
+        description="Take a domain off a club's website; it stops showing the website.",
+        params={"domain": "string, required. The domain, like www.example.org.", "club": _SITE_CLUB},
+        danger=DANGER_CONFIRM,
+        destructive=True,
+        resolver=remove_site_domain,
+        confirm_template="Remove a website domain",
+        examples=["take our old domain off the website"],
+        needs=NEEDS_CLUB_ADMIN,
+    )
+)
+
+register(
+    Action(
         name="read_site_form",
         description=(
             "One form on a club's website: what it's for, its questions, who hears about answers and the "
@@ -17674,6 +17762,8 @@ MCP_ONLY_SKILLS: dict[str, str] = {
     "remove_site_menu_link": _PRECISE_TARGET,
     "read_site_form": _AGENT_OUTPUT,
     "import_club_site": _READ_IT_FIRST,
+    "add_site_domain": _SPEAK_THE_FORM,
+    "remove_site_domain": _PRECISE_TARGET,
     "save_site_form": _SPEAK_THE_FORM,
     "remove_site_form": _PRECISE_TARGET,
     "read_site_form_answers": _AGENT_OUTPUT,
@@ -17794,6 +17884,7 @@ SKILLS: dict[str, str] = {
     "ClubSiteMenuLinkView": "save_site_menu_link",
     "ClubSiteFormView": "save_site_form",
     "ClubSiteImportView": "import_club_site",
+    "ClubSiteDomainsView": "add_site_domain",
     "AuctionTOSAdmin": "update_person",
     # One setting at a time; dates and rules text stay on the page.
     "AuctionUpdate": "update_auction_setting",

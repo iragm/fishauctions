@@ -538,6 +538,14 @@ def copy_club_site_media(self, site_pk, token):
         transaction.on_commit(lambda: copy_club_site_media.delay(site_pk, token))
 
 
+@shared_task(bind=True, ignore_result=True, soft_time_limit=1500, time_limit=1800)
+def watch_club_domains(self):
+    """Check club websites' own domains still point here, and nudge the ones that never did (auctions/club_domains.py)."""
+    from auctions import club_domains
+
+    club_domains.watch()
+
+
 @shared_task(bind=True, ignore_result=True)
 def purge_site_form_answers(self):
     """Forget what visitors sent through club website forms, past retention (auctions/site_forms.py)."""

@@ -10,7 +10,7 @@ server {
 
 # Default/catch-all TLS server. A default_server needs no server_name -- it
 # matches any SNI hostname not claimed by a more specific server block below
-# (mostly bots hitting the raw server IP). Do NOT give this a server_name; the
+# (bots hitting the raw server IP, and clubs' own domains). Do NOT give this a server_name; the
 # previous `server_name --;` was leftover corruption from a botched sed.
 server {
     listen 443 ssl default_server;
@@ -19,11 +19,14 @@ server {
 
     include /config/nginx/ssl.conf;
 
-    location / {
-        # block traffic with the wrong url (mostly traffic hitting the server IP)
+    # A club website on the club's own domain (auctions/club_domains.py) arrives here through Cloudflare
+    # for SaaS, with that domain as its host; Django answers only a verified one. Anything that didn't
+    # come through Cloudflare (mostly bots hitting the server IP) still gets a bare 404.
+    if ($http_cf_ray = "") {
         return 404;
     }
 
+    include ./nginx_fishauctions.conf;
 }
 
 # fishauctions server, https only.

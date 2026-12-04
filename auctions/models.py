@@ -3465,13 +3465,20 @@ class ClubSite(models.Model):
 
 
 class ClubSiteDomain(models.Model):
-    """A hostname that serves a club's site. Only a verified one is answered."""
+    """A hostname that serves a club's site. Only a verified one is answered (``auctions/club_domains.py``)."""
 
     site = models.ForeignKey(ClubSite, on_delete=models.CASCADE, related_name="domains")
     hostname = models.CharField(max_length=253, unique=True)
     verified = models.BooleanField(default=False)
     is_primary = models.BooleanField(default=False)
     created_on = models.DateTimeField(auto_now_add=True)
+    cloudflare_id = models.CharField(max_length=64, blank=True, default="")
+    #: What the last check found wrong, shown to the club; blank when it passed.
+    problem = models.CharField(max_length=300, blank=True, default="")
+    checked_on = models.DateTimeField(null=True, blank=True)
+    verified_on = models.DateTimeField(null=True, blank=True)
+    #: The last email about this domain, so the watch writes at most once a week.
+    emailed_on = models.DateTimeField(null=True, blank=True)
 
     def __str__(self):
         return self.hostname

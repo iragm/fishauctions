@@ -142,6 +142,7 @@ _DESTROYS = {
     ),
     "save_site_form": "It adds or changes a form on a club's website.",
     "remove_site_form": "It deletes a form, and every answer sent through it, from a club's website.",
+    "remove_site_domain": "It takes a domain off a club's website, so the website stops showing there.",
     "set_invoice_status": (
         "It changes whether an invoice counts as paid, which the checkout desk and the seller payout act "
         "on; marking it paid can also renew a club membership and email the person, and setting the "
