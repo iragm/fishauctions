@@ -9070,20 +9070,22 @@ def add_site_domain(request, params: dict[str, Any]) -> dict[str, Any]:
     club, site, problem = _club_site_or_problem(request, params)
     if problem:
         return problem
-    domain, problem = club_domains.add(site, _str(params, "domain"), primary=bool(params.get("main")))
+    domain, problem = club_domains.add(site, _str(params, "domain"))
     if problem:
         return _error(problem)
     club_domains.check(domain)
     domain.refresh_from_db()
+    if params.get("main") and domain.verified:
+        club_domains.make_primary(domain)
     row = _site_domain_row(domain)
     if domain.verified:
         summary = f"{domain.hostname} shows {club.name}'s website."
     else:
-        found = club_domains.steps(domain.hostname)
+        found = club_domains.steps(site, domain.hostname)
         row["dns_host"] = found["provider"]
-        row["record_to_add"] = found["record"]
+        row["records_to_add"] = found["records"]
         row["note"] = found["note"]
-        summary = f"Added {domain.hostname}; it works once its DNS points here. Ask again to check."
+        summary = f"Added {domain.hostname}; it works once these DNS records are in. Ask again to check."
     return _ok(
         summary,
         club=club.name,
@@ -14594,7 +14596,7 @@ register(
         ),
         params={
             "domain": "string, required. The domain, like www.example.org.",
-            "main": "boolean, optional. Make it the address the site's other addresses send visitors to.",
+            "main": "boolean, optional. Once it works, make it the address the site's other addresses send visitors to.",
             "club": _SITE_CLUB,
         },
         danger=DANGER_CONFIRM,

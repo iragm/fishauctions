@@ -1245,7 +1245,10 @@ class _Cloudflare:
     def __init__(self):
         self.hostnames = {}
         self.status = "pending"
-        self.dns = {(TARGET, "A"): [{"type": 1, "data": "104.0.0.1"}, {"type": 1, "data": "172.0.0.1"}]}
+        self.dns = {
+            (TARGET, "A"): [{"type": 1, "data": "104.0.0.1"}, {"type": 1, "data": "172.0.0.1"}],
+            (TARGET, "AAAA"): [{"type": 28, "data": "2606:4700::1"}],
+        }
         self.deleted = []
 
     def api(self, method, path="", **kwargs):
@@ -1264,8 +1267,13 @@ class _Cloudflare:
     def lookup(self, name, record_type):
         return self.dns.get((name, record_type), [])
 
-    def point(self, host):
+    def point(self, host, site=None):
+        from auctions import club_domains
+
         self.dns[(host, "A")] = [{"type": 5, "data": TARGET + "."}, *self.dns[(TARGET, "A")]]
+        if site:
+            token = club_domains.ownership_token(site)
+            self.dns[(club_domains.txt_name(host), "TXT")] = [{"type": 16, "data": f'"{token}"'}]
 
 
 @override_settings(**CLOUDFLARE)
@@ -1296,6 +1304,12 @@ class DomainTests(ClubSiteCase):
         self.client.post(self.url, {"action": "check", "domain": domain.pk})
         domain.refresh_from_db()
         self.assertFalse(domain.verified)
+        self.assertIn("TXT record", domain.problem)
+
+        self.cloudflare.point(self.domain, self.site)
+        self.client.post(self.url, {"action": "check", "domain": domain.pk})
+        domain.refresh_from_db()
+        self.assertFalse(domain.verified)
         self.assertIn("certificate", domain.problem)
 
         self.cloudflare.status = "active"
@@ -1310,6 +1324,14 @@ class DomainTests(ClubSiteCase):
             self.get("/about/?x=1"), f"{scheme}://{self.domain}/about/?x=1", fetch_redirect_response=False
         )
         self.assertNotEqual(self.get("/sso/callback/").status_code, 302)
+        self.assertEqual(self.client.post(self.url, {"action": "check", "domain": "abc"}).status_code, 404)
+        # Once the domain points elsewhere, the subdomain stops sending visitors there.
+        from auctions import club_domains
+
+        self.cloudflare.dns[(self.domain, "A")] = [{"type": 1, "data": "203.0.113.9"}]
+        cache.delete(club_domains._points_key(self.domain))
+        self.assertEqual(self.get("/about/").status_code, 404)
+        self.assertEqual(self.get("/").status_code, 200)
 
         self.client.post(self.url, {"action": "remove", "domain": domain.pk})
         self.assertFalse(self.site.domains.exists())
@@ -1326,36 +1348,57 @@ class DomainTests(ClubSiteCase):
         self.assertFalse(club_domains.points_here(bare, fresh=True))
         self.cloudflare.dns[(bare, "A")] = []
         self.assertFalse(club_domains.points_here(bare, fresh=True))
+        # One IPv6 address elsewhere sends IPv6 browsers, and their sign-in codes, elsewhere.
+        self.cloudflare.dns[(bare, "A")] = list(self.cloudflare.dns[(TARGET, "A")])
+        self.cloudflare.dns[(bare, "AAAA")] = [{"type": 28, "data": "2001:db8::9"}]
+        self.assertFalse(club_domains.points_here(bare, fresh=True))
         with mock.patch.object(club_domains, "_lookup", return_value=None):
             self.assertIsNone(club_domains.points_here(bare, fresh=True))
+            self.assertIsNone(club_domains.points_here(bare))
 
     def test_the_steps_fit_the_clubs_dns_host(self):
         from auctions import club_domains
 
         bare = self.domain.removeprefix("www.")
+        proof = {"type": "TXT", "name": "_club-site", "value": club_domains.ownership_token(self.site)}
         self.cloudflare.dns[(bare, "NS")] = [{"type": 2, "data": "ns51.domaincontrol.com."}]
-        found = club_domains.steps(bare)
-        self.assertEqual((found["provider"], found["record"]), ("GoDaddy", None))
+        found = club_domains.steps(self.site, bare)
+        self.assertEqual((found["provider"], found["records"]), ("GoDaddy", [proof]))
         self.assertIn(f"www.{bare}", found["note"])
-        found = club_domains.steps(self.domain)
-        self.assertEqual(found["record"], {"type": "CNAME", "name": "www", "value": TARGET})
+        found = club_domains.steps(self.site, self.domain)
+        self.assertEqual(
+            found["records"],
+            [{"type": "CNAME", "name": "www", "value": TARGET}, {**proof, "name": "_club-site.www"}],
+        )
+        self.assertIn(TARGET, club_domains.steps_text(self.domain, found))
         other = f"{_label()}.example"
         self.cloudflare.dns[(other, "NS")] = [{"type": 2, "data": "ns1.someone.example."}]
-        self.assertEqual(club_domains.steps(other)["record"]["type"], "ALIAS")
+        self.assertEqual(club_domains.steps(self.site, other)["records"][0]["type"], "ALIAS")
         third = f"{_label()}.example"
         self.cloudflare.dns[(third, "NS")] = [{"type": 2, "data": "kim.ns.cloudflare.com."}]
-        found = club_domains.steps(f"www.{third}")
-        self.assertEqual((found["provider"], found["record"]["name"]), ("Cloudflare", "www"))
+        found = club_domains.steps(self.site, f"www.{third}")
+        self.assertEqual((found["provider"], found["records"][0]["name"]), ("Cloudflare", "www"))
         self.assertIn("DNS only", found["note"])
 
-    def test_a_domain_is_one_clubs(self):
+    def test_a_domain_is_its_owners(self):
         from auctions import club_domains
 
         other = ClubSite.objects.create(club=Club.objects.create(name=_label(), site_enabled=True), subdomain=_label())
-        self.assertFalse(club_domains.add(other, self.domain)[1])
+        self.assertNotEqual(club_domains.ownership_token(other), club_domains.ownership_token(self.site))
+        # Another club claimed it first but never proved it: the owner takes it over.
+        squatted, problem = club_domains.add(other, self.domain)
+        self.assertFalse(problem)
+        self.cloudflare.point(self.domain, self.site)
+        self.cloudflare.status = "active"
+        self.assertEqual(club_domains.check(squatted), "failed")
         domain, problem = club_domains.add(self.site, self.domain)
-        self.assertIsNone(domain)
-        self.assertIn("Another club", problem)
+        self.assertFalse(problem)
+        self.assertEqual((domain.pk, domain.site_id), (squatted.pk, self.site.pk))
+        self.assertEqual(club_domains.check(domain), "ok")
+        self.assertTrue(domain.is_primary)
+        # Once proved, nobody else can have it.
+        self.assertIn("Another club", club_domains.add(other, self.domain)[1])
+        self.assertFalse(club_domains.make_primary(club_domains.add(self.site, f"{_label()}.example")[0]))
         with override_settings(CLOUDFLARE_SAAS_API_TOKEN=""):
             self.assertIn("aren't set up", club_domains.add(self.site, f"{_label()}.example")[1])
         for n in range(club_domains.MAX_DOMAINS):
@@ -1374,11 +1417,15 @@ class DomainTests(ClubSiteCase):
         from post_office.models import Email
 
         from auctions import club_domains
+        from auctions.models import ClubSiteDomain
 
         domain, _ = club_domains.add(self.site, self.domain)
-        self.cloudflare.point(self.domain)
+        self.cloudflare.point(self.domain, self.site)
         self.cloudflare.status = "active"
         self.assertEqual(club_domains.check(domain), "ok")
+        # It worked for a long time before it moved.
+        ClubSiteDomain.objects.filter(pk=domain.pk).update(created_on=timezone.now() - timedelta(days=400))
+        domain.refresh_from_db()
         later = timezone.now() + timedelta(days=club_domains.RECHECK_DAYS + 1)
         self.cloudflare.dns[(self.domain, "A")] = [{"type": 1, "data": "203.0.113.9"}]
         club_domains.watch(later)
@@ -1391,6 +1438,9 @@ class DomainTests(ClubSiteCase):
         self.assertFalse(domain.verified)
         self.assertEqual(Email.objects.filter(subject__contains=self.domain).get().to, ["a@example.com"])
         self.assertFalse(club_sites.signs_in_here(self.domain))
+        # A month to fix it, counted from when it last worked, not from when it was added.
+        club_domains.watch(later + timedelta(days=2))
+        self.assertTrue(self.site.domains.exists())
 
     def test_the_watch_nudges_an_unpointed_domain_then_forgets_it(self):
         from datetime import timedelta
@@ -1415,12 +1465,12 @@ class DomainTests(ClubSiteCase):
     def test_an_agent_adds_checks_and_removes_a_domain(self):
         result = SkillTests.run_skill(self, "add_site_domain", {"domain": self.domain})
         self.assertNotIn("error", result, result)
-        self.assertEqual(result["record_to_add"]["value"], TARGET)
+        self.assertEqual(result["records_to_add"][0]["value"], TARGET)
         self.assertFalse(result["working"])
-        self.cloudflare.point(self.domain)
+        self.cloudflare.point(self.domain, self.site)
         self.cloudflare.status = "active"
         result = SkillTests.run_skill(self, "add_site_domain", {"domain": self.domain})
-        self.assertTrue(result["working"], result)
+        self.assertTrue(result["working"] and result["main"], result)
         listed = SkillTests.run_skill(self, "club_site", {})
         self.assertEqual(listed["domains"][0]["domain"], self.domain)
         self.assertIn("error", SkillTests.run_skill(self, "add_site_domain", {"domain": self.domain}, user=self.member))

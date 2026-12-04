@@ -3476,6 +3476,7 @@ class ClubSiteDomain(models.Model):
     #: What the last check found wrong, shown to the club; blank when it passed.
     problem = models.CharField(max_length=300, blank=True, default="")
     checked_on = models.DateTimeField(null=True, blank=True)
+    #: When a check last passed: a domain that hasn't for ``club_domains.FORGET_DAYS`` is dropped.
     verified_on = models.DateTimeField(null=True, blank=True)
     #: The last email about this domain, so the watch writes at most once a week.
     emailed_on = models.DateTimeField(null=True, blank=True)

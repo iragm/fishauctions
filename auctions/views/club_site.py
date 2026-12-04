@@ -643,7 +643,7 @@ class ClubSiteDomainsView(_SiteEditorMixin, View):
         domains = list(self.site.domains.order_by("-is_primary", "pk"))
         for domain in domains:
             if not domain.verified and club_domains.enabled():
-                domain.steps = club_domains.steps(domain.hostname)
+                domain.steps = club_domains.steps(self.site, domain.hostname)
                 domain.steps_text = club_domains.steps_text(domain.hostname, domain.steps)
         context = self._context(
             domains=domains,
@@ -661,7 +661,11 @@ class ClubSiteDomainsView(_SiteEditorMixin, View):
             elif club_domains.check(domain) == "ok":
                 messages.success(request, f"{domain.hostname} works.")
             return redirect("club_site_domains", slug=self.club.slug)
-        domain = get_object_or_404(ClubSiteDomain, site=self.site, pk=request.POST.get("domain") or 0)
+        try:
+            pk = int(request.POST.get("domain") or 0)
+        except ValueError:
+            raise Http404 from None
+        domain = get_object_or_404(ClubSiteDomain, site=self.site, pk=pk)
         if action == "remove":
             club_domains.remove(domain)
             messages.success(request, f"Removed {domain.hostname}.")

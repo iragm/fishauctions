@@ -1,8 +1,9 @@
 """A club website on the club's own domain: Cloudflare for SaaS, the DNS steps, and the checks that it still points here.
 
 A club adds a hostname; Cloudflare is told about it as a custom hostname on our zone, and the club points a
-CNAME at ``CLUB_SITE_CNAME_TARGET``. The domain answers (``club_sites.site_for_host``) once both are true:
-Cloudflare has its certificate, and DNS resolves it to the target. A bare domain can't hold a CNAME, so it
+CNAME at ``CLUB_SITE_CNAME_TARGET`` and adds a TXT record with its ``ownership_token`` (every club's domain
+points at the same target, so only the TXT says whose it is). The domain answers
+(``club_sites.site_for_host``) once all three hold, Cloudflare's certificate included. A bare domain can't hold a CNAME, so it
 needs its DNS host's flattening or ALIAS, or the club uses ``www`` and forwards the bare domain.
 
 Verified is not enough for sign-in. Whoever re-points a club's domain could otherwise collect the one-time
@@ -16,6 +17,8 @@ Nothing here raises on a network failure; a lookup that fails is "don't know", n
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import logging
 import re
 from datetime import timedelta
@@ -33,6 +36,9 @@ logger = logging.getLogger(__name__)
 API_URL = "https://api.cloudflare.com/client/v4/zones/{zone_id}/custom_hostnames"
 DOH_URL = "https://cloudflare-dns.com/dns-query"
 TIMEOUT = 10
+DNS_TIMEOUT = 4
+UNKNOWN_CACHE_SECONDS = 60
+TXT_PREFIX = "_club-site"
 MAX_DOMAINS = 4
 POINTS_CACHE_SECONDS = 300
 STEPS_CACHE_SECONDS = 3600
@@ -67,7 +73,7 @@ PROVIDERS = (
     (r"\.azure-dns\.", "Azure", False),
 )
 
-TYPE_A, TYPE_CNAME, TYPE_NS = 1, 5, 2
+TYPE_A, TYPE_NS, TYPE_CNAME, TYPE_TXT, TYPE_AAAA = 1, 2, 5, 16, 28
 
 
 def target() -> str:
@@ -153,7 +159,7 @@ def _lookup(name: str, record_type: str):
             DOH_URL,
             params={"name": name, "type": record_type},
             headers={"Accept": "application/dns-json"},
-            timeout=TIMEOUT,
+            timeout=DNS_TIMEOUT,
         )
         payload = response.json()
     except (requests.RequestException, ValueError):
@@ -175,8 +181,9 @@ def _points_key(host: str) -> str:
 def points_here(host: str, *, fresh: bool = False):
     """Whether ``host`` resolves to our target now: True, False, or None when DNS couldn't be asked.
 
-    A CNAME to the target is the plain case. A flattened bare domain shows only addresses, so those
-    must all be among the target's own.
+    A CNAME to the target is the plain case. A flattened bare domain shows only addresses, so every
+    IPv4 and IPv6 address must be among the target's own; one stray AAAA would send IPv6 browsers,
+    and their sign-in codes, elsewhere.
     """
     if not host or not target():
         return False
@@ -184,20 +191,44 @@ def points_here(host: str, *, fresh: bool = False):
     if not fresh:
         cached = cache.get(key)
         if cached is not None:
-            return bool(cached)
+            return None if cached == -1 else bool(cached)
+    found = _resolves_to_target(host)
+    cache.set(
+        key, -1 if found is None else int(found), UNKNOWN_CACHE_SECONDS if found is None else POINTS_CACHE_SECONDS
+    )
+    return found
+
+
+def _resolves_to_target(host: str):
     rows = _lookup(host, "A")
     if rows is None:
         return None
     if target() in _data(rows, TYPE_CNAME):
-        found = True
-    else:
-        addresses = _data(rows, TYPE_A)
-        ours = _lookup(target(), "A")
-        if ours is None:
-            return None
-        found = bool(addresses) and addresses <= _data(ours, TYPE_A)
-    cache.set(key, 1 if found else 0, POINTS_CACHE_SECONDS)
-    return found
+        return True
+    six = _lookup(host, "AAAA")
+    ours, ours_six = _lookup(target(), "A"), _lookup(target(), "AAAA")
+    if six is None or ours is None or ours_six is None:
+        return None
+    addresses = _data(rows, TYPE_A)
+    return bool(addresses) and addresses <= _data(ours, TYPE_A) and _data(six, TYPE_AAAA) <= _data(ours_six, TYPE_AAAA)
+
+
+def ownership_token(site) -> str:
+    """What the club puts in a TXT record to show a domain is its own; the same for all its domains."""
+    digest = hmac.new(settings.SECRET_KEY.encode(), f"club-site-domain:{site.pk}".encode(), hashlib.sha256)
+    return digest.hexdigest()[:32]
+
+
+def txt_name(hostname: str) -> str:
+    return f"{TXT_PREFIX}.{hostname}"
+
+
+def owns(site, hostname: str):
+    """Whether the TXT record proving the club owns ``hostname`` is there: True, False or None."""
+    rows = _lookup(txt_name(hostname), "TXT")
+    if rows is None:
+        return None
+    return ownership_token(site) in {value.strip('"') for value in _data(rows, TYPE_TXT)}
 
 
 def _zone_of(host: str):
@@ -223,9 +254,9 @@ def provider_for(servers) -> tuple[str, bool | None]:
     return "", None
 
 
-def steps(hostname: str) -> dict:
-    """What to add at the club's DNS host for ``hostname``: the record, the host, and a line when it's a bare domain."""
-    key = f"club-domain-steps:{hostname}"
+def steps(site, hostname: str) -> dict:
+    """What to add at the club's DNS host for ``hostname``: the records, the host, and a line for a bare domain."""
+    key = f"club-domain-steps:{site.pk}:{hostname}"
     found = cache.get(key)
     if found:
         return found
@@ -234,20 +265,22 @@ def steps(hostname: str) -> dict:
     bare = hostname == zone
     name = "@" if bare else hostname[: -len(zone) - 1]
     note = ""
-    record = {"type": "CNAME", "name": name, "value": target()}
+    point = {"type": "CNAME", "name": name, "value": target()}
     if bare and flattens is False:
-        record = None
+        point = None
         note = (
             f"{provider} can't point a bare domain at a name: add www.{zone} instead, and forward {zone} to it there."
         )
     elif bare and flattens is None:
-        record["type"] = "ALIAS"
+        point["type"] = "ALIAS"
         note = f"Use ALIAS, ANAME or CNAME flattening if your DNS host has it; if not, add www.{zone} instead and forward {zone} to it."
     elif provider == "Cloudflare":
         note = "Set it to DNS only (grey cloud)."
-    found = {"zone": zone, "provider": provider, "record": record, "note": note}
-    if servers:
-        cache.set(key, found, STEPS_CACHE_SECONDS)
+    proof = {"type": "TXT", "name": txt_name(hostname)[: -len(zone) - 1], "value": ownership_token(site)}
+    records = [point, proof] if point else [proof]
+    found = {"zone": zone, "provider": provider, "records": records, "note": note}
+    # Without nameservers the lookup failed or the domain doesn't exist yet: ask again soon, not every load.
+    cache.set(key, found, STEPS_CACHE_SECONDS if servers else UNKNOWN_CACHE_SECONDS)
     return found
 
 
@@ -256,9 +289,8 @@ def steps_text(hostname: str, found: dict) -> str:
     lines = [f"Please point {hostname} at our club's new website."]
     if found.get("provider"):
         lines.append(f"Its DNS is at {found['provider']}.")
-    record = found.get("record")
-    if record:
-        lines.append(f"Add a DNS record: type {record['type']}, name {record['name']}, value {record['value']}.")
+    for record in found.get("records") or []:
+        lines.append(f"Add a DNS record: type {record['type']}, name {record['name']}, value {record['value']}")
     if found.get("note"):
         lines.append(found["note"])
     return "\n".join(lines)
@@ -267,25 +299,36 @@ def steps_text(hostname: str, found: dict) -> str:
 # ------------------------------------------------------------------------------------------------ the club's domains
 
 
-def add(site, raw: str, *, primary: bool = False):
-    """``(domain, problem)``: a new pending domain for the site, registered with Cloudflare."""
+def add(site, raw: str):
+    """``(domain, problem)``: a new pending domain for the site, registered with Cloudflare.
+
+    A domain another club added but never proved is taken over: proof is a TXT record only the
+    domain's owner can set, so an unproven claim holds nothing worth keeping, and keeping it would let
+    any club squat on another's domain.
+    """
     from . import club_sites
     from .models import ClubSiteDomain
 
     hostname, problem = club_sites.normalize_hostname(raw)
     if problem:
         return None, problem
-    existing = ClubSiteDomain.objects.filter(hostname=hostname).first()
-    if existing and existing.site_id == site.pk:
-        if primary:
-            make_primary(existing)
-        return existing, ""
-    if existing:
-        return None, "Another club's website already uses that domain."
     if not enabled():
         return None, "Club domains aren't set up on this site yet."
+    existing = ClubSiteDomain.objects.filter(hostname=hostname).first()
+    if existing and existing.site_id == site.pk:
+        return existing, ""
+    if existing and existing.verified:
+        return None, "Another club's website already uses that domain."
     if site.domains.count() >= MAX_DOMAINS:
         return None, f"A website can have {MAX_DOMAINS} domains. Remove one first."
+    if existing:
+        claimed = ClubSiteDomain.objects.filter(pk=existing.pk, verified=False).update(
+            site=site, is_primary=False, problem="", checked_on=None, verified_on=None, emailed_on=None
+        )
+        if not claimed:
+            return None, "Another club's website already uses that domain."
+        existing.refresh_from_db()
+        return existing, ""
     try:
         with transaction.atomic():
             domain = ClubSiteDomain.objects.create(site=site, hostname=hostname, is_primary=False)
@@ -297,18 +340,27 @@ def add(site, raw: str, *, primary: bool = False):
         return None, problem
     domain.cloudflare_id = cloudflare_id
     domain.save(update_fields=["cloudflare_id"])
-    if primary or not site.domains.filter(is_primary=True).exists():
-        make_primary(domain)
     return domain, ""
 
 
-def make_primary(domain) -> None:
+def make_primary(domain) -> bool:
+    """Make a working domain the site's main address. False for one that doesn't work yet."""
     from . import club_sites
 
+    if not domain.verified:
+        return False
     domain.site.domains.exclude(pk=domain.pk).update(is_primary=False)
     domain.is_primary = True
     domain.save(update_fields=["is_primary"])
     club_sites.forget_site(domain.site)
+    return True
+
+
+def _main_if_none(site) -> None:
+    if not site.domains.filter(verified=True, is_primary=True).exists():
+        following = site.domains.filter(verified=True).order_by("pk").first()
+        if following:
+            make_primary(following)
 
 
 def remove(domain) -> None:
@@ -317,18 +369,14 @@ def remove(domain) -> None:
     site = domain.site
     club_sites.forget_site(site)
     cloudflare_id = domain.cloudflare_id
-    was_primary = domain.is_primary
     domain.delete()
     cache.delete(_points_key(domain.hostname))
     _delete(cloudflare_id)
-    if was_primary:
-        following = site.domains.order_by("-verified", "pk").first()
-        if following:
-            make_primary(following)
+    _main_if_none(site)
 
 
 def check(domain) -> str:
-    """Ask Cloudflare and DNS about a domain now, and verify it if both agree.
+    """Ask Cloudflare and DNS about a domain now, and verify it if all agree.
 
     Returns ``ok``, ``failed`` or ``unknown`` (a lookup that didn't answer). Never takes a verified domain
     off: the editor's button would otherwise let one DNS hiccup take a working site down. ``watch`` does.
@@ -351,7 +399,8 @@ def check(domain) -> str:
     if result is None:
         return "unknown"
     pointed = points_here(domain.hostname, fresh=True)
-    if pointed is None:
+    proven = owns(domain.site, domain.hostname)
+    if pointed is None or proven is None:
         return "unknown"
     if not pointed:
         problem = (
@@ -359,19 +408,25 @@ def check(domain) -> str:
             if domain.verified
             else f"{domain.hostname} doesn't point here yet."
         )
+    elif not proven:
+        problem = f"The TXT record at {txt_name(domain.hostname)} is missing."
     else:
         problem = _cloudflare_problem(result)
     now = timezone.now()
     domain.problem = problem[:300]
     domain.checked_on = now
     fields = ["problem", "checked_on"]
-    if not problem and not domain.verified:
-        domain.verified = True
+    if not problem:
         domain.verified_on = now
-        fields += ["verified", "verified_on"]
+        fields.append("verified_on")
+        if not domain.verified:
+            domain.verified = True
+            fields.append("verified")
     domain.save(update_fields=fields)
     if "verified" in fields:
         club_sites.forget_site(domain.site)
+        _main_if_none(domain.site)
+        domain.refresh_from_db(fields=["is_primary"])
     return "failed" if problem else "ok"
 
 
@@ -382,6 +437,8 @@ def unverify(domain) -> None:
     domain.save(update_fields=["verified"])
     cache.delete(_points_key(domain.hostname))
     club_sites.forget_site(domain.site)
+    if domain.is_primary:
+        _main_if_none(domain.site)
 
 
 # ------------------------------------------------------------------------------------------------ the weekly watch
@@ -405,24 +462,25 @@ def admin_addresses(club) -> list[str]:
 
 
 def _email(domain, subject: str, lines: list[str]) -> None:
+    """One message to each of the club's addresses, so none of them sees the others."""
     from post_office import mail
 
     from .club_sites import site_domain
 
     club = domain.site.club
-    to = admin_addresses(club)
-    if not to:
-        return
     page = reverse("club_site_domains", kwargs={"slug": club.slug})
     scheme = "http" if settings.DEBUG else "https"
-    lines = [*lines, "", f"{scheme}://{site_domain()}{page}"]
-    try:
-        mail.send(to, settings.DEFAULT_FROM_EMAIL, subject=subject, message="\n".join(lines))
-    except Exception:
-        logger.exception("Could not queue the domain email for %s", domain.hostname)
-        return
-    domain.emailed_on = timezone.now()
-    domain.save(update_fields=["emailed_on"])
+    message = "\n".join([*lines, "", f"{scheme}://{site_domain()}{page}"])
+    sent = False
+    for address in admin_addresses(club):
+        try:
+            mail.send([address], settings.DEFAULT_FROM_EMAIL, subject=subject, message=message)
+            sent = True
+        except Exception:
+            logger.exception("Could not queue the domain email for %s", domain.hostname)
+    if sent:
+        domain.emailed_on = timezone.now()
+        domain.save(update_fields=["emailed_on"])
 
 
 def _due_an_email(domain, now) -> bool:
@@ -430,7 +488,14 @@ def _due_an_email(domain, now) -> bool:
 
 
 def watch(now=None) -> dict:
-    """Run daily: check what's due, take moved domains off, nudge unpointed ones, forget abandoned ones."""
+    """Run daily: check what's due, take moved domains off, nudge unpointed ones, forget abandoned ones.
+
+    The stalest first, and one domain's failure never stops the rest, so a run cut short by its time
+    limit picks up tomorrow where it stopped.
+    """
+    from celery.exceptions import SoftTimeLimitExceeded
+    from django.db.models import F
+
     from .models import ClubSiteDomain
 
     counts = {"checked": 0, "verified": 0, "unverified": 0, "nudged": 0, "forgotten": 0}
@@ -438,44 +503,57 @@ def watch(now=None) -> dict:
         return counts
     now = now or timezone.now()
     domains = ClubSiteDomain.objects.select_related("site__club").filter(site__club__site_enabled=True)
-    for domain in domains.order_by("pk"):
-        if domain.verified:
-            due = domain.problem or domain.checked_on is None or now - domain.checked_on > timedelta(days=RECHECK_DAYS)
-            if not due:
-                continue
-            had_problem = bool(domain.problem)
-            outcome = check(domain)
-            counts["checked"] += 1
-            if outcome == "failed" and had_problem:
-                unverify(domain)
-                counts["unverified"] += 1
-                _email(
-                    domain,
-                    f"{domain.hostname} no longer points to your club's website",
-                    [
-                        f"{domain.hostname} stopped pointing here, so it no longer shows your club's website. {domain.problem}"
-                    ],
-                )
-            continue
-        last_good = domain.verified_on or domain.created_on
-        if now - last_good > timedelta(days=FORGET_DAYS):
-            remove(domain)
-            counts["forgotten"] += 1
-            continue
+    for domain in domains.order_by(F("checked_on").asc(nulls_first=True), "pk"):
+        try:
+            _watch_one(domain, now, counts)
+        except SoftTimeLimitExceeded:
+            raise
+        except Exception:
+            logger.exception("Watching club domain %s failed", domain.hostname)
+    return counts
+
+
+def _watch_one(domain, now, counts) -> None:
+    if domain.verified:
+        due = domain.problem or domain.checked_on is None or now - domain.checked_on > timedelta(days=RECHECK_DAYS)
+        if not due:
+            return
+        had_problem = bool(domain.problem)
         outcome = check(domain)
         counts["checked"] += 1
-        if outcome == "ok":
-            counts["verified"] += 1
-        elif (
-            outcome == "failed"
-            and now - domain.created_on > timedelta(days=NUDGE_AFTER_DAYS)
-            and _due_an_email(domain, now)
-        ):
-            found = steps(domain.hostname)
+        if outcome == "failed" and had_problem:
+            unverify(domain)
+            counts["unverified"] += 1
             _email(
                 domain,
-                f"{domain.hostname} isn't pointing to your club's website yet",
-                [steps_text(domain.hostname, found), "", f"Without it, it's removed after {FORGET_DAYS} days."],
+                f"{domain.hostname} no longer points to your club's website",
+                [
+                    f"{domain.problem} It no longer shows your club's website.",
+                    "",
+                    f"Without it, it's removed after {FORGET_DAYS} days.",
+                ],
             )
-            counts["nudged"] += 1
-    return counts
+        return
+    # Counted from when it last worked, or was added: a domain that worked for years and just moved
+    # gets the same month as a new one.
+    last_good = domain.verified_on or domain.created_on
+    if now - last_good > timedelta(days=FORGET_DAYS):
+        remove(domain)
+        counts["forgotten"] += 1
+        return
+    outcome = check(domain)
+    counts["checked"] += 1
+    if outcome == "ok":
+        counts["verified"] += 1
+    elif (
+        outcome == "failed"
+        and now - domain.created_on > timedelta(days=NUDGE_AFTER_DAYS)
+        and _due_an_email(domain, now)
+    ):
+        found = steps(domain.site, domain.hostname)
+        _email(
+            domain,
+            f"{domain.hostname} isn't pointing to your club's website yet",
+            [steps_text(domain.hostname, found), "", f"Without it, it's removed after {FORGET_DAYS} days."],
+        )
+        counts["nudged"] += 1
