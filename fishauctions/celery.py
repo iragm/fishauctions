@@ -75,6 +75,11 @@ app.conf.beat_schedule = {
         "task": "auctions.tasks.purge_square_offsite_payments",
         "schedule": 86400.0,  # Run every 24 hours
     },
+    # Club websites' own domains: re-checked weekly, nudged, dropped (auctions/club_domains.py).
+    "watch_club_domains": {
+        "task": "auctions.tasks.watch_club_domains",
+        "schedule": 86400.0,  # Run every 24 hours
+    },
     # Answers sent through club website forms (auctions/site_forms.py) past retention.
     "purge_site_form_answers": {
         "task": "auctions.tasks.purge_site_form_answers",

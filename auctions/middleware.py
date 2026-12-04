@@ -6,6 +6,7 @@ import logging
 import time
 
 from django.conf import settings
+from django.http import HttpResponseRedirect
 from django.utils.cache import add_never_cache_headers
 
 from auctions.crawlers import is_crawler
@@ -242,4 +243,13 @@ class ClubSiteHostMiddleware:
                 request.get_host = lambda: raw
                 request.club_site = site
                 request.urlconf = "auctions.club_site_urls"
+                primary = club_sites.primary_host(site)
+                # Its other hosts send a visitor to its own domain while that still points here (checked
+                # live, cached), so a domain that moved never takes the site's visitors with it.
+                if primary and host != primary and request.method in ("GET", "HEAD"):
+                    from auctions import club_domains
+
+                    if not request.path.startswith("/sso/") and club_domains.points_here(primary) is True:
+                        scheme = "http" if settings.DEBUG else "https"
+                        return HttpResponseRedirect(f"{scheme}://{primary}{request.get_full_path()}")
         return self.get_response(request)

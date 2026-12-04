@@ -2257,6 +2257,7 @@ class DriftTests(PaletteAssistTestCase):
         "remove_site_officer": "save_site_officer",
         "remove_site_menu_link": "save_site_menu_link",
         "remove_site_form": "save_site_form",
+        "remove_site_domain": "add_site_domain",
     }
 
     def test_every_mcp_only_write_is_still_reachable_as_a_page(self):

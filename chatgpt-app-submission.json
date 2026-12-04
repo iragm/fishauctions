@@ -164,6 +164,18 @@
         "destructive_justification": "It deletes nothing and takes no payment, and whatever it adds or changes can be corrected afterwards, on the website or with another tool here."
       }
     },
+    "add_site_domain": {
+      "annotations": {
+        "readOnlyHint": false,
+        "openWorldHint": false,
+        "destructiveHint": false
+      },
+      "justifications": {
+        "read_only_justification": "Changes data on this site: put a club's website on the club's own domain, like www.example.org, or check one already added.",
+        "open_world_justification": "Stays inside this site's own auctions and clubs, scoped to what the signed-in user may already see or do there.",
+        "destructive_justification": "It deletes nothing and takes no payment, and whatever it adds or changes can be corrected afterwards, on the website or with another tool here."
+      }
+    },
     "add_species": {
       "annotations": {
         "readOnlyHint": false,
@@ -1156,6 +1168,18 @@
         "read_only_justification": "Changes data on this site: take one option off an auction's custom random field.",
         "open_world_justification": "Stays inside this site's own auctions and clubs, scoped to what the signed-in user may already see or do there.",
         "destructive_justification": "It deletes one option from an auction's custom random field and overwrites that value on every lot that had it with one of the remaining options."
+      }
+    },
+    "remove_site_domain": {
+      "annotations": {
+        "readOnlyHint": false,
+        "openWorldHint": false,
+        "destructiveHint": true
+      },
+      "justifications": {
+        "read_only_justification": "Changes data on this site: take a domain off a club's website; it stops showing the website.",
+        "open_world_justification": "Stays inside this site's own auctions and clubs, scoped to what the signed-in user may already see or do there.",
+        "destructive_justification": "It takes a domain off a club's website, so the website stops showing there."
       }
     },
     "remove_site_form": {

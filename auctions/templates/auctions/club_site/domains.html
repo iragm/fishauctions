@@ -1,0 +1,45 @@
+{% extends "base.html" %}
+{% block title %}Domains &mdash; {{ club.name }}{% endblock %}
+{% block content %}
+<h4>Your own domain</h4>
+{% if ready %}
+<form method="post" class="card mb-3">
+  <div class="card-body">
+    {% csrf_token %}<input type="hidden" name="action" value="add">
+    <label for="domain-hostname" class="form-label">Domain</label>
+    <div class="input-group">
+      <input type="text" name="hostname" id="domain-hostname" class="form-control" placeholder="www.example.org" required>
+      <button type="submit" class="btn btn-success text-dark">Add</button>
+    </div>
+  </div>
+</form>
+{% else %}
+<p class="text-muted">Your website is at {{ subdomain_url }}.</p>
+{% endif %}
+{% for domain in domains %}
+<div class="card mb-3"><div class="card-body">
+  <div class="d-flex flex-wrap justify-content-between align-items-center gap-2">
+    <div><strong>{{ domain.hostname }}</strong>
+      {% if domain.verified %}<span class="badge text-bg-success">Working</span>{% else %}<span class="badge text-bg-secondary">Not pointed here yet</span>{% endif %}
+      {% if domain.is_primary %}<span class="badge text-bg-primary">Main</span>{% endif %}
+    </div>
+    <form method="post" class="d-flex gap-2">{% csrf_token %}<input type="hidden" name="domain" value="{{ domain.pk }}">
+      <button type="submit" name="action" value="check" class="btn btn-sm btn-primary">Check</button>
+      {% if domain.verified and not domain.is_primary %}<button type="submit" name="action" value="primary" class="btn btn-sm btn-secondary">Make main</button>{% endif %}
+      <button type="submit" name="action" value="remove" class="btn btn-sm btn-danger" data-confirm="It stops showing your website." data-confirm-title="Remove {{ domain.hostname }}?" data-confirm-ok="Remove">Remove</button>
+    </form>
+  </div>
+  {% if domain.problem %}<div class="text-warning small mt-2">{{ domain.problem }}</div>{% endif %}
+  {% if domain.steps %}
+  <div class="mt-2">
+    {% if domain.steps.provider %}<div class="small text-muted">DNS at {{ domain.steps.provider }}</div>{% endif %}
+    <table class="table table-sm mb-1"><thead><tr><th>Type</th><th>Name</th><th>Value</th></tr></thead>
+      <tbody>{% for record in domain.steps.records %}<tr><td>{{ record.type }}</td><td><code>{{ record.name }}</code></td><td><code>{{ record.value }}</code></td></tr>{% endfor %}</tbody></table>
+    {% if domain.steps.note %}<div class="small">{{ domain.steps.note }}</div>{% endif %}
+    <a class="small" href="mailto:?subject={{ domain.hostname|urlencode }}&amp;body={{ domain.steps_text|urlencode }}">Email these steps</a>
+  </div>
+  {% endif %}
+</div></div>
+{% endfor %}
+<a href="{% url 'club_site' club.slug %}" class="btn btn-secondary">Back to the website</a>
+{% endblock %}
