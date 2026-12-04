@@ -26,7 +26,7 @@ from django.utils import timezone
 from django.utils.http import url_has_allowed_host_and_scheme
 from django.views import View
 
-from auctions import club_domains, club_sites, site_forms, site_import
+from auctions import club_domains, club_mail, club_sites, site_forms, site_import
 from auctions.client_ip import rate_limit_address
 from auctions.club_site_forms import (
     ClubSiteForm,
@@ -71,6 +71,7 @@ __all__ = [
     "ClubSitePageView",
     "ClubSiteView",
     "club_site_authorize",
+    "club_site_confirm",
     "club_site_page",
     "club_site_robots",
     "club_site_sso_callback",
@@ -153,7 +154,8 @@ def _form_context(request, site_form, visitor):
         "visitor_form": visitor,
         "form_closed": closed,
         "form_sent": sent,
-        "form_thanks": site_form.thanks or "Thanks, it's sent.",
+        "form_thanks": site_form.thanks
+        or ("Check your email to confirm." if site_form.kind == SiteForm.KIND_MAILING else "Thanks, it's sent."),
         "needs_sign_in": site_form.kind == SiteForm.KIND_JOIN and not request.user.is_authenticated,
         "sign_in_url": f"{reverse('account_login')}?{urlencode({'next': request.path})}",
         "honeypot": site_forms.HONEYPOT,
@@ -235,6 +237,19 @@ def _may_see(request, site, page) -> bool:
     if club_sites.can_edit(request.user, site.club):
         return True
     return page.published and (not page.members_only or club_sites.is_member(site.club, request.user))
+
+
+def club_site_confirm(request, token):
+    """A mailing-list sign-up's confirmation link: a button, so a mail scanner opening it confirms nothing."""
+    site = _club_site_or_404(request)
+    done = False
+    if request.method == "POST":
+        submission = site_forms.confirm(token)
+        if submission is None or submission.form.site_id != site.pk:
+            raise Http404
+        done = True
+    context = {**_chrome(request, site, False), "done": done}
+    return render(request, "auctions/club_site/confirm.html", context)
 
 
 def club_site_to_main_site(request, rest):
@@ -645,9 +660,12 @@ class ClubSiteDomainsView(_SiteEditorMixin, View):
             if not domain.verified and club_domains.enabled():
                 domain.steps = club_domains.steps(self.site, domain.hostname)
                 domain.steps_text = club_domains.steps_text(domain.hostname, domain.steps)
+            if domain.forward_email and not domain.mail_ready:
+                domain.mail_steps = club_mail.steps(domain)
         context = self._context(
             domains=domains,
             ready=club_domains.enabled(),
+            mail_ready=club_mail.enabled(),
             subdomain_url=f"{self.site.subdomain}.{club_sites.site_domain()}",
         )
         return render(request, "auctions/club_site/domains.html", context)
@@ -671,7 +689,15 @@ class ClubSiteDomainsView(_SiteEditorMixin, View):
             messages.success(request, f"Removed {domain.hostname}.")
         elif action == "primary":
             club_domains.make_primary(domain)
+        elif action == "forward":
+            problem = club_mail.start(domain, request.POST.get("forward_to"))
+            if problem:
+                messages.error(request, problem)
+        elif action == "stop_forward":
+            club_mail.stop(domain)
         else:
+            if domain.forward_email:
+                club_mail.check(domain)
             outcome = club_domains.check(domain)
             if outcome == "ok":
                 messages.success(request, f"{domain.hostname} works.")

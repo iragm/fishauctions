@@ -1,0 +1,7 @@
+{% extends "auctions/club_site/base.html" %}
+{% block title %}{{ club.name }}{% endblock %}
+{% block content %}
+{% if done %}<p>You're on the list.</p>{% else %}
+<form method="post">{% csrf_token %}<button type="submit" class="site-button">Confirm</button></form>
+{% endif %}
+{% endblock %}

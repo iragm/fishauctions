@@ -22,6 +22,7 @@ urlpatterns = [
     ),
     path("a/", include("fishauctions.urls")),
     path("sso/callback/", club_site.club_site_sso_callback, name="club_site_sso_callback"),
+    path("sso/confirm/<str:token>/", club_site.club_site_confirm, name="club_site_confirm"),
     path("robots.txt", club_site.club_site_robots, name="club_site_robots"),
     path("", club_site.club_site_page, name="club_site_home"),
     re_path(r"^(?P<path>.+)$", club_site.club_site_page, name="club_site_page"),

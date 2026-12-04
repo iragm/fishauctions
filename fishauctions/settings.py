@@ -599,6 +599,9 @@ CLOUDFLARE_CACHE_PURGE_API_TOKEN = os.environ.get("CLOUDFLARE_CACHE_PURGE_API_TO
 # the zone that clubs point a CNAME at. Either unset hides custom domains; subdomains still work.
 CLOUDFLARE_SAAS_API_TOKEN = os.environ.get("CLOUDFLARE_SAAS_API_TOKEN", "")
 CLUB_SITE_CNAME_TARGET = os.environ.get("CLUB_SITE_CNAME_TARGET", "").strip().strip(".").lower()
+# Forwarding mail sent to a club's own domain (auctions/club_mail.py): the SES region that receives it,
+# where the ses-inbound-router Lambda runs. Unset hides forwarding.
+CLUB_MAIL_REGION = os.environ.get("CLUB_MAIL_REGION", "").strip()
 
 SECURE_REFERRER_POLICY = "strict-origin-when-cross-origin"
 

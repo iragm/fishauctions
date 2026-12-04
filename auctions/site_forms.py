@@ -8,9 +8,11 @@ answer depends on the form's kind:
   sends them to pay dues if the club charges them.
 - event sign-up: kept, emailed to the club, refused once ``capacity`` is reached; with a ``price`` it opens
   an invoice the view sends them to pay.
-- mailing list: kept once per address, emailed to nobody. Syncing it to Mailchimp or Brevo comes later.
+- mailing list: kept once per address. The address gets one email asking it to confirm; once it does,
+  it joins the club's Mailchimp or Brevo list (``confirm``, ``add_to_list``) if the club has one.
 
-Nothing is ever emailed to the address a visitor typed, so a form can't be used to send mail to strangers.
+Nothing else is ever emailed to the address a visitor typed, and the confirmation carries nothing the
+visitor wrote, so a form can't be used to send mail to strangers.
 Answers are deleted ``KEEP_DAYS`` after they arrive (``purge_old``, daily).
 """
 
@@ -37,6 +39,10 @@ MAX_NOTIFY = 5
 #: Minutes an unpaid event sign-up holds its place while the person pays.
 HOLD_MINUTES = 30
 HONEYPOT = "website_address"
+CONFIRM_SALT = "site-mailing-confirm"
+CONFIRM_DAYS = 14
+CONFIRMS_PER_DAY = 100
+LIST_TAG = "Website sign-up"
 
 
 def choices_of(field) -> list[str]:
@@ -235,8 +241,16 @@ def submit(site_form, visitor: VisitorForm, user=None):
             msg = "It's full."
             raise Refused(msg)
         if site_form.kind == SiteForm.KIND_MAILING:
+            if _confirms_sent(site_form.site) >= CONFIRMS_PER_DAY:
+                msg = "Sign-ups are paused for today. Try again tomorrow."
+                raise Refused(msg)
             existing = site_form.submissions.filter(email__iexact=email).first()
             if existing:
+                # Asked again: send the link again, at most once a day for one address.
+                if not existing.confirmed_on and cache.add(
+                    f"site-confirm-again:{existing.pk}:{existing.created_on.timestamp()}", 1, 86400
+                ):
+                    transaction.on_commit(lambda: _ask_to_confirm(existing.pk))
                 return existing
         member = None
         if site_form.kind == SiteForm.KIND_JOIN:
@@ -285,9 +299,145 @@ def submit(site_form, visitor: VisitorForm, user=None):
             member=member,
             invoice=invoice,
         )
-        if site_form.kind != SiteForm.KIND_MAILING:
+        if site_form.kind == SiteForm.KIND_MAILING:
+            transaction.on_commit(lambda: _ask_to_confirm(submission.pk))
+        else:
             transaction.on_commit(lambda: _tell_the_club(submission.pk))
     return submission
+
+
+def _confirms_key(site) -> str:
+    return f"site-confirm-sends:{site.pk}:{site.subdomain}:{timezone.now().date()}"
+
+
+def _confirms_sent(site) -> int:
+    return int(cache.get(_confirms_key(site)) or 0)
+
+
+def confirm_token(submission) -> str:
+    from django.core import signing
+
+    return signing.dumps(submission.pk, salt=CONFIRM_SALT)
+
+
+def _ask_to_confirm(submission_pk: int) -> None:
+    """The one email a mailing-list sign-up sends to the address typed: a link, and the club's name."""
+    from django.urls import reverse
+    from post_office import mail
+
+    from . import club_sites
+    from .email_routing import sender_with_display_name
+    from .models import SiteFormSubmission
+
+    submission = SiteFormSubmission.objects.select_related("form__site__club").filter(pk=submission_pk).first()
+    if submission is None or submission.confirmed_on:
+        return
+    site = submission.form.site
+    club = site.club
+    # A ceiling on what one site's forms can send to typed-in addresses, whatever a bot does.
+    key = _confirms_key(site)
+    cache.add(key, 0, 86400)
+    if cache.incr(key) > CONFIRMS_PER_DAY:
+        logger.warning("Website %s hit its daily mailing-list confirmation limit", site.pk)
+        return
+    path = reverse("club_site_confirm", kwargs={"token": confirm_token(submission)}, urlconf="auctions.club_site_urls")
+    link = club_sites.site_url(site).rstrip("/") + path
+    try:
+        mail.send(
+            [submission.email],
+            sender_with_display_name(club.name, parseaddr(settings.DEFAULT_FROM_EMAIL)[1]),
+            subject=f"Confirm {club.name} emails"[:200],
+            message=f"Confirm you'd like emails from {club.name}:\n\n{link}\n\nIf you didn't ask, ignore this.",
+        )
+    except Exception:
+        logger.exception("Could not queue the mailing-list confirmation for submission %s", submission_pk)
+
+
+def confirm(token: str):
+    """The sign-up a confirmation link names, now confirmed and on its way to the club's list; or None."""
+    from django.core import signing
+
+    from .models import SiteFormSubmission
+
+    try:
+        pk = signing.loads(token or "", salt=CONFIRM_SALT, max_age=CONFIRM_DAYS * 86400)
+    except signing.BadSignature:
+        return None
+    submission = SiteFormSubmission.objects.select_related("form__site__club").filter(pk=pk).first()
+    if submission is None:
+        return None
+    if not submission.confirmed_on:
+        updated = SiteFormSubmission.objects.filter(pk=pk, confirmed_on__isnull=True).update(
+            confirmed_on=timezone.now()
+        )
+        if updated:
+            from .tasks import add_site_signup_to_list
+
+            transaction.on_commit(lambda: add_site_signup_to_list.delay(pk))
+        submission.refresh_from_db()
+    return submission
+
+
+def add_to_list(submission) -> str:
+    """Put a confirmed sign-up on the club's Mailchimp audience or Brevo list. Returns where it went.
+
+    Someone already on the list keeps their status there: an address that unsubscribed stays unsubscribed.
+    """
+    from . import brevo, mailchimp
+    from .models import ClubMember
+
+    if not submission.confirmed_on:
+        return ""
+    club = submission.form.site.club
+    # A member who asked the club not to write keeps that, whatever a form says later.
+    opted_out = ClubMember.objects.filter(
+        club=club,
+        email__iexact=submission.email,
+        is_deleted=False,
+        contact_status__in=("non_essential", "do_not_contact"),
+    )
+    if opted_out.exists():
+        return ""
+    first, _, last = (submission.name or "").strip().partition(" ")
+    names = {key: value[:100] for key, value in (("FNAME", first), ("LNAME", last.strip())) if value}
+    if club.mailchimp_connected:
+        client = mailchimp.get_client(club)
+        if client:
+            from mailchimp_marketing.api_client import ApiClientError
+
+            list_id = club.mailchimp_audience_id
+            digest = mailchimp.subscriber_hash(submission.email)
+            try:
+                client.lists.get_list_member(list_id, digest)
+                known = True
+            except ApiClientError as exc:
+                if getattr(exc, "status_code", None) != 404:
+                    raise
+                known = False
+            body = {"email_address": submission.email, "status_if_new": "subscribed"}
+            if not known and names:
+                # Someone already on the list keeps their status and the name the club has for them.
+                body["merge_fields"] = names
+            client.lists.set_list_member(list_id, digest, body)
+            client.lists.update_list_member_tags(list_id, digest, {"tags": [{"name": LIST_TAG, "status": "active"}]})
+            return "mailchimp"
+    if club.brevo_connected:
+        client = brevo.get_client(club)
+        if client:
+            list_id = int(club.brevo_list_id)
+            attributes = {{"FNAME": "FIRSTNAME", "LNAME": "LASTNAME"}[key]: value for key, value in names.items()}
+            body = {"email": submission.email, "attributes": attributes, "listIds": [list_id], "updateEnabled": False}
+            try:
+                client.request("POST", "/contacts", json_body=body)
+            except brevo.BrevoApiError as exc:
+                if exc.status_code != 400:
+                    raise
+                # Already a contact: onto the list, keeping its name and any block it has.
+                client.request(
+                    "POST", f"/contacts/lists/{list_id}/contacts/add", json_body={"emails": [submission.email]}
+                )
+            return "brevo"
+    return ""
 
 
 def _tell_the_club(submission_pk: int) -> None:

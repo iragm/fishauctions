@@ -3480,6 +3480,13 @@ class ClubSiteDomain(models.Model):
     verified_on = models.DateTimeField(null=True, blank=True)
     #: The last email about this domain, so the watch writes at most once a week.
     emailed_on = models.DateTimeField(null=True, blank=True)
+    #: Mail to any address at this domain goes to ``forward_to`` (``auctions/club_mail.py``), once
+    #: ``mail_ready``: SES receives for it and its MX points there.
+    forward_email = models.BooleanField(default=False)
+    #: The domain mail is addressed to: the bare domain (``www`` is a CNAME, which can't have an MX).
+    mail_hostname = models.CharField(max_length=253, blank=True, default="", db_index=True)
+    forward_to = models.CharField(max_length=255, blank=True, default="")
+    mail_ready = models.BooleanField(default=False)
 
     def __str__(self):
         return self.hostname
@@ -3672,6 +3679,8 @@ class SiteFormSubmission(models.Model):
         "Invoice", null=True, blank=True, on_delete=models.SET_NULL, related_name="site_form_submissions"
     )
     created_on = models.DateTimeField(auto_now_add=True, db_index=True)
+    #: A mailing-list sign-up joins the club's list only once its address confirms (``site_forms.confirm``).
+    confirmed_on = models.DateTimeField(null=True, blank=True)
 
     class Meta:
         ordering = ("-created_on", "-pk")

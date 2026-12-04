@@ -9060,6 +9060,8 @@ def _site_domain_row(domain) -> dict[str, Any]:
         "working": domain.verified,
         "main": domain.is_primary,
         "problem": domain.problem,
+        "email_forwarded_to": domain.forward_to if domain.forward_email else "",
+        "email_forwarding_works": domain.mail_ready,
     }
 
 
@@ -9091,6 +9093,35 @@ def add_site_domain(request, params: dict[str, Any]) -> dict[str, Any]:
         club=club.name,
         **row,
         followups=[{"label": "Domains", "url": reverse("club_site_domains", kwargs={"slug": club.slug})}],
+    )
+
+
+def forward_site_email(request, params: dict[str, Any]) -> dict[str, Any]:
+    """Forward all email to a club's domain to one club address, or stop (``auctions/club_mail.py``)."""
+    from . import club_mail, club_sites
+
+    club, site, problem = _club_site_or_problem(request, params)
+    if problem:
+        return problem
+    hostname, _ = club_sites.normalize_hostname(_str(params, "domain"))
+    domain = site.domains.filter(hostname=hostname).first() if hostname else None
+    if domain is None:
+        return _error(f"{club.name}'s website has no domain {_str(params, 'domain')}.")
+    to = _str(params, "forward_to")
+    if not to or to.lower() in ("off", "none", "stop"):
+        club_mail.stop(domain)
+        return _ok(f"Stopped forwarding email for {domain.hostname}.", club=club.name)
+    problem = club_mail.start(domain, to)
+    if problem:
+        return _error(problem)
+    domain.refresh_from_db()
+    row = _site_domain_row(domain)
+    if not domain.mail_ready:
+        row["records_to_add"] = club_mail.steps(domain)
+    return _ok(
+        f"Email to {domain.hostname} goes to {to}" + ("." if domain.mail_ready else " once these DNS records are in."),
+        club=club.name,
+        **row,
     )
 
 
@@ -14609,6 +14640,27 @@ register(
 
 register(
     Action(
+        name="forward_site_email",
+        description=(
+            "Forward every email sent to a club website's own domain to one address the club has (its "
+            "contact address or a member's), or stop. Only for a domain with no mailbox of its own."
+        ),
+        params={
+            "domain": "string, required. The website's domain, like ourclub.org.",
+            "forward_to": "string, required. The address to forward to, or off to stop.",
+            "club": _SITE_CLUB,
+        },
+        danger=DANGER_CONFIRM,
+        destructive=True,
+        resolver=forward_site_email,
+        confirm_template="Forward the domain's email",
+        examples=["send email for ourclub.org to our contact address"],
+        needs=NEEDS_CLUB_ADMIN,
+    )
+)
+
+register(
+    Action(
         name="remove_site_domain",
         description="Take a domain off a club's website; it stops showing the website.",
         params={"domain": "string, required. The domain, like www.example.org.", "club": _SITE_CLUB},
@@ -17766,6 +17818,7 @@ MCP_ONLY_SKILLS: dict[str, str] = {
     "import_club_site": _READ_IT_FIRST,
     "add_site_domain": _SPEAK_THE_FORM,
     "remove_site_domain": _PRECISE_TARGET,
+    "forward_site_email": _SPEAK_THE_FORM,
     "save_site_form": _SPEAK_THE_FORM,
     "remove_site_form": _PRECISE_TARGET,
     "read_site_form_answers": _AGENT_OUTPUT,
