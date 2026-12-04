@@ -127,7 +127,7 @@ defusedxml==0.7.1
     # via
     #   -r requirements.in
     #   markitdown
-django==5.2.19
+django==5.2.20
     # via
     #   -r requirements.in
     #   channels
