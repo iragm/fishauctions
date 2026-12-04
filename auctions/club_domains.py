@@ -322,11 +322,25 @@ def add(site, raw: str):
     if site.domains.count() >= MAX_DOMAINS:
         return None, f"A website can have {MAX_DOMAINS} domains. Remove one first."
     if existing:
+        from . import club_mail
+
+        mail_hostname = existing.mail_hostname
         claimed = ClubSiteDomain.objects.filter(pk=existing.pk, verified=False).update(
-            site=site, is_primary=False, problem="", checked_on=None, verified_on=None, emailed_on=None
+            site=site,
+            is_primary=False,
+            problem="",
+            checked_on=None,
+            verified_on=None,
+            emailed_on=None,
+            forward_email=False,
+            forward_to="",
+            mail_hostname="",
+            mail_ready=False,
         )
         if not claimed:
             return None, "Another club's website already uses that domain."
+        # The last club's forwarding goes with it, and so does what SES held for it.
+        club_mail.forget(mail_hostname)
         existing.refresh_from_db()
         return existing, ""
     try:
@@ -369,10 +383,9 @@ def remove(domain) -> None:
     site = domain.site
     club_sites.forget_site(site)
     cloudflare_id = domain.cloudflare_id
-    forwarded = domain.forward_email
+    mail_hostname = domain.mail_hostname
     domain.delete()
-    if forwarded:
-        club_mail.forget(domain.hostname)
+    club_mail.forget(mail_hostname)
     cache.delete(_points_key(domain.hostname))
     _delete(cloudflare_id)
     _main_if_none(site)

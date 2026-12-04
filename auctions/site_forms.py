@@ -241,8 +241,16 @@ def submit(site_form, visitor: VisitorForm, user=None):
             msg = "It's full."
             raise Refused(msg)
         if site_form.kind == SiteForm.KIND_MAILING:
+            if _confirms_sent(site_form.site) >= CONFIRMS_PER_DAY:
+                msg = "Sign-ups are paused for today. Try again tomorrow."
+                raise Refused(msg)
             existing = site_form.submissions.filter(email__iexact=email).first()
             if existing:
+                # Asked again: send the link again, at most once a day for one address.
+                if not existing.confirmed_on and cache.add(
+                    f"site-confirm-again:{existing.pk}:{existing.created_on.timestamp()}", 1, 86400
+                ):
+                    transaction.on_commit(lambda: _ask_to_confirm(existing.pk))
                 return existing
         member = None
         if site_form.kind == SiteForm.KIND_JOIN:
@@ -298,6 +306,14 @@ def submit(site_form, visitor: VisitorForm, user=None):
     return submission
 
 
+def _confirms_key(site) -> str:
+    return f"site-confirm-sends:{site.pk}:{site.subdomain}:{timezone.now().date()}"
+
+
+def _confirms_sent(site) -> int:
+    return int(cache.get(_confirms_key(site)) or 0)
+
+
 def confirm_token(submission) -> str:
     from django.core import signing
 
@@ -319,7 +335,7 @@ def _ask_to_confirm(submission_pk: int) -> None:
     site = submission.form.site
     club = site.club
     # A ceiling on what one site's forms can send to typed-in addresses, whatever a bot does.
-    key = f"site-confirm-sends:{site.pk}:{timezone.now().date()}"
+    key = _confirms_key(site)
     cache.add(key, 0, 86400)
     if cache.incr(key) > CONFIRMS_PER_DAY:
         logger.warning("Website %s hit its daily mailing-list confirmation limit", site.pk)
@@ -368,35 +384,58 @@ def add_to_list(submission) -> str:
     Someone already on the list keeps their status there: an address that unsubscribed stays unsubscribed.
     """
     from . import brevo, mailchimp
+    from .models import ClubMember
 
     if not submission.confirmed_on:
         return ""
     club = submission.form.site.club
-    first, _, last = (submission.name or "").partition(" ")
+    # A member who asked the club not to write keeps that, whatever a form says later.
+    opted_out = ClubMember.objects.filter(
+        club=club,
+        email__iexact=submission.email,
+        is_deleted=False,
+        contact_status__in=("non_essential", "do_not_contact"),
+    )
+    if opted_out.exists():
+        return ""
+    first, _, last = (submission.name or "").strip().partition(" ")
+    names = {key: value[:100] for key, value in (("FNAME", first), ("LNAME", last.strip())) if value}
     if club.mailchimp_connected:
         client = mailchimp.get_client(club)
         if client:
+            from mailchimp_marketing.api_client import ApiClientError
+
             list_id = club.mailchimp_audience_id
-            body = {
-                "email_address": submission.email,
-                "status_if_new": "subscribed",
-                "merge_fields": {"FNAME": first[:100], "LNAME": last[:100]},
-            }
-            client.lists.set_list_member(list_id, mailchimp.subscriber_hash(submission.email), body)
-            client.lists.update_list_member_tags(
-                list_id, mailchimp.subscriber_hash(submission.email), {"tags": [{"name": LIST_TAG, "status": "active"}]}
-            )
+            digest = mailchimp.subscriber_hash(submission.email)
+            try:
+                client.lists.get_list_member(list_id, digest)
+                known = True
+            except ApiClientError as exc:
+                if getattr(exc, "status_code", None) != 404:
+                    raise
+                known = False
+            body = {"email_address": submission.email, "status_if_new": "subscribed"}
+            if not known and names:
+                # Someone already on the list keeps their status and the name the club has for them.
+                body["merge_fields"] = names
+            client.lists.set_list_member(list_id, digest, body)
+            client.lists.update_list_member_tags(list_id, digest, {"tags": [{"name": LIST_TAG, "status": "active"}]})
             return "mailchimp"
     if club.brevo_connected:
         client = brevo.get_client(club)
         if client:
-            body = {
-                "email": submission.email,
-                "attributes": {"FIRSTNAME": first[:100], "LASTNAME": last[:100]},
-                "listIds": [int(club.brevo_list_id)],
-                "updateEnabled": True,
-            }
-            client.request("POST", "/contacts", json_body=body)
+            list_id = int(club.brevo_list_id)
+            attributes = {{"FNAME": "FIRSTNAME", "LNAME": "LASTNAME"}[key]: value for key, value in names.items()}
+            body = {"email": submission.email, "attributes": attributes, "listIds": [list_id], "updateEnabled": False}
+            try:
+                client.request("POST", "/contacts", json_body=body)
+            except brevo.BrevoApiError as exc:
+                if exc.status_code != 400:
+                    raise
+                # Already a contact: onto the list, keeping its name and any block it has.
+                client.request(
+                    "POST", f"/contacts/lists/{list_id}/contacts/add", json_body={"emails": [submission.email]}
+                )
             return "brevo"
     return ""
 

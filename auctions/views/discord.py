@@ -89,6 +89,11 @@ class InboundEmailRoutingView(APIView):
         if not address:
             return Response({"error": "address parameter is required"}, status=400)
 
+        if request.META.get("HTTP_X_ROUTER_VERSION") != "2":
+            from auctions import club_mail
+
+            if club_mail.enabled():
+                logger.warning("The inbound router is out of date: club domains' mail may be misrouted (SES.md)")
         # A bare local-part or a full email. An address at a club's own domain is that club's forwarding.
         local_part, _, domain = address.partition("@")
         if domain and domain != email_routing_domain():

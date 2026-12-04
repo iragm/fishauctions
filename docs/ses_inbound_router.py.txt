@@ -120,6 +120,11 @@ def _own_domain():
     return RELAY_SENDER.rsplit("@", 1)[-1].strip().lower()
 
 
+def is_club_domain(address):
+    """Mail to a club's own domain rather than to one of this site's aliases."""
+    return "@" in address and address.rsplit("@", 1)[-1].strip().lower() != _own_domain()
+
+
 class RetryLater(Exception):
     """Django couldn't say where a club's mail goes: fail, so SES/SNS delivers it again later."""
 
@@ -141,11 +146,11 @@ def resolve_recipient(address):
     admin's): on an error it raises RetryLater instead, and the invocation is retried.
     """
     local_part = address
-    club_domain = "@" in address and address.rsplit("@", 1)[-1] != _own_domain()
+    club_domain = is_club_domain(address)
     params = urllib.parse.urlencode({"address": address})
     req = urllib.request.Request(
         f"{DJANGO_API_URL}?{params}",
-        headers={"X-Routing-Secret": ROUTING_SECRET, "User-Agent": USER_AGENT},
+        headers={"X-Routing-Secret": ROUTING_SECRET, "User-Agent": USER_AGENT, "X-Router-Version": "2"},
     )
     try:
         with urllib.request.urlopen(req, timeout=5) as resp:
@@ -266,8 +271,20 @@ def prefix_subject(msg, display_name):
 
 
 def lambda_handler(event, context):
-    """Handle every record SNS delivered.  One is the normal case; batches are allowed."""
-    results = [handle_record(record) for record in event.get("Records") or []]
+    """Handle every record SNS delivered.  One is the normal case; batches are allowed.
+
+    Each record on its own, so a record that has to be retried doesn't stop, or later repeat, the
+    others; the invocation fails (and is retried) only after every record has had its turn.
+    """
+    results, retry = [], None
+    for record in event.get("Records") or []:
+        try:
+            results.append(handle_record(record))
+        except RetryLater as exc:
+            retry = exc
+            results.append({"status": "retry", "to": str(exc)})
+    if retry is not None:
+        raise retry
     if len(results) == 1:
         return results[0]
     return {"status": "batch", "results": results}
@@ -396,6 +413,10 @@ def handle_record(record):
         SES.send_raw_email(**send_kwargs)
     except Exception as exc:
         print(f"[ses-router] SES.send_raw_email failed forwarding to {forward_to!r}: {exc}")
+        if is_club_domain(to_addr):
+            # A club's private mail never goes to the site admin: fail, and let the retry or the
+            # on-failure destination keep it.
+            raise RetryLater(to_addr) from exc
         # Attempt fallback delivery if the primary recipient wasn't already the fallback.
         if forward_to != FALLBACK_RECIPIENT:
             try:

@@ -3483,6 +3483,8 @@ class ClubSiteDomain(models.Model):
     #: Mail to any address at this domain goes to ``forward_to`` (``auctions/club_mail.py``), once
     #: ``mail_ready``: SES receives for it and its MX points there.
     forward_email = models.BooleanField(default=False)
+    #: The domain mail is addressed to: the bare domain (``www`` is a CNAME, which can't have an MX).
+    mail_hostname = models.CharField(max_length=253, blank=True, default="", db_index=True)
     forward_to = models.CharField(max_length=255, blank=True, default="")
     mail_ready = models.BooleanField(default=False)
 

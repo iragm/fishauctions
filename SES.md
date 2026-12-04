@@ -58,7 +58,15 @@ module map and the linter. Behavior that isn't obvious from the wiring above:
 - **Recipient resolution** (`GET DJANGO_API_URL?address=<full address>`): Django's 404 drops the
   message (unknown alias); any other error or timeout forwards to `FALLBACK_RECIPIENT` so mail is
   never silently lost -- except mail to a club's own domain (`auctions/club_mail.py`), which raises
-  instead so the delivery is retried: a club's private mail never goes to the site admin. For a `"kind": "donation"` reply, an *empty* recipient is a real answer (the
+  instead (`RetryLater`), as does a failed send of one: a club's private mail never goes to the
+  site admin. Lambda retries a failed asynchronous invocation only twice in about three minutes,
+  so give the function an **on-failure destination** (an SQS queue) under Configuration >
+  Asynchronous invocation, and raise "Maximum age of event" to 6 hours; a message there can be
+  replayed once Django is back.
+- **Update the Lambda before setting `CLUB_MAIL_REGION`.** The old one sends only the local part
+  (`info`), which Django answers as this site's own alias: mail to `info@club.org` would reach the
+  site admin, and `<auction-slug>@club.org` another club's auction manager. The new one sends
+  `X-Router-Version: 2`; Django logs a warning for every call without it while club mail is on. For a `"kind": "donation"` reply, an *empty* recipient is a real answer (the
   club chose record-but-don't-forward) and must not become the fallback.
 - Donation replies are POSTed to `DJANGO_DONATION_API_URL` (best-effort, never retried, never blocks
   forwarding) **before** headers are rewritten, so Django sees the vendor's own `From`.

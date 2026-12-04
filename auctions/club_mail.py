@@ -5,8 +5,9 @@ Mail reaches the same SES receiving and ``ses-inbound-router`` Lambda as this si
 DKIM CNAMEs) and its MX has to point at SES. ``start`` creates the identity, ``check`` sees both, and
 ``resolve`` is what ``/api/v1/email-routing/resolve/`` answers for an address at the domain.
 
-Only a domain with no mail of its own: changing MX replaces whatever mailbox it had, so ``existing_mx``
-blocks turning it on while another server takes its mail. The forward goes only to an address the club
+Mail goes to the bare domain (``mail_hostname``) even when the site is on ``www``, which is a CNAME and
+can't have an MX. Only a domain with no mail of its own: changing MX replaces whatever mailbox it had,
+so ``start`` refuses while another server takes its mail, or while DNS can't say. The forward goes only to an address the club
 already has (``site_forms.club_addresses``), checked again at every message.
 """
 
@@ -47,20 +48,14 @@ def _ses():
 
 
 def mx_hosts(hostname: str):
-    """The domain's MX hosts, or None when DNS couldn't be asked."""
+    """The domain's own MX hosts (not ones reached through a CNAME), or None when DNS couldn't be asked."""
     from .club_domains import _data, _lookup
 
     rows = _lookup(hostname, "MX")
     if rows is None:
         return None
-    return {value.split()[-1] for value in _data(rows, TYPE_MX) if value.split()}
-
-
-def existing_mx(hostname: str) -> str:
-    """The mail server that takes this domain's mail now, if it isn't SES: forwarding would cut it off."""
-    hosts = mx_hosts(hostname) or set()
-    others = sorted(host for host in hosts if host != inbound_host())
-    return others[0] if others else ""
+    own = [row for row in rows if str(row.get("name", hostname)).lower().rstrip(".") == hostname]
+    return {value.split()[-1] for value in _data(own, TYPE_MX) if value.split()}
 
 
 def dkim_records(hostname: str):
@@ -90,8 +85,21 @@ def _identity_ready(hostname: str):
     return bool(found.get("VerifiedForSendingStatus")) or (found.get("DkimAttributes") or {}).get("Status") == "SUCCESS"
 
 
+def _loops(address: str, mail_hostname: str) -> bool:
+    """Whether forwarding to ``address`` would come straight back in through SES, and be dropped there."""
+    from .email_routing import email_routing_domain
+    from .models import ClubSiteDomain
+
+    at = address.rsplit("@", 1)[-1].lower()
+    if at in (mail_hostname, email_routing_domain()) or at.endswith("." + mail_hostname):
+        return True
+    return ClubSiteDomain.objects.filter(mail_hostname=at, forward_email=True).exists()
+
+
 def start(domain, forward_to: str) -> str:
-    """Turn forwarding on for a working domain, to an address the club has. Returns a problem, or ""."""
+    """Turn forwarding on for a working domain's bare domain, to an address the club has. A problem, or ""."""
+    from .club_domains import _zone_of
+    from .models import ClubSiteDomain
     from .site_forms import club_addresses
 
     if not enabled():
@@ -101,28 +109,45 @@ def start(domain, forward_to: str) -> str:
     address = (forward_to or "").strip()
     if address.lower() not in club_addresses(domain.site.club):
         return "Forward to the club's contact address or a member's."
-    other = existing_mx(domain.hostname)
-    if other:
-        return f"{domain.hostname} already gets email at {other}. Forwarding would cut that off."
-    _, problem = dkim_records(domain.hostname)
+    zone, servers = _zone_of(domain.hostname)
+    if not servers:
+        return "Couldn't look the domain up just now. Try again in a minute."
+    if _loops(address, zone):
+        return f"Forward to an address that isn't at {zone}."
+    taken = ClubSiteDomain.objects.filter(mail_hostname=zone, forward_email=True).exclude(pk=domain.pk)
+    if taken.exists():
+        return f"Email for {zone} is already forwarded."
+    hosts = mx_hosts(zone)
+    if hosts is None:
+        return "Couldn't look the domain up just now. Try again in a minute."
+    others = sorted(host for host in hosts if host != inbound_host())
+    if others:
+        return f"{zone} already gets email at {others[0]}. Forwarding would cut that off."
+    _, problem = dkim_records(zone)
     if problem:
         return problem
     domain.forward_email = True
+    domain.mail_hostname = zone
     domain.forward_to = address
-    domain.save(update_fields=["forward_email", "forward_to"])
+    domain.save(update_fields=["forward_email", "mail_hostname", "forward_to"])
     check(domain)
     return ""
 
 
 def stop(domain) -> None:
+    """Stop forwarding, and drop the SES identity, so nothing can send as the domain from here."""
+    hostname = domain.mail_hostname
     domain.forward_email = False
     domain.mail_ready = False
-    domain.save(update_fields=["forward_email", "mail_ready"])
+    domain.mail_hostname = ""
+    domain.save(update_fields=["forward_email", "mail_ready", "mail_hostname"])
+    if hostname:
+        forget(hostname)
 
 
 def forget(hostname: str) -> None:
     """Drop the SES identity of a domain that is gone."""
-    if not enabled():
+    if not enabled() or not hostname:
         return
     try:
         _ses().delete_email_identity(EmailIdentity=hostname)
@@ -132,10 +157,10 @@ def forget(hostname: str) -> None:
 
 def check(domain) -> bool | None:
     """Whether mail to the domain reaches SES now; saved as ``mail_ready``. None when it couldn't be asked."""
-    if not domain.forward_email or not enabled():
+    if not domain.forward_email or not domain.mail_hostname or not enabled():
         return False
-    hosts = mx_hosts(domain.hostname)
-    identity = _identity_ready(domain.hostname)
+    hosts = mx_hosts(domain.mail_hostname)
+    identity = _identity_ready(domain.mail_hostname)
     if hosts is None or identity is None:
         return None
     ready = bool(identity) and hosts == {inbound_host()}
@@ -146,16 +171,9 @@ def check(domain) -> bool | None:
 
 
 def steps(domain) -> list[dict]:
-    """The records forwarding needs: the MX, and SES's DKIM CNAMEs."""
-    from .club_domains import _zone_of
-
-    zone, _ = _zone_of(domain.hostname)
-    name = "@" if domain.hostname == zone else domain.hostname[: -len(zone) - 1]
-    records, _ = dkim_records(domain.hostname)
-    suffix = "" if name == "@" else f".{name}"
-    for record in records:
-        record["name"] += suffix
-    return [{"type": "MX", "name": name, "value": f"10 {inbound_host()}"}, *records]
+    """The records forwarding needs at the bare domain: the MX, and SES's DKIM CNAMEs."""
+    records, _ = dkim_records(domain.mail_hostname)
+    return [{"type": "MX", "name": "@", "value": f"10 {inbound_host()}"}, *records]
 
 
 def resolve(address: str):
@@ -168,13 +186,15 @@ def resolve(address: str):
         return None
     domain = (
         ClubSiteDomain.objects.select_related("site__club")
-        .filter(hostname=hostname, verified=True, forward_email=True, mail_ready=True, site__club__site_enabled=True)
+        .filter(
+            mail_hostname=hostname, verified=True, forward_email=True, mail_ready=True, site__club__site_enabled=True
+        )
         .first()
     )
     if domain is None:
         return None
     club = domain.site.club
     # Checked again now: someone who has since left the club gets nothing more.
-    if domain.forward_to.lower() not in club_addresses(club):
+    if domain.forward_to.lower() not in club_addresses(club) or _loops(domain.forward_to, hostname):
         return None
     return {"recipient": domain.forward_to, "display_name": club.name}
