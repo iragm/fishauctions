@@ -1998,26 +1998,50 @@ class AuctionJoin(forms.ModelForm):
             link = self._missing_detail_link(user, auction)
             if link is not None:
                 submit = link
+        # Nameless (an emailed code with no club row behind it): Join opens a dialog that asks for it, here.
+        # Where a link replaces Join, the contact page asks for the name along with the rest.
+        self.asks_name = bool(
+            user
+            and user.is_authenticated
+            and not joined
+            and isinstance(submit, Submit)
+            and not (user.first_name or user.last_name)
+            and not AuctionTOS.objects.filter(user=user, auction=auction).exists()
+        )
+        if self.asks_name:
+            # Hidden, so a refusal becomes a message (form_invalid); the dialog renders the real input.
+            self.fields["name"] = forms.CharField(max_length=150, widget=HiddenInput())
+            submit = HTML(
+                format_html(
+                    '<button type="button" class="btn btn-success text-dark" id="join-asks-name">Join auction</button>'
+                    '<div class="modal fade" id="join-name-modal" tabindex="-1" aria-labelledby="join-name-label"'
+                    ' aria-hidden="true"><div class="modal-dialog"><div class="modal-content"><div class="modal-body">'
+                    '<label for="id_name" class="form-label" id="join-name-label">{}</label>'
+                    '<input type="text" name="name" id="id_name" class="form-control" maxlength="150"'
+                    ' placeholder="Mike Smith" autocomplete="name"></div><div class="modal-footer">'
+                    '<button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button>'
+                    '<input type="submit" name="submit" value="Join auction" class="btn btn-success text-dark">'
+                    "</div></div></div></div>"
+                    "<script>(function () {{"
+                    "var form = document.getElementById('rule-form');"
+                    "var modal = document.getElementById('join-name-modal');"
+                    "var input = document.getElementById('id_name');"
+                    "document.getElementById('join-asks-name').addEventListener('click', function () {{"
+                    "input.required = false;"
+                    "if (form.reportValidity()) {{ bootstrap.Modal.getOrCreateInstance(modal).show(); }}"
+                    "}});"
+                    "modal.addEventListener('shown.bs.modal', function () {{ input.required = true; input.focus(); }});"
+                    "modal.addEventListener('hidden.bs.modal', function () {{ input.required = false; }});"
+                    "}})();</script>",
+                    "Enter your name to join this auction",
+                )
+            )
         # Pressing Join is the agreement to the rules; there is no checkbox.
         self.helper.layout = Layout(
             "time_spent_reading_rules",
             "pickup_location",
             submit,
         )
-        # Nameless (an emailed code with no club row behind it): asked right here, not on another page.
-        self.asks_name = bool(
-            user
-            and user.is_authenticated
-            and not joined
-            and not (user.first_name or user.last_name)
-            and not AuctionTOS.objects.filter(user=user, auction=auction).exists()
-        )
-        if self.asks_name:
-            self.fields["first_name"] = forms.CharField(max_length=30, label="First name")
-            self.fields["last_name"] = forms.CharField(max_length=150, label="Last name", required=False)
-            self.helper.layout.insert(
-                2, Div(Div("first_name", css_class="col"), Div("last_name", css_class="col"), css_class="row")
-            )
         if joined:
             # Opens auction.html's leave dialog.
             self.helper.layout.append(
@@ -2096,7 +2120,8 @@ class AuctionJoin(forms.ModelForm):
                 self.fields["pickup_location"].initial = auction.locations[0]
 
     def _missing_detail_link(self, user, auction):
-        """A link to the contact page in place of Join when a missing phone or mailing address would refuse it.
+        """A link to the contact page in place of Join when a missing phone or mailing address would refuse it,
+        or a missing name where the auction requires a phone (the contact page asks for both).
 
         Phone wins when both are missing. The server checks in ``services`` remain the guard.
         """
@@ -2105,6 +2130,12 @@ class AuctionJoin(forms.ModelForm):
             return None
         if auction.require_phone_number and not userdata.phone_number:
             label = "Add your phone number to join"
+        elif (
+            auction.require_phone_number
+            and not (user.first_name or user.last_name)
+            and not AuctionTOS.objects.filter(user=user, auction=auction).exists()
+        ):
+            label = "Add your name to join"
         elif auction.all_location_count == 1 and auction.location_qs[0].pickup_by_mail and not userdata.address:
             label = "Add your address to join"
         else:
@@ -2125,6 +2156,21 @@ class AuctionJoin(forms.ModelForm):
             "pickup_location",
             "time_spent_reading_rules",
         ]
+
+    def clean_name(self):
+        name = " ".join(self.cleaned_data.get("name", "").split())
+        if not name:
+            msg = "Enter your name to join this auction"
+            raise forms.ValidationError(msg)
+        return name
+
+    def name_parts(self):
+        """Two words are a first and last name; anything else is all first name."""
+        name = self.cleaned_data["name"]
+        words = name.split(" ")
+        if len(words) == 2:
+            return words[0][:150], words[1][:150]
+        return name[:150], ""
 
 
 class PickupLocationForm(forms.ModelForm):

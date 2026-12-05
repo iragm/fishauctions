@@ -317,27 +317,60 @@ class NameAndReminderTests(_OpenAuctionMixin, StandardTestCase):
         user.refresh_from_db()
         self.assertEqual((user.first_name, user.last_name), ("Robin", "Example"))
 
-    def test_joining_asks_a_nameless_person_for_their_name_on_the_join_form(self):
+    def join_with_name(self, auction, user, name):
+        self.client.force_login(user)
+        return self.client.post(
+            auction.get_absolute_url(),
+            {"pickup_location": auction.location_qs.first().pk, "time_spent_reading_rules": 10, "name": name},
+        )
+
+    def test_joining_asks_a_nameless_person_for_their_name_in_a_dialog(self):
         from auctions.services import join_auction
 
         auction = self.open_auction()
-        location = auction.location_qs.first()
         user = self.nameless()
-        self.assertEqual(join_auction(user, auction, location)[2], "name")
+        self.assertEqual(join_auction(user, auction, auction.location_qs.first())[2], "name")
         self.client.force_login(user)
-        self.assertContains(self.client.get(auction.get_absolute_url()), 'name="first_name"')
-        self.client.post(
-            auction.get_absolute_url(),
-            {
-                "pickup_location": location.pk,
-                "time_spent_reading_rules": 10,
-                "first_name": "Sam",
-                "last_name": "Example",
-            },
-        )
+        page = self.client.get(auction.get_absolute_url())
+        self.assertContains(page, 'id="join-name-modal"')
+        self.assertContains(page, 'placeholder="Mike Smith"')
+        self.assertContains(page, "Enter your name to join this auction")
+        response = self.join_with_name(auction, user, "  Sam   Example ")
+        self.assertNotIn(reverse("contact_info"), response.get("Location", ""))
         user.refresh_from_db()
-        self.assertEqual(user.first_name, "Sam")
+        self.assertEqual((user.first_name, user.last_name), ("Sam", "Example"))
         self.assertTrue(AuctionTOS.objects.filter(user=user, auction=auction).exists())
+
+    def test_one_word_or_more_than_two_all_go_in_the_first_name(self):
+        for name in ("Cher", "Mary Ann Smith"):
+            with self.subTest(name=name):
+                auction = self.open_auction()
+                user = self.nameless(f"{len(name)}@example.com")
+                self.join_with_name(auction, user, name)
+                user.refresh_from_db()
+                self.assertEqual((user.first_name, user.last_name), (name, ""))
+                self.assertTrue(AuctionTOS.objects.filter(user=user, auction=auction).exists())
+
+    def test_a_blank_name_does_not_join(self):
+        auction = self.open_auction()
+        user = self.nameless()
+        self.join_with_name(auction, user, "   ")
+        user.refresh_from_db()
+        self.assertEqual(user.first_name, "")
+        self.assertFalse(AuctionTOS.objects.filter(user=user, auction=auction).exists())
+
+    def test_a_phone_auction_still_sends_a_nameless_person_to_contact_info(self):
+        auction = self.open_auction()
+        auction.require_phone_number = True
+        auction.save()
+        user = self.nameless()
+        user.userdata.phone_number = "555-555-0100"
+        user.userdata.save()
+        self.client.force_login(user)
+        page = self.client.get(auction.get_absolute_url())
+        self.assertNotContains(page, 'id="join-name-modal"')
+        self.assertContains(page, "Add your name to join")
+        self.assertContains(page, reverse("contact_info"))
 
     def test_reminder_on_dashboards_only_and_not_after_closing(self):
         user = self.nameless()
