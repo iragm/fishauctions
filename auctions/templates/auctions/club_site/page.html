@@ -1,0 +1,37 @@
+{% extends "auctions/club_site/base.html" %}
+{% block title %}{% if page.path %}{{ page.title }} &middot; {% endif %}{{ club.name }}{% endblock %}
+{% block content %}
+{% if can_edit %}<p class="site-edit"><a href="{{ edit_url }}">Edit this page</a>{% if not page.published %} &middot; Not published{% endif %}</p>{% endif %}
+{% if page.path %}<h1>{{ page.title }}</h1>{% endif %}
+<div class="site-body">{{ body|safe }}</div>
+{% if page.kind == "news" %}
+<ul class="site-list">
+  {% for post, url in posts %}<li><a href="{{ url }}">{{ post.title }}</a> <span class="site-muted">{{ post.published_on|date:"F j, Y" }}</span></li>{% endfor %}
+</ul>
+{% elif page.kind == "events" %}
+<ul class="site-list">
+  {% for event in events %}<li><a href="{{ event.get_absolute_url }}">{{ event.title }}</a> <span class="site-muted">{{ event.date_start|date:"l, F j, g:i A" }}{% if event.location %} &middot; {{ event.location }}{% endif %}</span>{% if event.cancelled %} <strong>Cancelled</strong>{% endif %}</li>{% endfor %}
+</ul>
+{% elif page.kind == "board" %}
+<div class="site-cards">
+  {% for officer in officers %}
+  <div class="site-card">
+    {% if officer.photo %}<img src="{{ officer.photo.url }}" alt="" class="site-photo">{% endif %}
+    <div class="site-card-title">{{ officer.name }}</div>
+    <div class="site-muted">{{ officer.title }}</div>
+    {% if officer.show_email and officer.email %}<div><a href="mailto:{{ officer.email }}">{{ officer.email }}</a></div>{% endif %}
+    {% if officer.about %}<p>{{ officer.about|linebreaksbr }}</p>{% endif %}
+  </div>
+  {% endfor %}
+</div>
+{% elif page.kind == "sponsors" %}
+<div class="site-cards">
+  {% for sponsor in sponsors %}
+  <div class="site-card">
+    {% if sponsor.website %}<a href="{{ sponsor.website }}" rel="noopener noreferrer" target="_blank">{% endif %}{% if sponsor.logo %}<img src="{{ sponsor.logo.url }}" alt="{{ sponsor.name }}" class="site-logo-card">{% else %}<span class="site-card-title">{{ sponsor.name }}</span>{% endif %}{% if sponsor.website %}</a>{% endif %}
+  </div>
+  {% endfor %}
+</div>
+{% endif %}
+{% if site_form %}{% include "auctions/club_site/visitor_form.html" %}{% endif %}
+{% endblock %}

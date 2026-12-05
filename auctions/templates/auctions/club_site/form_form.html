@@ -1,0 +1,37 @@
+{% extends "base.html" %}
+{% load crispy_forms_tags %}
+{% block title %}{% if item %}{{ item.title }}{% else %}Add a form{% endif %} &mdash; {{ club.name }}{% endblock %}
+{% block content %}
+{% if item %}<p><a href="{% url 'club_site_form_answers' club.slug item.pk %}">Answers</a></p>{% endif %}
+<form method="post">
+  {% csrf_token %}
+  <div class="card mb-3"><div class="card-body">{% crispy form %}</div></div>
+  <h5>Questions</h5>
+  {{ questions.management_form }}
+  {% for error in questions.non_form_errors %}<div class="text-danger">{{ error }}</div>{% endfor %}
+  {% for question in questions %}
+  <div class="card mb-2"><div class="card-body">
+    {{ question.id }}
+    <div class="row g-2">
+      <div class="col-md-5">{{ question.label|as_crispy_field }}</div>
+      <div class="col-md-3">{{ question.kind|as_crispy_field }}</div>
+      <div class="col-md-2">{{ question.order|as_crispy_field }}</div>
+      <div class="col-md-2">{{ question.required|as_crispy_field }}{% if question.instance.pk %}{{ question.DELETE|as_crispy_field }}{% endif %}</div>
+      <div class="col-md-6">{{ question.choices|as_crispy_field }}</div>
+      <div class="col-md-6">{{ question.help|as_crispy_field }}</div>
+    </div>
+  </div></div>
+  {% endfor %}
+  <div class="d-flex flex-wrap gap-2 mt-3">
+    <button type="submit" class="btn btn-success text-dark">Save</button>
+    <a href="{% url 'club_site' club.slug %}" class="btn btn-secondary">Cancel</a>
+  </div>
+</form>
+{% if item %}
+<form method="post" class="mt-4" data-confirm="Its answers go too. This can't be undone." data-confirm-title="Delete this form?" data-confirm-ok="Delete form" data-confirm-variant="danger">
+  {% csrf_token %}
+  <input type="hidden" name="action" value="delete">
+  <button type="submit" class="btn btn-danger">Delete form</button>
+</form>
+{% endif %}
+{% endblock %}

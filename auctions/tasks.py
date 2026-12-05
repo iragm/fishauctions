@@ -12,7 +12,7 @@ from celery.exceptions import SoftTimeLimitExceeded
 from django.conf import settings
 from django.contrib.sites.models import Site
 from django.core.management import call_command
-from django.db import DatabaseError, connections
+from django.db import connections
 from django.template.loader import render_to_string
 from django.utils.safestring import mark_safe
 from django_celery_beat.models import ClockedSchedule, PeriodicTask
@@ -505,6 +505,77 @@ def purge_square_offsite_payments(self):
     from auctions.square_offsite import purge
 
     purge()
+
+
+@shared_task(bind=True, ignore_result=True)
+def import_club_site(self, site_pk, base, user_pk):
+    """Bring a club's old WordPress site over (auctions/site_import.py), then copy its files in batches."""
+    from django.contrib.auth.models import User
+
+    from auctions import site_import
+    from auctions.models import ClubSite
+
+    site = ClubSite.objects.filter(pk=site_pk).select_related("club").first()
+    if site is None:
+        return
+    report = site_import.run(site, base, User.objects.filter(pk=user_pk).first())
+    if report.get("files"):
+        site_import.start_copying(site)
+
+
+@shared_task(bind=True, ignore_result=True)
+def copy_club_site_media(self, site_pk, token):
+    """Copy one batch of an imported club site's pictures and PDFs, and queue the next."""
+    from django.db import transaction
+
+    from auctions import site_import
+    from auctions.models import ClubSite
+
+    site = ClubSite.objects.filter(pk=site_pk).first()
+    if site is None:
+        return
+    if site_import.copy_batch(site, token):
+        transaction.on_commit(lambda: copy_club_site_media.delay(site_pk, token))
+
+
+@shared_task(bind=True, ignore_result=True, max_retries=3, default_retry_delay=600)
+def add_site_signup_to_list(self, submission_pk):
+    """A confirmed website mailing-list sign-up joins the club's Mailchimp or Brevo list (auctions/site_forms.py)."""
+    from auctions import site_forms
+    from auctions.models import SiteFormSubmission
+
+    submission = SiteFormSubmission.objects.select_related("form__site__club").filter(pk=submission_pk).first()
+    if submission is None:
+        return
+    try:
+        site_forms.add_to_list(submission)
+    except Exception as exc:
+        logger.warning("Adding website sign-up %s to the club's list failed: %s", submission_pk, type(exc).__name__)
+        raise self.retry(exc=exc) from None
+
+
+@shared_task(bind=True, ignore_result=True, soft_time_limit=1500, time_limit=1800)
+def watch_club_domains(self):
+    """Check club websites' own domains still point here, and nudge the ones that never did (auctions/club_domains.py)."""
+    from auctions import club_domains
+
+    club_domains.watch()
+
+
+@shared_task(bind=True, ignore_result=True)
+def purge_site_form_answers(self):
+    """Forget what visitors sent through club website forms, past retention (auctions/site_forms.py)."""
+    from auctions import site_forms
+
+    site_forms.purge_old()
+
+
+@shared_task(bind=True, ignore_result=True)
+def purge_blockers(self):
+    """Forget blocker rows past retention (auctions/blockers.py): some hold what a person wrote to support."""
+    from auctions import blockers
+
+    blockers.purge_old()
 
 
 @shared_task(bind=True, ignore_result=True)
@@ -1444,7 +1515,8 @@ def ensure_auction_stats_task_scheduled(self):
 
 
 def _drop_database_connections():
-    """Close this thread's connections after a soft time limit or database error interrupted a query.
+    """Close this thread's connections after a task failed. Called after any failure, not only a soft time
+    limit or Django DatabaseError: a limit that fires mid-query reaches the task as MySQLdb's own 2014.
 
     The interrupted query leaves MySQL out of sync (2014), so every later query on that connection fails
     too; Django opens a fresh one on the next query. Inside a transaction ``close()`` only marks the
@@ -1513,8 +1585,9 @@ def update_auction_stats(self):
         except Exception as e:
             logger.error("Failed to update stats for auction %s (%s): %s", auction.title, auction.slug, e)
             logger.exception(e)
-            if isinstance(e, (SoftTimeLimitExceeded, DatabaseError)):
-                _drop_database_connections()
+            # Always: a soft limit mid-query surfaces as MySQLdb's own 2014 from cursor.close(), which is
+            # neither of Django's DatabaseError nor SoftTimeLimitExceeded, and the connection is unusable.
+            _drop_database_connections()
             try:
                 auction.create_history("STATS", f"Stats update failed: {e}")
             except Exception:

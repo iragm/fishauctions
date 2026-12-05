@@ -21,6 +21,7 @@ from auctions.models import (
     Lot,
     MCPCall,
     PageView,
+    SignInStitch,
 )
 from auctions.tests import StandardTestCase
 
@@ -540,6 +541,7 @@ class ClubFunnelTests(Helpers):
     def test_each_club_stops_at_its_own_step(self):
         before = self.run_report("club_funnel", {"limit": 200})
         folded = Club.objects.create(name="Folded club", stall_reason="folded")
+        Club.objects.create(name="Quiet club", stall_reason="may_be_closed")
         Club.objects.create(name="Never club", stall_reason="uses_other")
         self.auction(Club.objects.create(name="Tester club"), "test auction")
         self.auction(Club.objects.create(name="Old club"), "Spring swap", days_ago=500)
@@ -565,8 +567,9 @@ class ClubFunnelTests(Helpers):
         steps = {step["step"]: step["clubs"] for step in result["steps"]}
         old = {step["step"]: step["clubs"] for step in before["steps"]}
         self.assertIn("«Future club»", result["stopped_before_used_it_in_window"]["names"])
-        self.assertEqual(steps["clubs"] - old["clubs"], 6)
+        self.assertEqual(steps["clubs"] - old["clubs"], 7)
         self.assertEqual(steps["probably_active"] - old["probably_active"], 5)
+        self.assertIn("«Quiet club»", result["stopped_before_probably_active"]["names"])
         self.assertEqual(steps["tried_the_site"] - old["tried_the_site"], 4)
         self.assertEqual(steps["ran_a_real_auction"] - old["ran_a_real_auction"], 3)
         self.assertEqual(steps["used_it_in_window"] - old["used_it_in_window"], 1)
@@ -583,3 +586,108 @@ class ClubFunnelTests(Helpers):
         self.assertGreaterEqual(first["clubs"], 3)
         second = self.run_report("club_funnel", {"limit": 1, "offset": first["next_offset"]})
         self.assertNotEqual(first["names"], second["stopped_before_tried_the_site"]["names"])
+
+
+class BeforeSignInTests(Helpers):
+    """New accounts traced past sign-in to the anonymous visit that led to them (``SignInStitch``)."""
+
+    def new_person(self, name):
+        return User.objects.create_user(name, f"{name}@example.com", "pw")
+
+    def arrived_then_signed_in(self, person, session, url, referrer="", source="", minutes_ago=30):
+        self.view(url, session=session, referrer=referrer, source=source, minutes_ago=minutes_ago)
+        self.view("/signup/", session=session, minutes_ago=minutes_ago - 1)
+        User.objects.filter(pk=person.pk).update(date_joined=timezone.now() - datetime.timedelta(minutes=10))
+        SignInStitch.objects.create(user=person, session_id=session)
+        self.view("/", user=person)
+
+    def test_new_accounts_say_where_each_came_from_and_why_it_is_here(self):
+        seller = self.new_person("fresh_seller")
+        self.arrived_then_signed_in(seller, "anon-seller", "/auctions/spring-swap/lots/", referrer="Google")
+        Lot.objects.create(lot_name="guppies", auction=self.online_auction, user=seller, quantity=1)
+        tos = AuctionTOS.objects.create(
+            auction=self.online_auction, pickup_location=self.location, manually_added=True, email="x@example.test"
+        )
+        payer = self.new_person("old_invoice_payer")
+        AuctionTOS.objects.filter(pk=tos.pk).update(user=payer, createdon=timezone.now() - datetime.timedelta(days=40))
+        self.arrived_then_signed_in(payer, "anon-payer", "/invoices/1234/", source="notification")
+        idle = self.new_person("just_looking")
+        result = self.run_report("new_accounts")
+        rows = {row["user"]: row for row in result["per_account"]}
+        self.assertEqual(
+            (rows[seller.pk]["first_page"], rows[seller.pk]["came_from"], rows[seller.pk]["reason"]),
+            ("/auctions/*/lots/", "Google", "added lots to sell"),
+        )
+        self.assertEqual(rows[payer.pk]["reason"], "a club had them on file before they signed up")
+        self.assertEqual(rows[payer.pk]["first_page"], "/invoices/<n>/")
+        self.assertNotIn("joined an auction", rows[payer.pk]["did"])
+        self.assertEqual(
+            (rows[idle.pk]["reason"], rows[idle.pk]["first_page"]), ("nothing yet", admin_reports.NOT_SEEN)
+        )
+        self.assertGreaterEqual(result["traced_to_their_first_visit"], 2)
+        text = json.dumps(result)
+        for person in (seller, payer, idle):
+            self.assertNotIn(person.username, text)
+
+    def test_the_earliest_stitched_visit_wins(self):
+        person = self.new_person("two_browsers")
+        self.arrived_then_signed_in(person, "anon-first", "/clubs/", referrer="reefclub.example/forum", minutes_ago=40)
+        self.arrived_then_signed_in(person, "anon-later", "/lots/", referrer="Facebook")
+        visit = admin_reports.first_visits_before_sign_in([person.pk])[person.pk]
+        self.assertEqual(visit[1], "/clubs/")
+
+    def test_signed_in_views_never_count_as_the_first_visit(self):
+        person = self.new_person("signed_in_only")
+        self.view("/lots/", session="shared-key", user=person, referrer="Google")
+        SignInStitch.objects.create(user=person, session_id="shared-key")
+        self.assertEqual(admin_reports.first_visits_before_sign_in([person.pk]), {})
+
+    def test_club_first_touch_reaches_past_sign_in(self):
+        creator = self.new_person("club_starter")
+        self.arrived_then_signed_in(creator, "anon-club", "/about/", referrer="reefclub.example/forum")
+        club = Club.objects.create(name="Stitched club")
+        Auction.objects.create(
+            created_by=creator,
+            title="Stitched first",
+            club=club,
+            date_start=timezone.now() + datetime.timedelta(days=5),
+            date_end=timezone.now() + datetime.timedelta(days=6),
+        )
+        result = self.run_report("club_first_touch")
+        row = next(row for row in result["per_club"] if row["club"] == "Stitched club")
+        self.assertEqual((row["first_touch"], row["first_page"]), ("«reefclub.example»", "/about/"))
+        self.assertEqual(result["clubs_traced_to_before_sign_in"], 1)
+
+    def test_entry_pages_and_signup_funnel_count_the_accounts_made(self):
+        person = self.new_person("entry_joiner")
+        self.arrived_then_signed_in(person, "anon-entry", "/lots/9/fish/", referrer="Google")
+        self.view("/lots/10/other/", session="anon-browser")
+        entry = self.run_report("entry_page_outcomes")
+        self.assertEqual(entry["sessions_that_made_an_account"], 1)
+        page = next(row for row in entry["by_first_page"] if row["first_page"] == "/lots/<n>/*/")
+        self.assertEqual((page["sessions"], page["signed_in"], page["made_an_account"]), (2, 1, 1))
+        funnel = self.run_report("signup_funnel")
+        self.assertEqual(funnel["accounts_traced_to_their_first_visit"], 1)
+        self.assertEqual(funnel["accounts_by_first_page"], [{"first_page": "/lots/<n>/*/", "accounts": 1}])
+
+    def test_a_later_sign_in_is_not_the_visit_that_led_to_the_account(self):
+        old_hand = self.new_person("long_time_member")
+        self.view("/about/", session="anon-years-later", referrer="Facebook", minutes_ago=5)
+        User.objects.filter(pk=old_hand.pk).update(date_joined=timezone.now() - datetime.timedelta(days=400))
+        SignInStitch.objects.create(user=old_hand, session_id="anon-years-later")
+        newcomer = self.new_person("phone_then_laptop")
+        self.arrived_then_signed_in(newcomer, "anon-laptop", "/clubs/", referrer="Google")
+        self.view("/lots/", session="anon-phone-after", referrer="Facebook")
+        SignInStitch.objects.create(user=newcomer, session_id="anon-phone-after")
+        found = admin_reports.first_visits_before_sign_in([old_hand.pk, newcomer.pk])
+        self.assertNotIn(old_hand.pk, found)
+        self.assertEqual(found[newcomer.pk][1], "/clubs/")
+
+    def test_a_campaign_link_is_named_for_its_campaign_and_never_shown_raw(self):
+        person = self.new_person("from_a_stray_link")
+        stray = "3f2a9c1e-1111-4222-8333-444455556666"
+        self.arrived_then_signed_in(person, "anon-stray", "/", source=stray)
+        result = self.run_report("new_accounts")
+        row = next(row for row in result["per_account"] if row["user"] == person.pk)
+        self.assertEqual(row["came_from"], "(a tracked link)")
+        self.assertNotIn(stray, json.dumps(result))

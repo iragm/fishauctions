@@ -116,7 +116,20 @@ def is_autoreply(msg):
     return False
 
 
-def resolve_recipient(local_part):
+def _own_domain():
+    return RELAY_SENDER.rsplit("@", 1)[-1].strip().lower()
+
+
+def is_club_domain(address):
+    """Mail to a club's own domain rather than to one of this site's aliases."""
+    return "@" in address and address.rsplit("@", 1)[-1].strip().lower() != _own_domain()
+
+
+class RetryLater(Exception):
+    """Django couldn't say where a club's mail goes: fail, so SES/SNS delivers it again later."""
+
+
+def resolve_recipient(address):
     """Ask Django which address to forward this alias to.
 
     Returns a (recipient, display_name, kind) tuple, _DROP as the recipient if Django says 404
@@ -127,11 +140,17 @@ def resolve_recipient(local_part):
     Donation addresses are the one case where an *empty* recipient is a real answer rather than a
     missing one: the club may have chosen to have replies recorded on the site and forwarded to
     nobody, so an empty recipient must NOT be turned into FALLBACK_RECIPIENT here.
+
+    ``address`` is the whole address, so Django can tell this site's aliases from mail to a club's own
+    domain. A club's mail is never sent to FALLBACK_RECIPIENT (a club's private mail is not the site
+    admin's): on an error it raises RetryLater instead, and the invocation is retried.
     """
-    params = urllib.parse.urlencode({"address": local_part})
+    local_part = address
+    club_domain = is_club_domain(address)
+    params = urllib.parse.urlencode({"address": address})
     req = urllib.request.Request(
         f"{DJANGO_API_URL}?{params}",
-        headers={"X-Routing-Secret": ROUTING_SECRET, "User-Agent": USER_AGENT},
+        headers={"X-Routing-Secret": ROUTING_SECRET, "User-Agent": USER_AGENT, "X-Router-Version": "2"},
     )
     try:
         with urllib.request.urlopen(req, timeout=5) as resp:
@@ -148,10 +167,14 @@ def resolve_recipient(local_part):
         # Any other HTTP error (401, 503, 500 …) — forward to fallback so
         # mail is never lost due to a misconfiguration or temporary outage.
         print(f"[ses-router] resolve_recipient HTTP error {exc.code} for {local_part!r}: {exc}")
+        if club_domain:
+            raise RetryLater(address) from exc
         return FALLBACK_RECIPIENT, None, ""
     except Exception as exc:
         # Django unreachable (timeout, DNS failure, etc.) — forward to fallback.
         print(f"[ses-router] resolve_recipient failed for {local_part!r}: {exc}")
+        if club_domain:
+            raise RetryLater(address) from exc
         return FALLBACK_RECIPIENT, None, ""
 
 
@@ -248,8 +271,20 @@ def prefix_subject(msg, display_name):
 
 
 def lambda_handler(event, context):
-    """Handle every record SNS delivered.  One is the normal case; batches are allowed."""
-    results = [handle_record(record) for record in event.get("Records") or []]
+    """Handle every record SNS delivered.  One is the normal case; batches are allowed.
+
+    Each record on its own, so a record that has to be retried doesn't stop, or later repeat, the
+    others; the invocation fails (and is retried) only after every record has had its turn.
+    """
+    results, retry = [], None
+    for record in event.get("Records") or []:
+        try:
+            results.append(handle_record(record))
+        except RetryLater as exc:
+            retry = exc
+            results.append({"status": "retry", "to": str(exc)})
+    if retry is not None:
+        raise retry
     if len(results) == 1:
         return results[0]
     return {"status": "batch", "results": results}
@@ -311,22 +346,19 @@ def handle_record(record):
     if not to_addr:
         _, to_addr = email.utils.parseaddr(msg.get("To", ""))
     original_sender = msg.get("From", "")
-    if "@" in to_addr:
-        local_part = to_addr.split("@")[0].strip().lower()
-    else:
-        local_part = to_addr.strip().lower()
+    to_addr = to_addr.strip().lower()
+    local_part = to_addr.split("@")[0]
 
     # Drop messages addressed to the relay sender itself — these are
     # misrouted replies that should instead use the Reply-To header.
-    relay_local = RELAY_SENDER.split("@")[0].lower() if "@" in RELAY_SENDER else "relay"
-    if local_part == relay_local:
+    if to_addr == RELAY_SENDER.strip().lower():
         print(f"[ses-router] dropping message addressed to relay: {to_addr!r}")
         return {"status": "dropped", "reason": "relay address"}
 
     # Resolve the forwarding target; drop only if Django explicitly says 404.
     # Any other failure (Django down, 5xx, timeout) falls back to FALLBACK_RECIPIENT.
     forward_to, display_name, kind = (
-        resolve_recipient(local_part) if local_part else (_DROP, None, "")
+        resolve_recipient(to_addr) if local_part else (_DROP, None, "")
     )
     if forward_to is _DROP:
         print(f"[ses-router] dropping message to unrecognised alias: {to_addr!r}")
@@ -381,6 +413,10 @@ def handle_record(record):
         SES.send_raw_email(**send_kwargs)
     except Exception as exc:
         print(f"[ses-router] SES.send_raw_email failed forwarding to {forward_to!r}: {exc}")
+        if is_club_domain(to_addr):
+            # A club's private mail never goes to the site admin: fail, and let the retry or the
+            # on-failure destination keep it.
+            raise RetryLater(to_addr) from exc
         # Attempt fallback delivery if the primary recipient wasn't already the fallback.
         if forward_to != FALLBACK_RECIPIENT:
             try:

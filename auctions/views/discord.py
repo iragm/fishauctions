@@ -75,7 +75,7 @@ class InboundEmailRoutingView(APIView):
     permission_classes = [AllowAny]
 
     def get(self, request):
-        from auctions.email_routing import email_routing_enabled, resolve_routing_info
+        from auctions.email_routing import email_routing_domain, email_routing_enabled, resolve_routing_info
 
         secret = (getattr(settings, "INBOUND_ROUTING_SECRET", "") or "").strip()
         provided = (request.META.get("HTTP_X_ROUTING_SECRET", "") or "").strip()
@@ -89,9 +89,19 @@ class InboundEmailRoutingView(APIView):
         if not address:
             return Response({"error": "address parameter is required"}, status=400)
 
-        # Accept a bare local-part or a full email.
-        local_part = address.split("@")[0]
-        info = resolve_routing_info(local_part)
+        if request.META.get("HTTP_X_ROUTER_VERSION") != "2":
+            from auctions import club_mail
+
+            if club_mail.enabled():
+                logger.warning("The inbound router is out of date: club domains' mail may be misrouted (SES.md)")
+        # A bare local-part or a full email. An address at a club's own domain is that club's forwarding.
+        local_part, _, domain = address.partition("@")
+        if domain and domain != email_routing_domain():
+            from auctions import club_mail
+
+            info = club_mail.resolve(address)
+        else:
+            info = resolve_routing_info(local_part)
         if info is None:
             return Response({"error": "no recipient found for this address"}, status=404)
         payload = {"recipient": info["recipient"], "display_name": info["display_name"]}

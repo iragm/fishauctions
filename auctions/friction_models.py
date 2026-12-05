@@ -22,11 +22,16 @@ is the set of field names edited and not saved, and ``seconds_on_page`` is how l
 :class:`AbandonedBid` is the same idea on the lot page, where the form is one box and a button: a bid
 somebody started and didn't place.
 
+:class:`Blocker` is everything else that stops somebody: a "no" the site flashed at them, a 403, a
+browser script that broke on our page, a message sent through the support form. Written by
+:mod:`auctions.blockers`, read by the admin connector's ``user_blockers``.
+
 Here rather than in ``models.py`` for the same reason as :mod:`auctions.moderation_models`.
 :mod:`auctions.form_friction` holds the view mixin that writes these rows.
 
-**Nothing a user typed is stored**: only field names, from the code, and error codes, from the
-validators.
+**Nothing a user typed is stored** in ``FormFailure``: only field names, from the code, and error codes,
+from the validators. ``Blocker.message`` is the exception, and only for what the person wrote to us
+(the support form) or what the site said to them, which can carry a name the view put in it.
 """
 
 from django.db import models
@@ -99,6 +104,41 @@ class AbandonedBid(models.Model):
 
     class Meta:
         constraints = [models.UniqueConstraint(fields=["lot", "user"], name="abandoned_bid_one_per_lot")]
+        indexes = [models.Index(fields=["updatedon"], name="abandonedbid_updatedon")]
 
     def __str__(self):
         return f"{self.user} on lot {self.lot_id}: {self.get_stage_display()}"
+
+
+BLOCKER_KINDS = (
+    # messages.error(): the site told somebody no, or that something failed.
+    ("refusal", "The site said no"),
+    # Any 403 response, PermissionDenied and CSRF failures included.
+    ("forbidden", "403"),
+    # window.onerror / unhandledrejection from a script on our own pages.
+    ("script", "Browser script error"),
+    # A message sent through /support/, which is somebody stuck enough to write.
+    ("support", "Support message"),
+)
+
+
+class Blocker(models.Model):
+    """One time somebody hit a wall that no other table records. See :mod:`auctions.blockers`."""
+
+    kind = models.CharField(max_length=20, choices=BLOCKER_KINDS)
+    key = models.CharField(max_length=200, blank=True, default="")
+    key.help_text = "What groups these: the line of code that said no, the 403's reason, the script and line"
+    url = models.CharField(max_length=600, blank=True, default="")
+    url.help_text = "Site-relative path, the same shape as PageView.url"
+    message = models.TextField(blank=True, default="")
+    message.help_text = "What the site showed, the script's error, or what somebody wrote to support"
+    user = models.ForeignKey("auth.User", null=True, blank=True, on_delete=models.SET_NULL)
+    session_id = models.CharField(max_length=100, blank=True, default="")
+    timestamp = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-timestamp"]
+        indexes = [models.Index(fields=["timestamp", "kind"])]
+
+    def __str__(self):
+        return f"{self.get_kind_display()} at {self.url}: {self.key}"

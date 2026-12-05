@@ -12,11 +12,15 @@
 {% block content %}
 {% include "club_ribbon.html" %}
 
+{% if club.stall_reason == "may_be_closed" %}
+<p class="text-muted fst-italic">This club may be closed.</p>
+{% endif %}
+
 {% if club.description %}
 <div class="mb-3">{{ club.description|safe }}</div>
 {% endif %}
 
-{% if member or club.allow_joining or club.homepage or club.facebook_page or club.discord_invite_link or has_club_contact %}
+{% if member or club.allow_joining or club.homepage or club.facebook_page or club.discord_invite_link or club.instagram or has_club_contact %}
 <div class="mb-3 d-flex flex-wrap gap-2 align-items-center">
   {% if member %}
   <button type="button" class="btn btn-sm btn-success" data-club-panel-toggle="membership-panel">
@@ -36,6 +40,9 @@
   {% endif %}
   {% if club.discord_invite_link %}
   <a href="{% if club.discord_invite_link|slice:':4' != 'http' %}https://{% endif %}{{ club.discord_invite_link }}" target="_blank" rel="noopener noreferrer" class="btn btn-sm btn-primary"><i class="bi bi-discord"></i> Discord</a>
+  {% endif %}
+  {% if club.instagram %}
+  <a href="{% if club.instagram|slice:':4' != 'http' %}https://{% endif %}{{ club.instagram }}" target="_blank" rel="noopener noreferrer" class="btn btn-sm btn-primary"><i class="bi bi-instagram"></i> Instagram</a>
   {% endif %}
   {% if has_club_contact and request.user.is_authenticated %}
   <a href="mailto:{{ club_contact_email }}" class="btn btn-sm btn-primary"><i class="bi bi-envelope"></i> Email</a>
@@ -241,6 +248,13 @@ regulars" from "put this on the front page". See auctions/announcements.py.{% en
 {% endif %}{# /show_bap_tabs #}
 
 
+{% if request.user.is_superuser %}
+<form method="post" action="{% url 'club_site_enable' club.slug %}" class="mt-4">
+  {% csrf_token %}
+  <input type="hidden" name="enabled" value="{% if club.site_enabled %}0{% else %}1{% endif %}">
+  <button type="submit" class="btn btn-sm btn-info">{% if club.site_enabled %}Turn website off{% else %}Turn website on{% endif %}</button>
+</form>
+{% endif %}
 {% endblock %}
 
 {% block extra_js %}

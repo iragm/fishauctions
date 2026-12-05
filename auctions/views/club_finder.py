@@ -6,7 +6,8 @@ approved, and not since folded -- is the only gate.
 So there are no addresses (the map has always shown a pin, not the street), no member names or
 counts, no contact addresses, and nothing from the outreach queue: ``outreach_stage``,
 ``stall_reason``, ``date_contacted`` and ``notes`` are a record of our conversations, not facts
-about the club. The filters are interests, what a club has coming up, and whether it is taking
+about the club. The one exception is ``may_be_closed``: a club quiet for years with no closing notice
+stays on the map, and a visitor deciding whether to drive to a meeting should know. The filters are interests, what a club has coming up, and whether it is taking
 members -- three things already on the club's page.
 
 There is deliberately **no detail panel**: a row leads to the club's own page. A pin opens a small
@@ -168,6 +169,7 @@ class ClubFinderView(LocationMixin, HTMxTableView):
                 "homepage": _external_url(club.homepage),
                 "facebook": _external_url(club.facebook_page),
                 "interests": sorted(interest.name for interest in club.interests.all()),
+                "may_be_closed": club.stall_reason == Club.MAY_BE_CLOSED,
             }
             for club in queryset[:CLUB_MAP_LIMIT]
         ]

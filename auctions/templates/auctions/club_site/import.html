@@ -1,0 +1,29 @@
+{% extends "base.html" %}
+{% block title %}Import a website &mdash; {{ club.name }}{% endblock %}
+{% block content %}
+<h4>Import your old website</h4>
+<form method="post" class="card mb-3" data-confirm="Pages at the same addresses are replaced; their earlier versions are kept." data-confirm-title="Import this website?" data-confirm-ok="Import">
+  <div class="card-body">
+    {% csrf_token %}
+    <label for="import-source" class="form-label">Its address</label>
+    <div class="input-group">
+      <input type="text" name="source" id="import-source" class="form-control" placeholder="example.org" value="{{ source|default:report.source|default:'' }}" required>
+      <button type="submit" class="btn btn-success text-dark">Import</button>
+    </div>
+    <div class="form-text">WordPress sites only.</div>
+  </div>
+</form>
+{% if report %}
+<div class="card mb-3"><div class="card-body">
+  {% if report.state == "running" %}<p class="mb-0">Importing from {{ report.source }}&hellip; reload in a minute.</p>
+  {% elif report.state == "failed" %}<p class="text-danger mb-0">{{ report.error }}</p>
+  {% else %}
+  <p class="mb-1">From {{ report.source }}: {{ report.pages }} page{{ report.pages|pluralize }}, {{ report.posts }} post{{ report.posts|pluralize }}, {{ report.forms }} form{{ report.forms|pluralize }}, {{ report.menu }} menu item{{ report.menu|pluralize }}.</p>
+  {% if report.state == "copying" %}<p class="mb-1">Copying {{ report.files }} more picture{{ report.files|pluralize }} and file{{ report.files|pluralize }}&hellip;</p>{% endif %}
+  {% if report.failed_files %}<p class="mb-1 text-warning">{{ report.failed_files }} file{{ report.failed_files|pluralize }} couldn't be copied.</p>{% endif %}
+  {% for problem in report.problems %}<div class="text-warning small">{{ problem }}</div>{% endfor %}
+  {% endif %}
+</div></div>
+{% endif %}
+<a href="{% url 'club_site' club.slug %}" class="btn btn-secondary">Back to the website</a>
+{% endblock %}

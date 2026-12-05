@@ -39,6 +39,7 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.views import APIView
 from webpush.models import PushInformation
 
+from auctions import blockers
 from auctions.bidding import place_bid_and_broadcast
 from auctions.filters import (
     AuctionTOSFilter,
@@ -815,6 +816,8 @@ class PlaceBid(APIView):
             return JsonResponse({"type": "ERROR", "message": "Lot not found"}, status=404)
         # Persist first; the best-effort broadcast happens inside.
         result = place_bid_and_broadcast(lot, request.user, request.POST.get("bid"))
+        if result.get("type") == "ERROR":
+            blockers.record_refused_bid(request, result.get("message"))
         high_bid = result.get("current_high_bid")
         if isinstance(high_bid, Decimal):
             high_bid = float(high_bid)

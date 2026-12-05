@@ -95,6 +95,15 @@ def _has_ai_page(user) -> bool:
     return assist_enabled_for(user)
 
 
+def _has_club_site(user) -> bool:
+    """A club of theirs has its website turned on (``auctions/club_sites.py``)."""
+    from .models import ClubMember
+
+    if not getattr(user, "is_authenticated", False):
+        return False
+    return ClubMember.objects.filter(user=user, is_deleted=False, club__site_enabled=True).exists()
+
+
 def _has_library(user) -> bool:
     from .documents.search import can_use_library
 
@@ -330,6 +339,12 @@ ROUTE_LIST: list[Route] = [
         "Merge two of my accounts into one",
         "Account",
         keywords=["merge accounts", "duplicate account", "two accounts", "combine accounts", "second account"],
+    ),
+    _r(
+        "account_change_password",
+        "Change or set my password",
+        "Account",
+        keywords=["password", "set a password", "new password", "lost my email"],
     ),
     _r("account_delete", "Delete my account", "Account", keywords=["close account", "delete me", "gdpr"]),
     _r("paypal_seller", "My PayPal payout settings", "Account", keywords=["paypal", "get paid", "payout"]),
@@ -938,6 +953,24 @@ ROUTE_LIST: list[Route] = [
         keywords=["barcode pdf"],
     ),
     _r(
+        "club_site",
+        "Club website",
+        "Club admin",
+        scope=SCOPE_CLUB,
+        admin=ADMIN_CLUB,
+        keywords=["website", "site", "pages", "web page"],
+        gate=_has_club_site,
+    ),
+    _r(
+        "club_site_page_add",
+        "Add a page to the club website",
+        "Club admin",
+        scope=SCOPE_CLUB,
+        admin=ADMIN_CLUB,
+        keywords=["new page", "website page"],
+        gate=_has_club_site,
+    ),
+    _r(
         "club_event_add",
         "Add a club event",
         "Club admin",
@@ -1243,6 +1276,22 @@ _DUPLICATE = "Same page as another entry in the catalog."
 _ACTION_ONLY = "POST-only action; the palette has a real skill for this instead of navigating."
 
 EXCLUDED: dict[str, str] = {
+    "club_site_authorize": "Signs a browser in on a club's own website; reached only by a redirect from it.",
+    "club_site_enable": "The owner's switch on the club page; enable_club_site on /mcp/admin/ for an agent.",
+    "club_site_page_edit": "One page of a club website, opened from the website's page list; save_site_page for an agent.",
+    "club_site_post_add": "Opened from the website page's News list; save_site_post for an agent.",
+    "club_site_post_edit": "One news post, opened from the website page; save_site_post for an agent.",
+    "club_site_officer_add": "Opened from the website page's Board list; save_site_officer for an agent.",
+    "club_site_officer_edit": "One board member, opened from the website page; save_site_officer for an agent.",
+    "club_site_link_add": "Opened from the website page's Menu links list; save_site_menu_link for an agent.",
+    "club_site_link_edit": "One menu link, opened from the website page; save_site_menu_link for an agent.",
+    "club_site_import": "Opened from the website page's Import button; import_club_site for an agent.",
+    "club_site_domains": "Opened from the website page's Domain button; add_site_domain for an agent.",
+    "club_site_form_add": "Opened from the website page's Forms list; save_site_form for an agent.",
+    "club_site_form_edit": "One website form, opened from the website page; save_site_form for an agent.",
+    "club_site_form_answers": "One form's answers, opened from the website page; read_site_form_answers for an agent.",
+    "club_site_sponsor_logo": "The logo upload beside each sponsor on the website page.",
+    "club_site_page_history": "One page's saved versions, opened from the website's page list; read_site_page lists them.",
     "blog_post": "The retired blog. Every old post's address redirects to the help section it moved to.",
     "add_to_calendar": "Needs a pickup location; the Add to calendar button sits next to each one on the auction page.",
     "auction_paddles_pdf": "Downloaded from Print bidder paddles, which first asks for plain paper in the printer.",
@@ -1254,6 +1303,7 @@ EXCLUDED: dict[str, str] = {
     "document_reindex": "A button on one document's page.",
     "document_delete": "A button on one document's page; delete_document for an agent.",
     "document_feedback": "The report form on one document's page.",
+    "lot_species_flag": "The species flag buttons on one lot's page; it answers with a fragment of that page.",
     "ai_ask": "The answer /ai/ loads into itself; not a page on its own.",
     "library_answer": "The written answer the library page loads into itself; not a page on its own.",
     "document_batch": "One batch of uploaded pages, reached from the library after uploading it.",
@@ -1426,6 +1476,7 @@ EXCLUDED: dict[str, str] = {
     "auction_stats_feature_use": _API,
     "auction_stats_referrers": _API,
     "form_abandoned": "A beacon the page fires on its way out. There is no page here to send anybody to.",
+    "script_error": "A beacon a page fires when one of its scripts breaks. There is no page here to send anybody to.",
     "lot_bid_abandoned": "A beacon the lot page fires on its way out. There is no page here to send anybody to.",
     "link_auctions_to_club": (
         "POST-only button on the unlinked auctions page; the page it sits on is admin_unlinked_auctions."
@@ -1819,6 +1870,38 @@ def _club_from_hint(user, hint: str):
     return None
 
 
+def _lot_from_url(lots, hint: str):
+    """The lot a pasted lot page address names, from *lots*: ``/lots/<pk>/...`` or
+    ``/auctions/<slug>/lots/<number>/...``, with or without the host. ``None`` when *hint* isn't a lot
+    address at all, ``False`` when it is one for a lot *lots* doesn't hold."""
+    from urllib.parse import urlparse
+
+    from django.db.models import Q
+    from django.urls import Resolver404, resolve
+
+    if "/lots/" not in hint and not hint.startswith("lots/"):
+        return None
+    path = urlparse(hint if "//" in hint or hint.startswith("/") else "/" + hint).path or "/"
+    if not path.endswith("/"):
+        path += "/"
+    try:
+        match = resolve(path)
+    except Resolver404:
+        return None
+    if match.url_name in ("lot_by_pk", "lot_by_pk_and_slug"):
+        return lots.filter(pk=match.kwargs["pk"]).first() or False
+    if match.url_name in ("lot_in_auction", "lot_in_auction_with_slug"):
+        number = str(match.kwargs["custom_lot_number"])
+        which = Q(auction__slug=match.kwargs["slug"]) & (
+            Q(auction__use_seller_dash_lot_numbering=True, custom_lot_number=number)
+            | Q(auction__use_seller_dash_lot_numbering=False, lot_number_int=int(number))
+            if number.isdigit()
+            else Q(auction__use_seller_dash_lot_numbering=True, custom_lot_number=number)
+        )
+        return lots.filter(which).first() or False
+    return None
+
+
 def _lot_from_hint(user, hint: str, auction=None):
     """Find a lot by database id, lot number, or name, within what the user can see."""
     from django.db.models import Q
@@ -1834,6 +1917,9 @@ def _lot_from_hint(user, hint: str, auction=None):
         lots = lots.filter(Q(user=user) | Q(auction__in=command_palette._joined_auctions(user)))
     if auction:
         lots = lots.filter(auction=auction)
+    by_url = _lot_from_url(lots, hint)
+    if by_url is not None:
+        return by_url or None
     if hint.isdigit():
         by_pk = lots.filter(pk=int(hint)).first()
         if by_pk:

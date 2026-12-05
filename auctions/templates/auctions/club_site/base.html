@@ -1,0 +1,30 @@
+{% load static %}<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% block title %}{{ club.name }}{% endblock %}</title>
+<meta property="og:site_name" content="{{ club.name }}">
+{% if club.icon %}<link rel="icon" href="{{ club.icon.url }}">{% endif %}
+<link rel="stylesheet" href="{% static 'css/club_site.css' %}">
+<style>:root { --site-primary: {{ site.primary_color }}; --site-on-primary: {{ on_primary }}; --site-accent: {{ site.accent_color }}; --site-on-accent: {{ on_accent }}; }</style>
+</head>
+<body class="theme-{{ site.theme }}">
+<a class="skip-link" href="#content">Skip to content</a>
+<header class="site-header">
+  <div class="site-wrap">
+    <a class="site-name" href="/">{% if club.icon %}<img src="{{ club.icon.url }}" alt="" class="site-logo">{% endif %}{{ club.name }}</a>
+    <nav class="site-menu" aria-label="Main">
+      <ul>
+        {% for item in menu %}<li><a href="{{ item.url }}"{% if item.page and item.page == page.pk %} aria-current="page"{% endif %}>{{ item.label }}</a></li>{% endfor %}
+        {% if request.user.is_authenticated %}<li><a href="{% url 'account_logout' %}">Sign out</a></li>{% else %}<li><a href="{% url 'account_login' %}?next={{ request.path|urlencode }}">Sign in</a></li>{% endif %}
+      </ul>
+    </nav>
+  </div>
+</header>
+<main id="content" class="site-wrap site-main">
+{% block content %}{% endblock %}
+</main>
+<footer class="site-footer"><div class="site-wrap">&copy; {% now "Y" %} {{ club.name }}</div></footer>
+</body>
+</html>

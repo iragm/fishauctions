@@ -269,6 +269,8 @@ MIDDLEWARE = [
     # "debug_toolbar.middleware.DebugToolbarMiddleware",
     # First: every log line below it, the slow-request one included, carries this request's id.
     "auctions.log_context.RequestContextMiddleware",
+    # Before anything asks request.get_host(): a club website's host is checked here, not in ALLOWED_HOSTS.
+    "auctions.middleware.ClubSiteHostMiddleware",
     "auctions.middleware.SlowRequestMiddleware",  # So it times everything below it
     "django.middleware.security.SecurityMiddleware",
     "auctions.middleware.ContentSecurityPolicyMiddleware",  # Sets Content-Security-Policy
@@ -287,7 +289,13 @@ MIDDLEWARE = [
     # After AuthenticationMiddleware: it needs request.user to tell a visitor from a member.
     "auctions.middleware.ShortAnonymousSessionMiddleware",
     "auctions.middleware.PrivatePageMiddleware",
+    # Records 403s and rejected forms for the blocker review; see auctions/blockers.py.
+    "auctions.blockers.BlockerMiddleware",
 ]
+# Django's default storage, also recording every messages.error() as a blocker.
+MESSAGE_STORAGE = "auctions.blockers.RecordingMessageStorage"
+# Django's own page, after noting why on the request for BlockerMiddleware.
+CSRF_FAILURE_VIEW = "auctions.error_views.csrf_failure"
 
 ROOT_URLCONF = "fishauctions.urls"
 
@@ -314,6 +322,7 @@ TEMPLATES = [
                 "auctions.context_processors.label_print_method",
                 "auctions.context_processors.account_nav",
                 "auctions.context_processors.android_testers",
+                "auctions.context_processors.profile_reminder",
                 "auctions.context_processors.offline_auction",
             ],
             "string_if_invalid": TEMPLATE_STRING_IF_INVALID,
@@ -411,11 +420,20 @@ DATABASES = {
 
 ACCOUNT_AUTHENTICATED_LOGIN_REDIRECTS = True
 LOGIN_REDIRECT_URL = "/"
-LOGIN_URL = "/login/"
+# A name, so a club website reverses it to its own /a/login/.
+LOGIN_URL = "account_login"
 ACCOUNT_FORMS = {
     "signup": "auctions.forms.CustomSignupForm",
     "reset_password": "auctions.forms.CustomResetPasswordForm",
+    "request_login_code": "auctions.login_code.CustomRequestLoginCodeForm",
 }
+# Sign in with an emailed code, including for an address with no account yet: see auctions/login_code.py.
+# The code proves the inbox, so it satisfies the mandatory verification below. Three tries make a
+# guess hopeless, which is what lets the code live long enough for slow mail.
+ACCOUNT_LOGIN_BY_CODE_ENABLED = True
+ACCOUNT_LOGIN_BY_CODE_TIMEOUT = 10 * 60
+ACCOUNT_LOGIN_BY_CODE_MAX_ATTEMPTS = 3
+ACCOUNT_LOGIN_BY_CODE_SUPPORTS_RESEND = True
 ACCOUNT_USERNAME_VALIDATORS = "auctions.validators.USERNAME_VALIDATORS"
 # ACCOUNT_AUTHENTICATION_METHOD = "username_email"
 ACCOUNT_LOGIN_METHODS = {"username", "email"}
@@ -575,6 +593,15 @@ BEHIND_CLOUDFLARE = parse_bool_env(os.environ.get("BEHIND_CLOUDFLARE"), default=
 
 CLOUDFLARE_ZONE_ID = os.environ.get("CLOUDFLARE_ZONE_ID", "")
 CLOUDFLARE_CACHE_PURGE_API_TOKEN = os.environ.get("CLOUDFLARE_CACHE_PURGE_API_TOKEN", "")
+
+# Club websites on a club's own domain (auctions/club_domains.py), through Cloudflare for SaaS on the
+# zone above. The token needs Zone > SSL and Certificates > Edit; the target is a proxied hostname in
+# the zone that clubs point a CNAME at. Either unset hides custom domains; subdomains still work.
+CLOUDFLARE_SAAS_API_TOKEN = os.environ.get("CLOUDFLARE_SAAS_API_TOKEN", "")
+CLUB_SITE_CNAME_TARGET = os.environ.get("CLUB_SITE_CNAME_TARGET", "").strip().strip(".").lower()
+# Forwarding mail sent to a club's own domain (auctions/club_mail.py): the SES region that receives it,
+# where the ses-inbound-router Lambda runs. Unset hides forwarding.
+CLUB_MAIL_REGION = os.environ.get("CLUB_MAIL_REGION", "").strip()
 
 SECURE_REFERRER_POLICY = "strict-origin-when-cross-origin"
 
@@ -1169,6 +1196,8 @@ REST_FRAMEWORK = {
     "DEFAULT_THROTTLE_RATES": {
         "api_key_default": "1000/hour",
         "mobile_auth": "10/min",
+        # Two calls a person, and a room on one venue Wi-Fi signs in together; allauth also limits each address.
+        "mobile_code": "60/min",
         # Sized for admin bulk work: checkout is 2 calls a buyer, labels 1 a lot; 200/hour blocked checkout.
         "mobile_api": "1000/hour",
         # The emergency page asks whether the site is back every 20 seconds, per open tab.

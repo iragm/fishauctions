@@ -1438,6 +1438,8 @@ class ClubHTMxTable(tables.Table):
             reverse("club_detail", kwargs={"slug": record.slug}),
             record.name,
         )
+        if record.stall_reason == Club.MAY_BE_CLOSED:
+            link = format_html("{} <span class='text-muted small'>May be closed</span>", link)
         if not record.allow_joining:
             return link
         # bg-success needs dark text for contrast; see style_reference.md.

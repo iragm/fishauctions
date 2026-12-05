@@ -66,6 +66,7 @@ REPOINTED = frozenset(
         "auctions.AuctionHistory.user",
         "auctions.AuctionRandomOption.user",
         "auctions.BapAward.awarded_by",
+        "auctions.Blocker.user",
         "auctions.Club.brevo_connected_by",
         "auctions.Club.google_calendar_connected_by",
         "auctions.Club.mailchimp_connected_by",
@@ -73,6 +74,8 @@ REPOINTED = frozenset(
         "auctions.ClubAnnouncement.created_by",
         "auctions.ClubEvent.created_by",
         "auctions.ClubHistory.user",
+        "auctions.SitePageRevision.saved_by",
+        "auctions.SiteFormSubmission.user",
         "auctions.ClubMember.added_by",
         "auctions.ClubMoney.created_by",
         "auctions.SquareOffsitePayment.resolved_by",
@@ -106,6 +109,7 @@ REPOINTED = frozenset(
         "auctions.Species.added_by",
         "auctions.SpeciesSearchCache.created_by",
         "auctions.SpeciesNameVote.user",
+        "auctions.SpeciesFlag.confirmed_by",
         "auctions.TapToPayAttempt.created_by",
         # Self-bans and duplicates this makes are removed afterwards.
         "auctions.UserBan.banned_user",
@@ -136,6 +140,7 @@ REPOINTED_UNLESS_DUPLICATE = {
     "auctions.SignInStitch.user": ("session_id",),
     "auctions.SpeakerClaim.user": ("speaker",),
     "auctions.SpeakerTag.user": ("speaker", "tag"),
+    "auctions.SpeciesFlag.user": ("lot", "species"),
     "auctions.UserLabelPrefs.user": (),
     "authtoken.Token.user": (),
 }
