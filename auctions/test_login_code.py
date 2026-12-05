@@ -354,7 +354,8 @@ class NameAndReminderTests(_OpenAuctionMixin, StandardTestCase):
     def test_a_blank_name_does_not_join(self):
         auction = self.open_auction()
         user = self.nameless()
-        self.join_with_name(auction, user, "   ")
+        response = self.join_with_name(auction, user, "   ")
+        self.assertContains(response, "Enter your name to join this auction")
         user.refresh_from_db()
         self.assertEqual(user.first_name, "")
         self.assertFalse(AuctionTOS.objects.filter(user=user, auction=auction).exists())
@@ -371,6 +372,21 @@ class NameAndReminderTests(_OpenAuctionMixin, StandardTestCase):
         self.assertNotContains(page, 'id="join-name-modal"')
         self.assertContains(page, "Add your name to join")
         self.assertContains(page, reverse("contact_info"))
+
+    def test_a_name_a_club_typed_skips_the_dialog_and_the_contact_link(self):
+        auction = self.open_auction()
+        auction.require_phone_number = True
+        auction.save()
+        user = self.nameless("club-named@example.com")
+        user.userdata.phone_number = "555-555-0100"
+        user.userdata.save()
+        AuctionTOS.objects.create(
+            auction=self.online_auction, pickup_location=self.location, name="Robin Example", user=user
+        )
+        self.client.force_login(user)
+        page = self.client.get(auction.get_absolute_url())
+        self.assertNotContains(page, 'id="join-name-modal"')
+        self.assertNotContains(page, "Add your name to join")
 
     def test_reminder_on_dashboards_only_and_not_after_closing(self):
         user = self.nameless()

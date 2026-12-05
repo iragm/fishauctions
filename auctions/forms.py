@@ -1998,22 +1998,24 @@ class AuctionJoin(forms.ModelForm):
             link = self._missing_detail_link(user, auction)
             if link is not None:
                 submit = link
-        # Nameless (an emailed code with no club row behind it): Join opens a dialog that asks for it, here.
+        from auctions.signals import fill_name_from_rows
+
+        # Nameless, with no club row to take a name from: Join opens a dialog that asks for it, here.
         # Where a link replaces Join, the contact page asks for the name along with the rest.
         self.asks_name = bool(
             user
             and user.is_authenticated
             and not joined
             and isinstance(submit, Submit)
-            and not (user.first_name or user.last_name)
+            and not fill_name_from_rows(user)
             and not AuctionTOS.objects.filter(user=user, auction=auction).exists()
         )
         if self.asks_name:
             # Hidden, so a refusal becomes a message (form_invalid); the dialog renders the real input.
-            self.fields["name"] = forms.CharField(max_length=150, widget=HiddenInput())
+            self.fields["name"] = forms.CharField(max_length=150, required=False, widget=HiddenInput())
             submit = HTML(
                 format_html(
-                    '<button type="button" class="btn btn-success text-dark" id="join-asks-name">Join auction</button>'
+                    '<button type="button" class="btn btn-success text-dark" id="submit-id-submit">Join auction</button>'
                     '<div class="modal fade" id="join-name-modal" tabindex="-1" aria-labelledby="join-name-label"'
                     ' aria-hidden="true"><div class="modal-dialog"><div class="modal-content"><div class="modal-body">'
                     '<label for="id_name" class="form-label" id="join-name-label">{}</label>'
@@ -2026,9 +2028,10 @@ class AuctionJoin(forms.ModelForm):
                     "var form = document.getElementById('rule-form');"
                     "var modal = document.getElementById('join-name-modal');"
                     "var input = document.getElementById('id_name');"
-                    "document.getElementById('join-asks-name').addEventListener('click', function () {{"
+                    "document.getElementById('submit-id-submit').addEventListener('click', function () {{"
                     "input.required = false;"
-                    "if (form.reportValidity()) {{ bootstrap.Modal.getOrCreateInstance(modal).show(); }}"
+                    "if (!window.bootstrap) {{ form.requestSubmit(); }}"
+                    "else if (form.reportValidity()) {{ bootstrap.Modal.getOrCreateInstance(modal).show(); }}"
                     "}});"
                     "modal.addEventListener('shown.bs.modal', function () {{ input.required = true; input.focus(); }});"
                     "modal.addEventListener('hidden.bs.modal', function () {{ input.required = false; }});"
@@ -2125,6 +2128,8 @@ class AuctionJoin(forms.ModelForm):
 
         Phone wins when both are missing. The server checks in ``services`` remain the guard.
         """
+        from auctions.signals import fill_name_from_rows
+
         userdata = getattr(user, "userdata", None)
         if userdata is None:
             return None
@@ -2132,7 +2137,7 @@ class AuctionJoin(forms.ModelForm):
             label = "Add your phone number to join"
         elif (
             auction.require_phone_number
-            and not (user.first_name or user.last_name)
+            and not fill_name_from_rows(user)
             and not AuctionTOS.objects.filter(user=user, auction=auction).exists()
         ):
             label = "Add your name to join"
