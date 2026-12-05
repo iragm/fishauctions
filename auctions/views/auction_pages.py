@@ -1143,8 +1143,7 @@ class AuctionInfo(FormFrictionMixin, FormMixin, DetailView, AuctionViewMixin):
         form = self.get_form()
         if form.is_valid():
             if getattr(form, "asks_name", False):
-                request.user.first_name = form.cleaned_data["first_name"].strip()
-                request.user.last_name = form.cleaned_data["last_name"].strip()
+                request.user.first_name, request.user.last_name = form.name_parts()
                 request.user.save(update_fields=["first_name", "last_name"])
             _tos, _created, problem = join_auction(
                 request.user,
