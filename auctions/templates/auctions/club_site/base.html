@@ -10,36 +10,26 @@
 {% if can_edit %}<link rel="stylesheet" href="{% static 'summernote/summernote-lite.min.css' %}">{% endif %}
 <style>:root { --site-primary: {{ site.primary_color }}; --site-on-primary: {{ on_primary }}; --site-accent: {{ site.accent_color }}; --site-on-accent: {{ on_accent }}; }</style>
 </head>
-<body class="theme-{{ site.theme }}"{% if silent_sign_in_url %} data-silent-sign-in="{{ silent_sign_in_url }}"{% endif %}>
+<body class="theme-{{ site.theme }}"{% if silent_sign_in_url %} data-silent-sign-in="{{ silent_sign_in_url }}"{% endif %}{% if start_editing %} data-start-editing{% endif %}>
 <a class="skip-link" href="#content">Skip to content</a>
 {% if can_edit %}
-{% comment %}Only for the website's editors. Edit turns the page into its own editor (club_site_edit.js): its title and text change in place, and the menu can be dragged into a new order.{% endcomment %}
-<div class="site-tools" id="site-tools">{% csrf_token %}
+{% comment %}Only for the website's editors. Edit turns the page into its own editor (club_site_edit.js): its title and text change in place, pictures go in, the menu, footer and board are dragged into order, and the pencils open a small form for a link, a board member, the footer or the page's settings.{% endcomment %}
+<div class="site-tools" id="site-tools" data-dialog-url="{{ dialog_url }}" data-picture-url="{{ picture_url }}">{% csrf_token %}
   <div class="site-wrap">
-    {% if inline_url %}<button type="button" class="site-tool" data-edit-toggle>Edit</button><button type="button" class="site-tool site-tool-save" data-edit-save hidden>Save</button><button type="button" class="site-tool" data-edit-cancel hidden>Cancel</button><span class="site-tool-status" data-edit-status role="status"></span>{% else %}<button type="button" class="site-tool" data-menu-toggle>Arrange the menu</button>{% endif %}
-    <a class="site-tool" href="{{ add_page_url }}">Add a page</a>
+    {% if inline_url %}<button type="button" class="site-tool" data-edit-toggle>Edit</button><button type="button" class="site-tool site-tool-save" data-edit-save hidden>Save</button><button type="button" class="site-tool" data-edit-cancel hidden>Cancel</button>{% else %}<button type="button" class="site-tool" data-menu-toggle>Arrange</button>{% endif %}
+    {% if page.pk %}<button type="button" class="site-tool" data-dialog="page/{{ page.pk }}/">Page settings</button>{% endif %}
+    <button type="button" class="site-tool" data-dialog="newpage/">Add a page</button>
     <a class="site-tool" href="{{ settings_url }}">Website settings</a>
+    <span class="site-tool-status" data-edit-status role="status"></span>
   </div>
 </div>
+<dialog class="site-dialog" id="site-dialog" aria-labelledby="site-dialog-title"><div data-dialog-body></div></dialog>
 {% endif %}
-<header class="site-header">
-  <div class="site-wrap">
-    <a class="site-name" href="/">{% if club.icon %}<img src="{{ club.icon.url }}" alt="" class="site-logo">{% endif %}{{ club.name }}</a>
-    <button type="button" class="site-menu-toggle" aria-controls="site-menu" aria-expanded="false" data-menu-open><span class="site-menu-bars" aria-hidden="true"></span><span class="site-hidden">Menu</span></button>
-    <nav class="site-menu" id="site-menu" aria-label="Main">
-      <ul{% if can_edit %} data-sortable="{{ menu_order_url }}" data-sort-needs-edit{% endif %}>
-        {% for item in menu %}<li data-key="{{ item.key }}"><a href="{{ item.url }}"{% if item.page and item.page == page.pk %} aria-current="page"{% endif %}>{{ item.label }}</a></li>{% endfor %}
-      </ul>
-      <ul class="site-menu-account">
-        {% if request.user.is_authenticated %}<li><a href="{{ account_url }}">Account</a></li><li><a href="{% url 'account_logout' %}">Sign out</a></li>{% else %}<li><a href="{% url 'account_login' %}?next={{ request.path|urlencode }}">Sign in</a></li>{% endif %}
-      </ul>
-    </nav>
-  </div>
-</header>
+{% with club_chrome=chrome editable=True %}{% include "auctions/club_site/_header.html" %}{% endwith %}
 <main id="content" class="site-wrap site-main">
 {% block content %}{% endblock %}
 </main>
-<footer class="site-footer"><div class="site-wrap">&copy; {% now "Y" %} {{ club.name }}</div></footer>
+{% with club_chrome=chrome editable=True %}{% include "auctions/club_site/_footer.html" %}{% endwith %}
 <script src="{% static 'js/club_site.js' %}"></script>
 {% if can_edit %}
 <script src="{% static 'js/vendor/jquery.min.js' %}"></script>

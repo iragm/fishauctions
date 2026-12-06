@@ -13,14 +13,9 @@
 .theme-preview-line.short { width: 60%; }
 .theme-preview .site-button { display: inline-block; margin-top: .2rem; padding: .1rem .5rem; border-radius: .2rem; background: var(--site-accent, #e07a1f); color: var(--site-on-accent, #fff); font-weight: 600; }
 /* The same differences club_site.css draws between the themes, in miniature. */
-.theme-preview.theme-modern { font-family: "Helvetica Neue", Arial, sans-serif; }
-.theme-preview.theme-modern .site-header { box-shadow: 0 2px 6px rgba(0, 0, 0, .25); }
-.theme-preview.theme-bold { font-family: "Trebuchet MS", system-ui, sans-serif; }
-.theme-preview.theme-bold .site-header { padding: .6rem .5rem; }
-.theme-preview.theme-bold .site-name { text-transform: uppercase; letter-spacing: .05em; font-size: .8rem; }
-.theme-preview.theme-bold .theme-preview-h1 { border-left: .25rem solid var(--site-accent, #e07a1f); padding-left: .3rem; }
-.theme-preview.theme-nature { font-family: Georgia, "Times New Roman", serif; background: #f6f4ee; }
-.theme-preview.theme-nature .site-header { border-bottom: 4px solid var(--site-accent, #e07a1f); }
-.theme-preview.theme-minimal .site-header { background: #fff; color: #1d1d1d; border-bottom: 1px solid #e5e5e5; }
+.theme-preview.theme-light_plain .site-header { background: #fff; color: var(--site-primary, #1f5f8b); border-bottom: 1px solid #e5e5e5; }
+.theme-preview.theme-dark { background: #16181c; color: #e8e8e8; }
+.theme-preview.theme-dark .site-header { background: #0d0e10; color: #fff; border-bottom: 3px solid var(--site-primary, #1f5f8b); }
+.theme-preview.theme-dark .theme-preview-line { background: #44484f; }
 [data-sortable] [draggable="true"] { cursor: grab; }
 [data-sortable] .sorting { opacity: .5; }

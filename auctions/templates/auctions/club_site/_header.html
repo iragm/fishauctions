@@ -1,0 +1,16 @@
+{% comment %}The club's header and menu: on its own pages (club_site/base.html) and on this site's pages under /a/ (base.html). Everything comes from club_sites.chrome, as club_chrome.{% endcomment %}
+<header class="site-header">
+  <div class="site-wrap">
+    <a class="site-name" href="/">{% if club_chrome.club.icon %}<img src="{{ club_chrome.club.icon.url }}" alt="" class="site-logo">{% endif %}{{ club_chrome.club.name }}</a>
+    <button type="button" class="site-menu-toggle" aria-controls="site-menu" aria-expanded="false" data-menu-open><span class="site-menu-bars" aria-hidden="true"></span><span class="site-hidden">Menu</span></button>
+    <nav class="site-menu" id="site-menu" aria-label="Main">
+      <ul{% if club_chrome.can_edit and editable %} data-sortable="{{ club_chrome.menu_order_url }}" data-sort-needs-edit{% endif %}>
+        {% for item in club_chrome.menu %}<li data-key="{{ item.key }}"><a href="{{ item.url }}"{% if item.page and item.page == page.pk %} aria-current="page"{% endif %}>{{ item.label }}</a>{% if club_chrome.can_edit and editable and not item.page %}<button type="button" class="site-edit-button" data-dialog="link/{{ item.key|slice:'5:' }}/" aria-label="Change {{ item.label }}">&#9998;</button>{% endif %}</li>{% endfor %}
+        {% if club_chrome.can_edit and editable %}<li class="site-edit-only"><button type="button" class="site-edit-button" data-dialog="link/?place=menu">+ Add a link</button></li>{% endif %}
+      </ul>
+      <ul class="site-menu-account">
+        {% if request.user.is_authenticated %}<li><a href="{{ club_chrome.membership_url }}">Membership</a></li><li><form method="post" action="{{ club_chrome.sign_out_url }}?next={{ request.get_full_path|urlencode }}" class="site-sign-out">{% csrf_token %}<button type="submit">Sign out</button></form></li>{% else %}<li><a href="{% url 'account_login' %}?next={{ request.get_full_path|urlencode }}">Sign in</a></li>{% endif %}
+      </ul>
+    </nav>
+  </div>
+</header>

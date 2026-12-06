@@ -5,6 +5,7 @@
 {% block content %}
 {{ form.media }}
 {% include "club_ribbon.html" %}
+<div class="help-note"><i class="bi bi-lightbulb-fill"></i><div>The emails members get when they join, when it's time to renew, and when their membership runs out.</div></div>
 
 {% if not club.can_send_email %}
 <div class="alert alert-warning text-dark mb-3" role="alert">

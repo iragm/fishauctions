@@ -25,7 +25,7 @@
   })(window,document,'script','dataLayer','{{ GOOGLE_TAG_ID }}');</script>{% endif %}
   <!-- End Google Tag Manager -->
 {% endif %}{% endblock %}
-  <html class="no-js" lang="en" data-bs-theme="dark">
+  <html class="no-js" lang="en" data-bs-theme="{% if club_chrome and club_chrome.site.theme != 'dark' %}light{% else %}dark{% endif %}">
     <head>
         <meta charset="utf-8" />
         {% block ads %}
@@ -145,6 +145,8 @@
         <link rel="stylesheet" href="{% static 'css/vendor/bootstrap-icons.min.css' %}">
         {% endblock %}
         <link rel="stylesheet" type="text/css" href="{% static 'css/auction_site.css' %}">
+        {% comment %}On a club's own website (under /a/), its header, footer, colours and theme instead of ours.{% endcomment %}
+        {% if club_chrome %}<link rel="stylesheet" href="{% static 'css/club_site.css' %}"><style>:root { --site-primary: {{ club_chrome.site.primary_color }}; --site-on-primary: {{ club_chrome.on_primary }}; --site-accent: {{ club_chrome.site.accent_color }}; --site-on-accent: {{ club_chrome.on_accent }}; }</style>{% endif %}
         <style>
 .bs-canvas-overlay {
    opacity: 0;
@@ -278,7 +280,7 @@
       {% block extra_head %}{% endblock %}
     </head>
 
-    <body class="{% block body_class %}{% endblock %}">
+    <body class="{% if club_chrome %}theme-{{ club_chrome.site.theme }} club-site-app {% endif %}{% block body_class %}{% endblock %}">
       {% comment %}WCAG 2.4.1: the first thing a keyboard or screen reader lands on, so the navbar and every banner above the content can be skipped in one keystroke. Bootstrap's .visually-hidden-focusable draws it only while it has focus, so it costs nothing on screen. The target is the main landmark below; auctions/test_template_a11y.py holds them together.{% endcomment %}
       <a href="#content" class="visually-hidden-focusable">Skip to main content</a>
       {% if GOOGLE_TAG_ID and not request.is_private_page %}
@@ -310,7 +312,9 @@
             data-login_uri="{% url 'google_login_by_token' %}">
         </div>
       {% endif %}
-      {% if not request.is_mobile_app %}
+      {% if club_chrome and not request.is_mobile_app %}
+      {% include "auctions/club_site/_header.html" %}
+      {% elif not request.is_mobile_app %}
       <nav class="navbar navbar-expand-lg bg-primary bg-gradient bg-opacity-75" data-bs-theme="dark">
         <div class="container-fluid">
           <a class="navbar-brand" href="{% if club_site %}/{% else %}{% url 'home' %}{% endif %}">{{ navbar_brand }}</a>
@@ -515,6 +519,7 @@
         </div>
         {% block undiv_content %}{% endblock %}
         </main>
+        {% if club_chrome and not request.is_mobile_app %}{% include "auctions/club_site/_footer.html" %}<script src="{% static 'js/club_site.js' %}"></script>{% endif %}
         {% if not request.is_mobile_app %}
         {% comment %}17 U.S.C. 512(c)(2) wants the designated agent's details "available to the public" on the site; the footer is where a rightsholder looks, and it is the one line that renders on every page. The link is hidden when no agent is configured, because /dmca/ 404s without one.{% endcomment %}
         <div class="mt-5 d-flex justify-content-center hide-fullscreen"><small class="text-muted hide-fullscreen">{% if show_footer_icon %}<img src="{% static 'icon-footer.png' %}" alt="" class="me-1" style="height:1.2em;width:auto;vertical-align:text-bottom;">{% endif %}{{ copyright_message | safe }}</small></div>

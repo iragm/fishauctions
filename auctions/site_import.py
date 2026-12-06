@@ -62,6 +62,8 @@ MAX_LISTING_BYTES = 8 * 1024 * 1024
 MAX_FILES = 2000
 MAX_SITE_BYTES = 2 * 1024 * 1024 * 1024
 MAX_LIST_PAGES = 10
+#: Lines of "what's being brought over" the import page shows as it goes.
+STEPS_KEPT = 300
 MEDIA_PER_RUN = 25
 #: How long the editor shows the last import's report.
 REPORT_SECONDS = 7 * 24 * 3600
@@ -215,21 +217,27 @@ def wordpress_base(raw: str | None) -> tuple[str, str]:
     return f"{parts.scheme}://{parts.hostname.lower()}", ""
 
 
+def not_wordpress(base: str) -> str:
+    return (
+        f"{base} doesn't look like a WordPress site, so nothing was imported. "
+        "Add your pages here and copy the text across instead."
+    )
+
+
 def _listing(base: str, kind: str, fetch) -> list[dict]:
     rows = []
     for number in range(1, MAX_LIST_PAGES + 1):
         url = f"{base}/wp-json/wp/v2/{kind}?per_page=100&page={number}&status=publish"
         try:
             body, _type, _url = fetch(url, max_bytes=MAX_LISTING_BYTES)
-        except ImportProblem:
+        except ImportProblem as error:
             if number == 1:
-                raise
+                raise ImportProblem(not_wordpress(base)) from error
             break
         try:
             batch = json.loads(body)
         except ValueError as error:
-            msg = f"{base} doesn't look like a WordPress site."
-            raise ImportProblem(msg) from error
+            raise ImportProblem(not_wordpress(base)) from error
         if not isinstance(batch, list) or not batch:
             break
         rows += [row for row in batch if isinstance(row, dict)]
@@ -260,7 +268,7 @@ class _Importer:
         host = urlsplit(base).hostname
         bare = host.removeprefix("www.")
         self.hosts = {bare, "www." + bare}
-        self.report = {"pages": 0, "posts": 0, "forms": 0, "menu": 0, "files": 0, "problems": []}
+        self.report = {"pages": 0, "posts": 0, "forms": 0, "menu": 0, "files": 0, "problems": [], "steps": []}
         self.forms_by_source = {}
         self.media_count = site.media.count()
         self.home_imported = False
@@ -268,6 +276,11 @@ class _Importer:
     def problem(self, text: str) -> None:
         if len(self.report["problems"]) < 50:
             self.report["problems"].append(text)
+
+    def step(self, text: str) -> None:
+        """What's being brought over now, saved as it happens so the import page can show it."""
+        self.report["steps"] = [*self.report["steps"], text][-STEPS_KEPT:]
+        save_report(self.site, {**self.report, "state": "running", "source": self.base})
 
     # A link or picture address as the club's site should have it.
     def local(self, url: str) -> str | None:
@@ -350,6 +363,7 @@ class _Importer:
 
         heading = container.select_one(".wpforms-title")
         title = (heading.get_text(" ", strip=True) if heading else "") or page_title or "Form"
+        self.step(f"Form: {title}")
         words = f"{slug} {title}".lower()
         if "contact" in words:
             kind = SiteForm.KIND_CONTACT
@@ -438,6 +452,7 @@ class _Importer:
             if problem:
                 self.problem(f"“{title}” wasn't copied: its address {row.get('link', '')} can't be used here.")
                 continue
+            self.step(f"Page: {title}")
             body, form = self.convert(_rendered(row.get("content")), title, row.get("slug", ""))
             existing = SitePage.objects.filter(site=self.site, path=path).first()
             try:
@@ -474,6 +489,7 @@ class _Importer:
                 # Posts keep no versions, so one already here (and perhaps edited since) is left alone.
                 self.report["posts_kept"] = self.report.get("posts_kept", 0) + 1
                 continue
+            self.step(f"News post: {title}")
             body, _form = self.convert(_rendered(row.get("content")), title, slug)
             try:
                 club_sites.save_post(
@@ -493,6 +509,7 @@ class _Importer:
             return
         for tag in main.select("nav, form, script, style, noscript"):
             tag.decompose()
+        self.step("The home page")
         body, _form = self.convert(main.decode_contents(), self.site.club.name, "")
         club_sites.save_page(
             self.site,
@@ -511,6 +528,7 @@ class _Importer:
         nav = soup.find("nav")
         if nav is None:
             return
+        self.step("The menu")
         for order, anchor in enumerate(nav.find_all("a", href=True)[:30]):
             label = anchor.get_text(" ", strip=True)[:60]
             if not label:
@@ -528,14 +546,16 @@ class _Importer:
                 if not url:
                     continue
                 SiteMenuLink.objects.update_or_create(
-                    site=self.site, label=label, defaults={"url": url[:500], "menu_order": order}
+                    site=self.site, label=label, place="menu", defaults={"url": url[:500], "menu_order": order}
                 )
             self.report["menu"] += 1
 
     def run(self) -> dict:
         from .models import SiteMedia
 
+        self.step("Reading the list of pages")
         pages = _listing(self.base, "pages", self.fetch)
+        self.step("Reading the list of news posts")
         posts = _listing(self.base, "posts", self.fetch)
         try:
             home_body, _type, _url = self.fetch(self.base + "/")
@@ -593,6 +613,11 @@ def copy_media(site, fetch=fetch, limit: int = MEDIA_PER_RUN) -> int:
             if not _looks_like(kind, body):
                 msg = "not the file its name says"
                 raise ImportProblem(msg)
+            if kind == "image" and extension != ".gif":
+                # Kept no bigger than a page shows it; a GIF may move, so it stays as it was.
+                shrunk = club_sites.shrink_picture(body, keep=extension)
+                if shrunk is not None and len(shrunk[0]) < len(body):
+                    body = shrunk[0]
             if default_storage.exists(media.name):
                 default_storage.delete(media.name)
             saved = default_storage.save(media.name, ContentFile(body))
@@ -605,9 +630,11 @@ def copy_media(site, fetch=fetch, limit: int = MEDIA_PER_RUN) -> int:
         except Exception as error:
             logger.info("club site %s: %s not copied: %s", site.pk, media.source_url, error)
             SiteMedia.objects.filter(pk=media.pk).update(failed=True)
+            _note(site, f"Couldn't copy {_file_name(media.source_url)}")
             continue
         used += len(body)
         SiteMedia.objects.filter(pk=media.pk).update(copied=True, size=len(body))
+        _note(site, f"Copied {_file_name(media.source_url)}")
     return SiteMedia.objects.filter(site=site, copied=False, failed=False).count()
 
 
@@ -628,6 +655,30 @@ def _copying_key(site) -> str:
 
 #: A copy chain that hasn't checked in for this long is taken as dead, and the next look restarts it.
 COPYING_SECONDS = 900
+
+
+def _file_name(url: str) -> str:
+    return unquote(posixpath.basename(urlsplit(url or "").path)) or url
+
+
+def _note(site, text: str) -> None:
+    """A line for the import page's running list, while files are copied after the import."""
+    report = last_report(site)
+    if isinstance(report, dict):
+        report["steps"] = [*report.get("steps", []), text][-STEPS_KEPT:]
+        save_report(site, report)
+
+
+def failed_files(site) -> list[dict]:
+    """The files the last import couldn't copy, by name and where they were, for the club to fetch by hand."""
+    from .models import SiteMedia
+
+    return [
+        {"name": _file_name(url), "url": url}
+        for url in SiteMedia.objects.filter(site=site, failed=True)
+        .order_by("pk")
+        .values_list("source_url", flat=True)[:50]
+    ]
 
 
 def last_report(site) -> dict | None:

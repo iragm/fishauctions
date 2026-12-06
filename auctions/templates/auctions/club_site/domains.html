@@ -1,8 +1,10 @@
 {% extends "base.html" %}
-{% block title %}Domains &mdash; {{ club.name }}{% endblock %}
+{% block title %}Domain and email &mdash; {{ club.name }}{% endblock %}
 {% block content %}
-<h4>Your own domain</h4>
-{% if ready %}
+{% include "club_ribbon.html" %}
+{% comment %}Under Setup. A domain is for the website (pointed here) or only for email (proven by its TXT record; the website stays wherever it is hosted). Once a domain is usable, its email can come here: one address per member with a role, and everything else to one address.{% endcomment %}
+<div class="help-note mt-3"><i class="bi bi-lightbulb-fill"></i><div>{% if domains %}Your website and email on a domain you own.{% else %}Right now your site can be viewed at <a href="{% if request.is_secure %}https{% else %}http{% endif %}://{{ subdomain_url }}/" target="_blank" rel="noopener">{{ subdomain_url }}</a>. If you have a domain name purchased elsewhere, you can add it here.{% endif %}</div></div>
+{% if ready or mail_ready %}
 <form method="post" class="card mb-3">
   <div class="card-body">
     {% csrf_token %}<input type="hidden" name="action" value="add">
@@ -11,55 +13,69 @@
       <input type="text" name="hostname" id="domain-hostname" class="form-control" placeholder="www.example.org" required>
       <button type="submit" class="btn btn-success text-dark">Add</button>
     </div>
+    {% if mail_ready %}<div class="form-check mt-2"><input class="form-check-input" type="checkbox" name="mail_only" value="1" id="domain-mail-only"{% if not ready %} checked disabled{% endif %}><label class="form-check-label" for="domain-mail-only">Only for email: our website is hosted somewhere else, like Wix</label></div>{% if not ready %}<input type="hidden" name="mail_only" value="1">{% endif %}{% endif %}
   </div>
 </form>
-{% else %}
-<p class="text-muted">Your website is at {{ subdomain_url }}.</p>
 {% endif %}
 {% for domain in domains %}
 <div class="card mb-3"><div class="card-body">
   <div class="d-flex flex-wrap justify-content-between align-items-center gap-2">
     <div><strong>{{ domain.hostname }}</strong>
-      {% if domain.verified %}<span class="badge text-bg-success">Working</span>{% else %}<span class="badge text-bg-secondary">Not pointed here yet</span>{% endif %}
+      {% if domain.mail_only %}<span class="badge text-bg-info">Email only</span>{% endif %}
+      {% if domain.usable %}<span class="badge text-bg-success">Working</span>{% elif domain.mail_only %}<span class="badge text-bg-secondary">Not proven yet</span>{% else %}<span class="badge text-bg-secondary">Not pointed here yet</span>{% endif %}
       {% if domain.is_primary %}<span class="badge text-bg-primary">Main</span>{% endif %}
     </div>
     <form method="post" class="d-flex gap-2">{% csrf_token %}<input type="hidden" name="domain" value="{{ domain.pk }}">
       <button type="submit" name="action" value="check" class="btn btn-sm btn-primary">Check</button>
       {% if domain.verified and not domain.is_primary %}<button type="submit" name="action" value="primary" class="btn btn-sm btn-secondary">Make main</button>{% endif %}
-      <button type="submit" name="action" value="remove" class="btn btn-sm btn-danger" data-confirm="It stops showing your website." data-confirm-title="Remove {{ domain.hostname }}?" data-confirm-ok="Remove">Remove</button>
+      <button type="submit" name="action" value="remove" class="btn btn-sm btn-danger" data-confirm="{% if domain.mail_only %}Its email stops coming here.{% else %}It stops showing your website.{% endif %}" data-confirm-title="Remove {{ domain.hostname }}?" data-confirm-ok="Remove">Remove</button>
     </form>
   </div>
   {% if domain.problem %}<div class="text-warning small mt-2">{{ domain.problem }}</div>{% endif %}
   {% if domain.steps %}
   <div class="mt-2">
-    {% if domain.steps.provider %}<div class="small text-muted">DNS at {% if domain.steps.dns_url %}<a href="{{ domain.steps.dns_url }}" target="_blank" rel="noopener noreferrer">{{ domain.steps.provider }}</a>{% else %}{{ domain.steps.provider }}{% endif %}</div>{% endif %}
+    <div class="small text-muted">Add {% if domain.steps.records|length == 1 %}this record{% else %}these records{% endif %} where the domain's DNS is kept{% if domain.steps.provider %}: {% if domain.steps.dns_url %}<a href="{{ domain.steps.dns_url }}" target="_blank" rel="noopener noreferrer">{{ domain.steps.provider }}</a>{% else %}{{ domain.steps.provider }}{% endif %}{% endif %}.</div>
     <table class="table table-sm mb-1"><thead><tr><th>Type</th><th>Name</th><th>Value</th></tr></thead>
       <tbody>{% for record in domain.steps.records %}<tr><td>{{ record.type }}</td><td><code>{{ record.name }}</code></td><td><code>{{ record.value }}</code></td></tr>{% endfor %}</tbody></table>
     {% if domain.steps.note %}<div class="small">{{ domain.steps.note }}</div>{% endif %}
     <a class="small" href="mailto:?subject={{ domain.hostname|urlencode }}&amp;body={{ domain.steps_text|urlencode }}">Email these steps</a>
   </div>
   {% endif %}
-  {% if mail_ready and domain.verified %}
+  {% if mail_ready and domain.usable %}
   <div class="mt-3">
+    <h6>Email</h6>
     {% if domain.forward_email %}
     <form method="post" class="d-flex flex-wrap gap-2 align-items-center">{% csrf_token %}<input type="hidden" name="domain" value="{{ domain.pk }}">
-      <span>Email to any address here goes to {{ domain.forward_to }}</span>
+      <span>All other email to {{ domain.mail_hostname }} goes to {{ domain.forward_to }}</span>
       {% if domain.mail_ready %}<span class="badge text-bg-success">Working</span>{% endif %}
       <button type="submit" name="action" value="stop_forward" class="btn btn-sm btn-secondary">Stop</button>
     </form>
     {% if domain.mail_steps %}
-    <table class="table table-sm mt-2 mb-0"><thead><tr><th>Type</th><th>Name</th><th>Value</th></tr></thead>
+    <div class="small text-muted mt-2">Add these where the domain's DNS is kept. The MX record replaces any email the domain gets now.</div>
+    <table class="table table-sm mb-0"><thead><tr><th>Type</th><th>Name</th><th>Value</th></tr></thead>
       <tbody>{% for record in domain.mail_steps %}<tr><td>{{ record.type }}</td><td><code>{{ record.name }}</code></td><td><code>{{ record.value }}</code></td></tr>{% endfor %}</tbody></table>
+    {% endif %}
+    <ul class="list-unstyled mt-2 mb-2">
+      {% for route in domain.mail_routes.all %}
+      <li><form method="post" class="d-inline">{% csrf_token %}<input type="hidden" name="domain" value="{{ domain.pk }}"><input type="hidden" name="route" value="{{ route.pk }}">{{ route.local_part }}@{{ domain.mail_hostname }} goes to {{ route.member.name|default:"a club member" }} <button type="submit" name="action" value="route_remove" class="btn btn-link btn-sm p-0 align-baseline">Remove</button></form></li>
+      {% endfor %}
+    </ul>
+    {% if route_members %}
+    <form method="post" class="row g-2 align-items-center">{% csrf_token %}<input type="hidden" name="domain" value="{{ domain.pk }}">
+      <div class="col-auto"><div class="input-group input-group-sm"><input type="text" name="local_part" class="form-control" placeholder="president" aria-label="Address" required><span class="input-group-text">@{{ domain.mail_hostname }}</span></div></div>
+      <div class="col-auto"><select name="member" class="form-select form-select-sm" aria-label="Goes to" required><option value="">Goes to...</option>{% for member in route_members %}<option value="{{ member.pk }}">{{ member.name|default:"Unnamed member" }}</option>{% endfor %}</select></div>
+      <div class="col-auto"><button type="submit" name="action" value="route_add" class="btn btn-sm btn-primary">Add an address</button></div>
+    </form>
     {% endif %}
     {% else %}
     <form method="post" class="input-group input-group-sm">{% csrf_token %}<input type="hidden" name="domain" value="{{ domain.pk }}">
-      <input type="email" name="forward_to" class="form-control" placeholder="Forward its email to" required>
-      <button type="submit" name="action" value="forward" class="btn btn-primary">Forward</button>
+      <input type="email" name="forward_to" class="form-control" placeholder="Send its email to" aria-label="Send its email to" required>
+      <button type="submit" name="action" value="forward" class="btn btn-primary">Get email here</button>
     </form>
+    <div class="small text-muted mt-1">The club's contact address or a member's. You can send addresses like president@ to someone else after.</div>
     {% endif %}
   </div>
   {% endif %}
 </div></div>
 {% endfor %}
-<a href="{% url 'club_site' club.slug %}" class="btn btn-secondary">Back to the website</a>
 {% endblock %}

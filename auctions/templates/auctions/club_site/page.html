@@ -2,9 +2,17 @@
 {% block title %}{% if page.path %}{{ page.title }} &middot; {% endif %}{{ club.name }}{% endblock %}
 {% block content %}
 {% if not page.published %}<p class="site-draft">This is a draft. Only you and the website's other editors can see it.</p>{% endif %}
-{% if can_edit %}<p class="site-edit"><a href="{{ edit_url }}">All of this page's settings</a></p>{% endif %}
 {% if page.path %}<h1 data-edit-title>{{ page.title }}</h1>{% elif can_edit %}<h1 data-edit-title class="site-edit-only">{{ page.title }}</h1>{% endif %}
 <div class="site-body" data-edit-body{% if inline_url %} data-save-url="{{ inline_url }}"{% endif %}>{{ body|safe }}</div>
+{% if current_auction or coming_up or join_url %}
+<section class="site-coming-up" aria-label="Coming up">
+  {% if current_auction or join_url %}<p>{% if current_auction %}<a class="site-button" href="{{ current_auction.get_absolute_url }}">{{ current_auction.title }}</a> {% endif %}{% if join_url %}<a class="site-button site-button-plain" href="{{ join_url }}">Join the club</a>{% endif %}</p>{% endif %}
+  {% if coming_up %}<h2>Coming up</h2>
+  <ul class="site-list">
+    {% for event, url in coming_up %}<li>{% if url %}<a href="{{ url }}">{{ event.title }}</a>{% else %}{{ event.title }}{% endif %} <span class="site-muted">{{ event.date_start|date:"l, F j, g:i A" }}{% if event.location %} &middot; {{ event.location }}{% endif %}</span>{% if event.cancelled %} <strong>Cancelled</strong>{% endif %}</li>{% endfor %}
+  </ul>{% endif %}
+</section>
+{% endif %}
 {% if announcements %}
 <section class="site-announcements" aria-label="Announcements">
   {% for announcement in announcements %}<div class="site-announcement"><div class="site-muted">{{ announcement.sent_at|date:"F j, Y" }}</div>{{ announcement.text|linebreaksbr }}</div>{% endfor %}
@@ -25,9 +33,10 @@
 </ul>
 {% endif %}
 {% elif page.kind == "board" %}
-<div class="site-cards">
+<div class="site-cards"{% if can_edit %} data-sortable="{{ chrome.board_order_url }}" data-sort-needs-edit{% endif %}>
   {% for officer in officers %}
-  <div class="site-card">
+  <div class="site-card" data-key="{{ officer.pk }}">
+    {% if can_edit %}<button type="button" class="site-edit-button site-card-edit" data-dialog="officer/{{ officer.pk }}/" aria-label="Change {{ officer.name }}">&#9998;</button>{% endif %}
     {% if officer.photo %}<img src="{{ officer.photo.url }}" alt="" class="site-photo">{% endif %}
     <div class="site-card-title">{{ officer.name }}</div>
     <div class="site-muted">{{ officer.title }}</div>
@@ -36,6 +45,13 @@
   </div>
   {% endfor %}
 </div>
+{% if can_edit %}<p class="site-edit-only"><button type="button" class="site-edit-button" data-dialog="officer/">+ Add someone to the board</button></p>{% endif %}
+{% elif page.kind == "bap" %}
+{% for board in leaderboards %}
+<h2>{{ board.title }}</h2>
+<ol class="site-list site-leaderboard">{% for rank, name, points in board.rows %}<li><span class="site-muted">{{ rank }}.</span> {{ name }} <span class="site-muted">{{ points }} point{{ points|pluralize }}</span></li>{% endfor %}</ol>
+{% empty %}<p class="site-muted">No points yet.</p>
+{% endfor %}
 {% elif page.kind == "sponsors" %}
 <div class="site-cards">
   {% for sponsor in sponsors %}

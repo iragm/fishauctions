@@ -3,6 +3,7 @@
 
 {% block content %}
 {% include "club_ribbon.html" %}
+<div class="help-note"><i class="bi bi-lightbulb-fill"></i><div>Keys for programs that read your club's data, like a script on your own website.</div></div>
 
 <div class="mb-3">
   <a href="{% url 'club_api_key_create' club.slug %}" class="btn btn-sm btn-success"><i class="bi bi-plus-lg"></i> Create new key</a>
