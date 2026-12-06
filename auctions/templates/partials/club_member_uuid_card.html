@@ -26,7 +26,7 @@
     </p>
   {% endif %}
 
-  <p class="mb-3 text-muted small">Member since: {{ member.createdon|date:"M j, Y" }}</p>
+  <p class="mb-3 text-muted small">Member since: {{ member.createdon|date:"M j, Y" }}{% if request.user.is_authenticated and member.user_id == request.user.id %} &middot; <a href="{% url 'contact_info' %}">Edit your contact info</a>{% endif %}</p>
 
   {% google_wallet_save_url member as wallet_url %}
   {% comment %}

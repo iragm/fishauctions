@@ -1,0 +1,15 @@
+{% comment %}The club's footer: its own line, its links (dragged into order in edit mode), its Facebook, Discord and Instagram, and the calendar links.{% endcomment %}
+<footer class="site-footer">
+  <div class="site-wrap">
+    {% if club_chrome.site.footer_text %}<p class="site-footer-text">{{ club_chrome.site.footer_text|linebreaksbr }}</p>{% endif %}
+    {% if club_chrome.footer_links or club_chrome.can_edit and editable %}
+    <ul class="site-footer-links"{% if club_chrome.can_edit and editable %} data-sortable="{{ club_chrome.footer_order_url }}" data-sort-needs-edit{% endif %}>
+      {% for link in club_chrome.footer_links %}<li data-key="{{ link.key }}"><a href="{{ link.url }}">{{ link.label }}</a>{% if club_chrome.can_edit and editable %}<button type="button" class="site-edit-button" data-dialog="link/{{ link.pk }}/" aria-label="Change {{ link.label }}">&#9998;</button>{% endif %}</li>{% endfor %}
+      {% if club_chrome.can_edit and editable %}<li class="site-edit-only"><button type="button" class="site-edit-button" data-dialog="link/?place=footer">+ Add a link</button></li>{% endif %}
+    </ul>
+    {% endif %}
+    {% if club_chrome.social_links %}<ul class="site-footer-links">{% for label, url in club_chrome.social_links %}<li><a href="{{ url }}" rel="noopener noreferrer" target="_blank">{{ label }}</a></li>{% endfor %}</ul>{% endif %}
+    {% if club_chrome.calendar %}<p class="site-footer-calendar">Add our events to your calendar: <a href="{{ club_chrome.calendar.google }}" rel="noopener noreferrer" target="_blank">Google</a> &middot; <a href="{{ club_chrome.calendar.subscribe }}">Apple or Outlook</a></p>{% endif %}
+    <p class="site-footer-name">&copy; {% now "Y" %} {{ club_chrome.club.name }}{% if club_chrome.can_edit and editable %} <button type="button" class="site-edit-button site-edit-only-inline" data-dialog="footer/">&#9998; Change the footer</button>{% endif %}</p>
+  </div>
+</footer>

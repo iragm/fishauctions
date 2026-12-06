@@ -63,7 +63,7 @@ PUBLIC_ROUTE_NAMES = frozenset(
         "auction-autocomplete", "auctiontos-autocomplete", "category-autocomplete", "lot-autocomplete",
         "species-autocomplete", "club-member-merge-autocomplete", "auction_custom_dropdown_options",
         "auction_custom_random_options", "htmx_lot", "save_lot_ajax", "guess_category", "get_auction_info",
-        "club-member-autocomplete",
+        "club-member-autocomplete", "club-event-autocomplete",
         # Aliases of lot_by_pk; the lot page is public.
         "lot_in_auction", "lot_in_auction_with_slug",
         # Third-party and account flows: allauth's re-auth prompt, the social round trip, the

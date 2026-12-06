@@ -72,6 +72,7 @@ def club_sidebar(context):
         "donation_settings",
         "website_integration",
         "site",
+        "domain",
     }
 
     bap_lots_base = reverse("club_bap_lots", kwargs={"slug": club.slug})

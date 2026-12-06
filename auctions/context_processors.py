@@ -237,9 +237,13 @@ def site_config(request):
     club_site = getattr(request, "club_site", None)
     if club_site:
         # A club's own website: its name in the navbar, and nothing of ours anywhere.
+        from . import club_sites
+
         return {
             **_site_config(request),
             "club_site": club_site,
+            # Its header and footer, drawn by base.html instead of ours.
+            "club_chrome": club_sites.chrome(request, club_site, False),
             "navbar_brand": club_site.club.name,
             "copyright_message": "",
             "show_footer_icon": False,

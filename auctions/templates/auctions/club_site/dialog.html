@@ -1,0 +1,21 @@
+{% comment %}One small form in the club site's editor dialog (ClubSiteDialogView), opened by a pencil in edit mode. club_site_edit.js posts it and reloads the page when it saves.{% endcomment %}
+<form method="post" action="{{ action }}" enctype="multipart/form-data" novalidate data-dialog-form>
+  {% csrf_token %}
+  <h2 id="site-dialog-title">{{ heading }}</h2>
+  {% for error in form.non_field_errors %}<p class="site-form-error">{{ error }}</p>{% endfor %}
+  {% for field in form %}
+  {% if field.is_hidden %}{{ field }}{% else %}
+  <div class="site-form-row">
+    {% if field.widget_type == "checkbox" %}{{ field }} <label for="{{ field.id_for_label }}">{{ field.label }}</label>{% else %}<label for="{{ field.id_for_label }}">{{ field.label }}</label>{{ field }}{% endif %}
+    {% if field.help_text %}<div class="site-muted">{{ field.help_text }}</div>{% endif %}
+    {% for error in field.errors %}<div class="site-form-error">{{ error }}</div>{% endfor %}
+  </div>
+  {% endif %}
+  {% endfor %}
+  {% if page_addresses %}<datalist id="site-page-addresses">{% for title, url in page_addresses %}<option value="{{ url }}">{{ title }}</option>{% endfor %}</datalist>{% endif %}
+  <div class="site-dialog-buttons">
+    <button type="submit" class="site-button">Save</button>
+    <button type="button" class="site-button site-button-plain" data-dialog-close>Cancel</button>
+    {% if can_delete %}<button type="submit" name="action" value="delete" class="site-button site-delete" data-confirm-text="Click again to delete">{{ delete_label }}</button>{% endif %}
+  </div>
+</form>

@@ -54,8 +54,15 @@ choice: each row hides while the other is connected.{% endcomment %}
   {% if club.site_enabled %}
   <a class="list-group-item list-group-item-action d-flex align-items-center gap-2" href="{% url 'club_site' club.slug %}">
     <i class="bi bi-window fs-5"></i>
-    <span><strong>Website</strong><br><small class="text-muted">Your club's own website: pages, menu, look and domain</small></span>
+    <span><strong>Website</strong><br><small class="text-muted">Your club's home page, hosted here</small></span>
   </a>
+  {% if can_manage_site %}
+  <a class="list-group-item list-group-item-action d-flex align-items-center gap-2" href="{% url 'club_site_domains' club.slug %}">
+    <i class="bi bi-globe fs-5"></i>
+    <span><strong>Domain and email</strong><br><small class="text-muted">Your own domain for the website, and email at it, even if your website is hosted elsewhere</small></span>
+    {% if connected.domain %}<i class="bi bi-check-circle-fill text-success ms-auto"></i>{% endif %}
+  </a>
+  {% endif %}
   {% endif %}
   <a class="list-group-item list-group-item-action d-flex align-items-center gap-2" href="{% url 'club_website_integration' club.slug %}">
     <i class="bi bi-code-slash fs-5"></i>

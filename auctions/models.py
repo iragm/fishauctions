@@ -2637,6 +2637,8 @@ class ClubMember(CachedPropertiesMixin, ContactRecord):
         on_board = SiteOfficer.objects.filter(member=self).values_list("site_id", flat=True)
         SiteOfficer.objects.filter(member=duplicate, site_id__in=on_board).delete()
         SiteOfficer.objects.filter(member=duplicate).update(member=self)
+        # An address that went to the duplicate goes to the kept member.
+        ClubMailRoute.objects.filter(member=duplicate).update(member=self)
         # An unpaid dues invoice renews whoever it names.
         Invoice.objects.filter(club_member=duplicate).update(club_member=self)
         for column in ("auction_email_member", "contact_email_member", "donation_email_member"):
@@ -3452,25 +3454,28 @@ class ClubSite(models.Model):
     Everything about how it works is in ``auctions/club_sites.py``; this is only what a club chose.
     """
 
-    #: One markup, five looks: each is a block of CSS in ``static/css/club_site.css``.
+    #: One markup, three looks, named for what they look like: each is a block of CSS in
+    #: ``static/css/club_site.css``.
     THEME_CHOICES = (
-        ("classic", "Classic"),
-        ("modern", "Modern"),
-        ("bold", "Bold"),
-        ("nature", "Nature"),
-        ("minimal", "Minimal"),
+        ("light", "Light with a coloured header"),
+        ("light_plain", "Light with a white header"),
+        ("dark", "Dark"),
     )
 
     club = models.OneToOneField(Club, on_delete=models.CASCADE, related_name="site")
     subdomain = models.CharField(max_length=63, unique=True)
-    theme = models.CharField(max_length=20, choices=THEME_CHOICES, default="classic")
+    theme = models.CharField(max_length=20, choices=THEME_CHOICES, default="light")
     primary_color = models.CharField(max_length=7, default="#1f5f8b")
     accent_color = models.CharField(max_length=7, default="#e07a1f")
     #: How many of the club's announcements the home page shows; 0 for none.
-    home_announcements = models.PositiveSmallIntegerField(default=3)
+    home_announcements = models.PositiveSmallIntegerField(default=1)
     #: How many upcoming and past events an events page lists.
     events_upcoming = models.PositiveSmallIntegerField(default=10)
     events_past = models.PositiveSmallIntegerField(default=0)
+    #: The footer's own line, under the club's name; blank for just the name.
+    footer_text = models.CharField(max_length=500, blank=True, default="")
+    #: Whether the footer carries the links to subscribe to the club's calendar.
+    footer_calendar = models.BooleanField(default=True)
     created_on = models.DateTimeField(auto_now_add=True)
 
     def __str__(self):
@@ -3500,9 +3505,28 @@ class ClubSiteDomain(models.Model):
     mail_hostname = models.CharField(max_length=253, blank=True, default="", db_index=True)
     forward_to = models.CharField(max_length=255, blank=True, default="")
     mail_ready = models.BooleanField(default=False)
+    #: Only the club's email comes here; its website stays wherever it is. Never answered as a website,
+    #: and owned once its ``_club-site`` TXT record is there (``owned_on``) rather than by pointing here.
+    mail_only = models.BooleanField(default=False)
+    owned_on = models.DateTimeField(null=True, blank=True)
 
     def __str__(self):
         return self.hostname
+
+
+class ClubMailRoute(models.Model):
+    """One address at a club's domain that goes to a particular member, like president@."""
+
+    domain = models.ForeignKey(ClubSiteDomain, on_delete=models.CASCADE, related_name="mail_routes")
+    local_part = models.CharField(max_length=64)
+    member = models.ForeignKey("ClubMember", on_delete=models.CASCADE, related_name="mail_routes")
+
+    class Meta:
+        unique_together = (("domain", "local_part"),)
+        ordering = ("local_part",)
+
+    def __str__(self):
+        return self.local_part
 
 
 class SitePage(models.Model):
@@ -3513,12 +3537,14 @@ class SitePage(models.Model):
     """
 
     KIND_PAGE = "page"
+    KIND_BOARD = "board"
     KIND_CHOICES = (
-        (KIND_PAGE, "Page"),
-        ("news", "News"),
+        (KIND_PAGE, "None"),
+        ("news", "News posts"),
         ("events", "Events"),
-        ("board", "Board"),
+        (KIND_BOARD, "Board"),
         ("sponsors", "Sponsors"),
+        ("bap", "Breeder awards"),
     )
 
     site = models.ForeignKey(ClubSite, on_delete=models.CASCADE, related_name="pages")
@@ -3553,12 +3579,18 @@ class SitePageRedirect(models.Model):
 
 
 class SiteMenuLink(models.Model):
-    """A menu entry that isn't one of the site's pages: a Facebook group, a shop, an auction."""
+    """A link in the menu that isn't one of the site's pages (a Facebook group, a shop, an auction), or a
+    link in the footer, to anything, the site's own pages included."""
+
+    PLACE_MENU = "menu"
+    PLACE_FOOTER = "footer"
+    PLACE_CHOICES = ((PLACE_MENU, "Menu"), (PLACE_FOOTER, "Footer"))
 
     site = models.ForeignKey(ClubSite, on_delete=models.CASCADE, related_name="menu_links")
     label = models.CharField(max_length=60)
     url = models.CharField(max_length=500)
     menu_order = models.PositiveIntegerField(default=0)
+    place = models.CharField(max_length=10, choices=PLACE_CHOICES, default=PLACE_MENU)
 
     class Meta:
         ordering = ("menu_order", "label")

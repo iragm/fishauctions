@@ -8697,7 +8697,7 @@ def club_site(request, params: dict[str, Any]) -> dict[str, Any]:
             for post in site.posts.all()[:LIST_LIMIT]
         ],
         "board": [{"role": officer.title, "name": officer.name} for officer in site.officers.all()],
-        "menu_links": [{"label": link.label, "link": link.url} for link in site.menu_links.all()],
+        "menu_links": [{"label": link.label, "link": link.url, "place": link.place} for link in site.menu_links.all()],
         "last_import": site_import.last_report(site),
         "domains": [_site_domain_row(domain) for domain in site.domains.order_by("-is_primary", "pk")],
         "summary": f"{club.name}'s website is at {address}, with {len(pages)} page(s).",
@@ -8793,7 +8793,6 @@ def save_site_page(request, params: dict[str, Any]) -> dict[str, Any]:
     data = {
         "title": title,
         "path": path,
-        "body": _str(params, "body_html") if "body_html" in params else (page.body if page else ""),
         "kind": _str(params, "shows") or (page.kind if page else "page"),
         "published": flag("published", page.published if page else True),
         "members_only": flag("members_only", page.members_only if page else False),
@@ -8815,7 +8814,8 @@ def save_site_page(request, params: dict[str, Any]) -> dict[str, Any]:
             page=page,
             title=cleaned["title"],
             path=cleaned["path"],
-            body=cleaned["body"],
+            # The settings form has no text: it is sent on its own, or kept.
+            body=_str(params, "body_html") if "body_html" in params else (page.body if page else ""),
             published=cleaned["published"],
             members_only=cleaned["members_only"],
             show_in_menu=cleaned["show_in_menu"],
@@ -8981,6 +8981,8 @@ def save_site_officer(request, params: dict[str, Any]) -> dict[str, Any]:
         "email": _str(params, "email") if "email" in params else (officer.email if officer else ""),
         "show_email": (officer.show_email if officer else False) if show is None else show,
         "about": _str(params, "about") if "about" in params else (officer.about if officer else ""),
+        # Kept: an officer added from the member list stays linked to them.
+        "member": officer.member_id if officer else None,
     }
     form = SiteOfficerForm(data, instance=officer or SiteOfficer(site=site), site=site)
     if not form.is_valid():
@@ -9012,9 +9014,17 @@ def save_site_menu_link(request, params: dict[str, Any]) -> dict[str, Any]:
     form = SiteMenuLinkForm(data, instance=link or SiteMenuLink(site=site), site=site)
     if not form.is_valid():
         return _form_problem(form)
-    form.instance.menu_order = max(
-        0, _int(params, "menu_position", link.menu_order if link else club_sites.next_menu_position(site))
-    )
+    place = _str(params, "place") or (link.place if link else "menu")
+    if place not in ("menu", "footer"):
+        return _error("place is menu or footer.")
+    form.instance.place = place
+    if link and link.place == place:
+        default_position = link.menu_order
+    else:
+        default_position = (
+            club_sites.next_footer_position(site) if place == "footer" else club_sites.next_menu_position(site)
+        )
+    form.instance.menu_order = max(0, _int(params, "menu_position", default_position))
     saved = form.save()
     return _ok(f"{'Saved' if link else 'Added'} the menu link {saved.label}.", club=club.name)
 
@@ -9077,6 +9087,11 @@ def _site_domain_row(domain) -> dict[str, Any]:
         "problem": domain.problem,
         "email_forwarded_to": domain.forward_to if domain.forward_email else "",
         "email_forwarding_works": domain.mail_ready,
+        "email_only": domain.mail_only,
+        "email_addresses": [
+            {"address": f"{route.local_part}@{domain.mail_hostname}", "goes_to": route.member.name}
+            for route in domain.mail_routes.select_related("member")
+        ],
     }
 
 
@@ -9087,7 +9102,7 @@ def add_site_domain(request, params: dict[str, Any]) -> dict[str, Any]:
     club, site, problem = _club_site_or_problem(request, params, club_editors_only=True)
     if problem:
         return problem
-    domain, problem = club_domains.add(site, _str(params, "domain"))
+    domain, problem = club_domains.add(site, _str(params, "domain"), mail_only=bool(_flag(params, "email_only")))
     if problem:
         return _error(problem)
     club_domains.check(domain)
@@ -9097,8 +9112,10 @@ def add_site_domain(request, params: dict[str, Any]) -> dict[str, Any]:
     row = _site_domain_row(domain)
     if domain.verified:
         summary = f"{domain.hostname} shows {club.name}'s website."
+    elif domain.mail_only and domain.owned_on:
+        summary = f"{domain.hostname} is {club.name}'s; its email can be forwarded now."
     else:
-        found = club_domains.steps(site, domain.hostname)
+        found = club_domains.steps(site, domain.hostname, domain.mail_only)
         row["dns_host"] = found["provider"]
         row["records_to_add"] = found["records"]
         row["note"] = found["note"]
@@ -14410,7 +14427,7 @@ register(
         ),
         params={
             "subdomain": "string, optional. The first part of its address here, lowercase letters, numbers and dashes.",
-            "theme": "string, optional. classic, modern, bold, nature or minimal.",
+            "theme": "string, optional. light (coloured header), light_plain (white header) or dark.",
             "home_announcements": "integer, optional. How many of the club's latest announcements the home page shows, 0 to 20.",
             "upcoming_events": "integer, optional. How many upcoming events an events page lists, 0 to 50.",
             "past_events": "integer, optional. How many past events an events page lists, 0 to 50.",
@@ -14443,7 +14460,7 @@ register(
                 "read_site_page. Pictures stay; scripts go, and so does any embed except Google Forms, "
                 "Docs, Drive, Maps and Calendar, YouTube, Vimeo, Facebook, JotForm and Instagram."
             ),
-            "shows": "string, optional, default page. page, or news, events, board or sponsors to list those under the text.",
+            "shows": "string, optional, default page. page, or news, events, board, sponsors or bap (the breeder award leaderboards) to list those under the text; a site has one board page.",
             "published": "boolean, optional, default true. False keeps it as a draft only editors see.",
             "members_only": "boolean, optional, default false. Only the club's members can read it.",
             "in_menu": "boolean, optional, default true. Listed in the website's menu.",
@@ -14560,13 +14577,14 @@ register(
         name="save_site_menu_link",
         description=(
             "Add a link to a club website's menu that isn't one of its pages, like its Facebook group, "
-            "or change one. Pages join the menu through save_site_page."
+            "or to its footer, or change one. Pages join the menu through save_site_page."
         ),
         params={
             "menu_link": "string, optional. The link to change, by its label. Omit to add one.",
             "label": "string, optional. What the menu says; required for a new link.",
             "link": "string, optional. A web address, or a path on the site like /a/auctions/; required for a new link.",
             "menu_position": "integer, optional. Lower comes first; a new link goes last.",
+            "place": "string, optional. menu (the default) or footer; a footer link can go to one of the site's own pages.",
             "club": _SITE_CLUB,
         },
         danger=DANGER_CONFIRM,
@@ -14649,6 +14667,7 @@ register(
         params={
             "domain": "string, required. The domain, like www.example.org.",
             "main": "boolean, optional. Once it works, make it the address the site's other addresses send visitors to.",
+            "email_only": "boolean, optional. Only the club's email comes here; its website stays where it is hosted.",
             "club": _SITE_CLUB,
         },
         danger=DANGER_CONFIRM,
@@ -18086,14 +18105,18 @@ NOT_A_SKILL: dict[str, str] = {
         "Its only write is deleting one visitor's answer, a click beside it; read_site_form_answers reads "
         "them for an agent."
     ),
+    "ClubSiteDialogView": (
+        "The small forms behind edit mode's pencils on the club's own site; save_site_menu_link, "
+        "save_site_officer and save_site_page change the same things for an agent."
+    ),
+    "ClubSitePictureView": "Takes a picture file from the computer it is on, dropped into the page editor.",
+    "ClubSiteSponsorView": ("A sponsor typed in by hand; add_donation_vendor records a donor for an agent."),
+    "ClubEventAutocomplete": _MACHINE,
     "ClubSiteInlineSaveView": (
         "Saves a page edited in place on the club's own site; save_site_page changes the same page for an agent."
     ),
     "ClubSiteOrderView": (
         "Takes the menu or board as dragged into a new order; menu_position and position do it for an agent."
-    ),
-    "ClubSiteBoardShowView": (
-        "A checkbox beside each member with a club permission; save_site_officer adds anyone to the board."
     ),
     "ClubSiteSponsorLogoView": (
         "Takes a picture file from the computer it is on; an assistant sets a sponsor's website and dates "

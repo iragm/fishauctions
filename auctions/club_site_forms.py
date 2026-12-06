@@ -62,9 +62,19 @@ class ClubSiteForm(forms.ModelForm):
         super().__init__(*args, **kwargs)
         domain = club_sites.site_domain()
         self.fields["subdomain"].help_text = f".{domain}" if domain else ""
+        own = club_sites.primary_host(self.instance) if self.instance.pk else ""
+        if own:
+            self.fields["subdomain"].help_text += f" Most visitors will use {own} instead."
+        if self.instance.pk and can_manage:
+            from django.urls import reverse
+
+            self.fields["subdomain"].widget.attrs["data-address-check"] = reverse(
+                "club_site_address_check", kwargs={"slug": self.instance.club.slug}
+            )
         # Only the club's own editors move the site to a new address.
         self.fields["subdomain"].disabled = not can_manage
         self.fields["home_announcements"].help_text = "The latest ones you sent from Announcements; 0 for none."
+        self.fields["events_upcoming"].help_text = "On a page set to show events."
         self.fields["events_past"].help_text = "0 shows only what's coming up."
         self.helper = FormHelper()
         # The theme picker draws its own little pages; crispy would draw plain radio buttons instead.
@@ -122,12 +132,14 @@ class ClubSiteForm(forms.ModelForm):
 
 
 class SitePageForm(forms.ModelForm):
+    """A page's settings. Its text is changed on the page itself, in the editor there (club_site_edit.js)."""
+
     class Meta:
         model = SitePage
-        fields = ["title", "path", "kind", "body", "form", "published", "members_only", "show_in_menu"]
+        fields = ["title", "path", "kind", "form", "published", "members_only", "show_in_menu"]
         labels = {
             "path": "Address",
-            "kind": "Also shows",
+            "kind": "Automatically updated content",
             "form": "Form",
             "published": "Published",
             "members_only": "Members only",
@@ -137,7 +149,6 @@ class SitePageForm(forms.ModelForm):
             # Off, or a browser fills an auction's title in here from the field of the same name.
             "title": forms.TextInput(attrs={"autocomplete": "off", "placeholder": "About us"}),
             "path": forms.TextInput(attrs={"autocomplete": "off", "placeholder": "about-us"}),
-            "body": SummernoteWidget(attrs={"summernote": {"width": "100%", "height": "400px"}}),
         }
 
     def __init__(self, *args, site=None, **kwargs):
@@ -146,8 +157,9 @@ class SitePageForm(forms.ModelForm):
         self.fields["title"].help_text = "The page's heading, and its name in the menu."
         self.fields["path"].required = False
         self.fields["path"].help_text = "The end of the page's web address. Blank for the home page."
-        self.fields["body"].required = False
-        self.fields["kind"].help_text = "Shown under your text, kept up to date for you."
+        self.fields[
+            "kind"
+        ].help_text = "Shown under your text and kept up to date for you, like your events or your board."
         self.fields["kind"].required = False
         self.fields["published"].help_text = "Off keeps it a draft that only the website's editors can see."
         self.fields["members_only"].help_text = "Only signed-in club members can see it."
@@ -160,12 +172,25 @@ class SitePageForm(forms.ModelForm):
             self.fields["path"].widget.attrs["data-suggest"] = "1"
         if not forms_here.exists():
             self.fields["form"].disabled = True
-            self.fields["form"].help_text = "Add a form on the website page first."
+            if site:
+                from django.urls import reverse
+                from django.utils.html import format_html
+
+                self.fields["form"].help_text = format_html(
+                    '<a href="{}">Add a form</a> first.', reverse("club_site_forms", kwargs={"slug": site.club.slug})
+                )
         self.helper = FormHelper()
         self.helper.form_tag = False
 
     def clean_kind(self):
-        return self.cleaned_data.get("kind") or SitePage.KIND_PAGE
+        kind = self.cleaned_data.get("kind") or SitePage.KIND_PAGE
+        # Only a page turning into the board: a site that already had two keeps working.
+        if kind == SitePage.KIND_BOARD and self.site and self.instance.kind != SitePage.KIND_BOARD:
+            other = club_sites.other_board_page(self.site, self.instance)
+            if other is not None:
+                msg = f"{other.title} already shows the board. A site has one board page."
+                raise forms.ValidationError(msg)
+        return kind
 
     def clean_path(self):
         path, problem = club_sites.normalize_path(self.cleaned_data.get("path"))
@@ -204,8 +229,8 @@ class SitePostForm(_SiteItemForm):
 class SiteOfficerForm(_SiteItemForm):
     class Meta:
         model = SiteOfficer
-        fields = ["title", "name", "photo", "email", "show_email", "about"]
-        labels = {"title": "Role", "show_email": "Show the email address"}
+        fields = ["member", "title", "name", "photo", "email", "show_email", "about"]
+        labels = {"member": "Club member", "title": "Role", "show_email": "Show the email address"}
         widgets = {
             "title": forms.TextInput(attrs={"autocomplete": "off", "placeholder": "President"}),
             "name": forms.TextInput(attrs={"autocomplete": "off", "placeholder": "Their name"}),
@@ -213,8 +238,48 @@ class SiteOfficerForm(_SiteItemForm):
             "about": forms.Textarea(attrs={"rows": 3, "placeholder": "A line or two about them"}),
         }
 
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        # Only members the board list offers (a club permission), so the list can't be read by guessing.
+        from django.db.models import Q
+
+        from .models import ClubMember
+
+        any_permission = Q()
+        for flag, _role in club_sites.PERMISSION_ROLES:
+            any_permission |= Q(**{flag: True})
+        members = ClubMember.objects.none()
+        if self.site:
+            members = ClubMember.objects.filter(any_permission, club=self.site.club, is_deleted=False).order_by("name")
+            if self.instance.member_id:
+                members = ClubMember.objects.filter(Q(pk__in=members) | Q(pk=self.instance.member_id)).order_by("name")
+        self.fields["member"].queryset = members
+        self.fields["member"].required = False
+        self.fields["member"].empty_label = "Someone else"
+        self.fields["member"].help_text = "Pick one to fill in their name and role."
+        self.fields["name"].required = False
+        self.fields["title"].required = False
+        if not members.exists():
+            del self.fields["member"]
+
+    def clean(self):
+        cleaned = super().clean()
+        member = cleaned.get("member")
+        if member is not None:
+            if not cleaned.get("name"):
+                cleaned["name"] = (member.name or "Club member")[:100]
+            if not cleaned.get("title"):
+                cleaned["title"] = next(
+                    (label for flag, label in club_sites.PERMISSION_ROLES if getattr(member, flag)), ""
+                )
+        if not cleaned.get("name"):
+            self.add_error("name", "Who is it?")
+        if not cleaned.get("title"):
+            self.add_error("title", "What do they do? President, Treasurer...")
+        return cleaned
+
     def clean_photo(self):
-        return clean_new_image_upload(self.cleaned_data.get("photo"))
+        return club_sites.shrink_upload(clean_new_image_upload(self.cleaned_data.get("photo")), 800)
 
     def clean_email(self):
         email = (self.cleaned_data.get("email") or "").strip()
@@ -227,7 +292,7 @@ class SiteMenuLinkForm(_SiteItemForm):
     class Meta:
         model = SiteMenuLink
         fields = ["label", "url"]
-        labels = {"label": "Text", "url": "Link"}
+        labels = {"label": "Text", "url": "Goes to"}
         widgets = {
             "label": forms.TextInput(attrs={"autocomplete": "off", "placeholder": "Facebook"}),
             "url": forms.TextInput(attrs={"autocomplete": "off", "placeholder": "https://facebook.com/ourclub"}),
@@ -236,9 +301,14 @@ class SiteMenuLinkForm(_SiteItemForm):
     def clean_url(self):
         url = club_sites.safe_link(self.cleaned_data.get("url"))
         if not url:
-            msg = "Use a web address, or a path on the site like /a/auctions/."
+            msg = "Use a web address, or one of your pages like /about/."
             raise forms.ValidationError(msg)
         return url
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fields["url"].help_text = "A web address, or pick one of your pages."
+        self.fields["url"].widget.attrs["list"] = "site-page-addresses"
 
 
 class SponsorLogoForm(forms.ModelForm):
@@ -247,37 +317,203 @@ class SponsorLogoForm(forms.ModelForm):
         fields = ["logo"]
 
     def clean_logo(self):
-        return clean_new_image_upload(self.cleaned_data.get("logo"))
+        return club_sites.shrink_upload(clean_new_image_upload(self.cleaned_data.get("logo")), 800)
+
+
+class SponsorForm(_SiteItemForm):
+    """A sponsor added by hand. It's a donor in donation tracking too, marked as having given today."""
+
+    class Meta:
+        model = DonationVendor
+        fields = ["name", "website", "logo", "last_donated_on"]
+        labels = {"name": "Name", "website": "Their website", "last_donated_on": "When they gave"}
+        widgets = {
+            "name": forms.TextInput(attrs={"autocomplete": "off", "placeholder": "Aquarium Shop"}),
+            "website": forms.TextInput(attrs={"autocomplete": "off", "placeholder": "https://aquariumshop.com"}),
+            "last_donated_on": forms.DateInput(attrs={"type": "date"}),
+        }
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fields["last_donated_on"].required = False
+        self.fields[
+            "last_donated_on"
+        ].help_text = f"They're thanked for {club_sites.SPONSOR_DAYS // 365} year after this."
+
+    def clean_website(self):
+        raw = (self.cleaned_data.get("website") or "").strip()
+        if raw and not club_sites.safe_link(raw):
+            msg = "That isn't a web address."
+            raise forms.ValidationError(msg)
+        return club_sites.safe_link(raw)
+
+    def clean_logo(self):
+        return club_sites.shrink_upload(clean_new_image_upload(self.cleaned_data.get("logo")), 800)
+
+    def save(self, commit=True):
+        from django.utils import timezone
+
+        vendor = super().save(commit=False)
+        vendor.club = self.site.club
+        vendor.show_on_site = True
+        if not vendor.last_donated_on:
+            vendor.last_donated_on = timezone.localdate()
+        if not vendor.pk:
+            vendor.status = DonationVendor.STATUS_RECEIVED
+            # Already received, so save() keeps the date typed here rather than dating it today.
+            vendor._loaded_status = DonationVendor.STATUS_RECEIVED
+        if commit:
+            vendor.save()
+        return vendor
+
+
+class FooterForm(forms.Form):
+    """The footer: its own line, the calendar links, and the club's Facebook, Discord and Instagram."""
+
+    footer_text = forms.CharField(
+        label="Footer text",
+        required=False,
+        max_length=500,
+        widget=forms.Textarea(attrs={"rows": 2, "placeholder": "Meets the second Tuesday of the month"}),
+    )
+    footer_calendar = forms.BooleanField(label="Links to add our events to a calendar", required=False)
+    facebook_page = forms.CharField(
+        label="Facebook",
+        required=False,
+        max_length=255,
+        widget=forms.TextInput(attrs={"placeholder": "https://facebook.com/groups/ourclub"}),
+    )
+    discord_invite_link = forms.CharField(
+        label="Discord invite",
+        required=False,
+        max_length=255,
+        widget=forms.TextInput(attrs={"placeholder": "https://discord.gg/..."}),
+    )
+    instagram = forms.CharField(
+        label="Instagram",
+        required=False,
+        max_length=255,
+        widget=forms.TextInput(attrs={"placeholder": "https://instagram.com/ourclub"}),
+    )
+
+    SOCIAL = ("facebook_page", "discord_invite_link", "instagram")
+
+    def __init__(self, data=None, *args, site=None, can_manage=True, **kwargs):
+        self.site = site
+        self.can_manage = can_manage
+        if site is not None and data is None and "initial" not in kwargs:
+            club = site.club
+            kwargs["initial"] = {
+                "footer_text": site.footer_text,
+                "footer_calendar": site.footer_calendar,
+                "facebook_page": club.facebook_page or "",
+                "discord_invite_link": club.discord_invite_link or "",
+                "instagram": club.instagram or "",
+            }
+        super().__init__(data, *args, **kwargs)
+        if not can_manage:
+            # The club's own Facebook, Discord and Instagram are club settings: its settings editors' to change.
+            for name in self.SOCIAL:
+                del self.fields[name]
+
+    def _link(self, name):
+        raw = (self.cleaned_data.get(name) or "").strip()
+        if raw and not club_sites.safe_link(raw):
+            msg = "That isn't a web address."
+            raise forms.ValidationError(msg)
+        return club_sites.safe_link(raw)
+
+    def clean_facebook_page(self):
+        return self._link("facebook_page")
+
+    def clean_discord_invite_link(self):
+        return self._link("discord_invite_link")
+
+    def clean_instagram(self):
+        return self._link("instagram")
+
+    def save(self):
+        site = self.site
+        site.footer_text = self.cleaned_data["footer_text"].strip()
+        site.footer_calendar = self.cleaned_data["footer_calendar"]
+        site.save(update_fields=["footer_text", "footer_calendar"])
+        if not self.can_manage:
+            return
+        club = site.club
+        for name in self.SOCIAL:
+            setattr(club, name, self.cleaned_data[name])
+        club.save(update_fields=list(self.SOCIAL))
 
 
 class SiteFormForm(_SiteItemForm):
+    """A website form's settings. Event sign-up is a checkbox, not a kind to pick: its fields show only once it's ticked."""
+
+    sign_up = forms.BooleanField(required=False, label="This form lets people sign up for an event")
+
     class Meta:
         model = SiteForm
-        fields = ["title", "kind", "intro", "thanks", "notify", "event", "price", "capacity", "is_open"]
+        fields = ["title", "kind", "event", "price", "capacity", "intro", "thanks", "notify", "is_open"]
         labels = {
-            "kind": "For",
-            "intro": "Above the questions",
-            "thanks": "After sending",
-            "notify": "Email answers to",
+            "title": "Name",
+            "kind": "What it does",
+            "event": "Event",
+            "intro": "Text above the questions",
+            "thanks": "Message after sending",
+            "notify": "Send each answer to",
             "price": "Price",
             "capacity": "Places",
-            "is_open": "Open",
+            "is_open": "Taking answers",
         }
         widgets = {
             "title": forms.TextInput(attrs={"autocomplete": "off", "placeholder": "Contact us"}),
             "intro": forms.Textarea(attrs={"rows": 3, "placeholder": "Optional"}),
             "thanks": forms.TextInput(attrs={"placeholder": "Thanks, it's sent."}),
+            "notify": forms.TextInput(attrs={"placeholder": "The club's contact address"}),
         }
 
     def __init__(self, *args, **kwargs):
+        from crispy_forms.layout import Div
+        from dal import autocomplete, forward
+
         super().__init__(*args, **kwargs)
         club = self.site.club if self.site else None
-        events = ClubEvent.objects.filter(club=club) if club else ClubEvent.objects.none()
+        events = ClubEvent.objects.filter(club=club, is_deleted=False) if club else ClubEvent.objects.none()
+        if club and self.instance.event_id:
+            from django.db.models import Q
+
+            events = ClubEvent.objects.filter(Q(pk__in=events) | Q(pk=self.instance.event_id), club=club)
         self.fields["event"].queryset = events.order_by("-date_start")
-        self.fields["event"].help_text = "Event sign-ups only."
-        self.fields["notify"].help_text = "Members' addresses; blank for the club's contact address."
-        self.fields["price"].help_text = "Event sign-ups only, in whole dollars, paid by PayPal or Square."
-        self.fields["capacity"].help_text = "Event sign-ups only; blank for no limit."
+        self.fields["event"].widget = autocomplete.ModelSelect2(
+            url="club-event-autocomplete",
+            forward=(forward.Const(club.slug if club else "", "club_slug"),),
+            attrs={"data-placeholder": "Search the club's events", "style": "width: 100%"},
+        )
+        self.fields["event"].widget.choices = self.fields["event"].choices
+        self.fields["kind"].choices = [choice for choice in SiteForm.KIND_CHOICES if choice[0] != SiteForm.KIND_EVENT]
+        self.fields["kind"].required = False
+        self.fields["kind"].help_text = (
+            "Contact and Other email each answer and keep it under Answers. Join the club signs them up as a member. "
+            "Mailing list asks them to confirm by email, then adds them to your Mailchimp or Brevo list."
+        )
+        self.fields["sign_up"].initial = self.instance.kind == SiteForm.KIND_EVENT
+        self.fields[
+            "sign_up"
+        ].help_text = "Answers are kept under Answers and emailed, and it closes once the places are taken."
+        self.fields["event"].help_text = "Shown with the form."
+        self.fields["notify"].help_text = "Up to five addresses of the club or its members, separated by commas."
+        self.fields["price"].help_text = "In whole dollars, paid by PayPal or Square. Blank for free."
+        self.fields["capacity"].help_text = "Blank for no limit."
+        self.fields["is_open"].help_text = "Off keeps the form on the page but stops new answers."
+        self.helper.layout = Layout(
+            "title",
+            "sign_up",
+            Div("event", "price", "capacity", css_id="sign-up-fields"),
+            Div("kind", css_id="kind-field"),
+            "intro",
+            "thanks",
+            "notify",
+            "is_open",
+        )
 
     def clean_notify(self):
         addresses, problem = site_forms.clean_notify(self.cleaned_data.get("notify"), self.site.club)
@@ -287,21 +523,31 @@ class SiteFormForm(_SiteItemForm):
 
     def clean(self):
         cleaned = super().clean()
-        if cleaned.get("kind") != SiteForm.KIND_EVENT:
+        if cleaned.get("sign_up"):
+            cleaned["kind"] = SiteForm.KIND_EVENT
+        else:
+            if not cleaned.get("kind") or cleaned.get("kind") == SiteForm.KIND_EVENT:
+                cleaned["kind"] = SiteForm.KIND_CONTACT
             cleaned["price"] = None
             cleaned["capacity"] = None
             cleaned["event"] = None
-        elif cleaned.get("price") and self.site and not site_forms.takes_payment(self.site.club):
-            self.add_error("price", "Connect PayPal or Square to take payments, or leave this blank.")
+        if cleaned["kind"] == SiteForm.KIND_EVENT and cleaned.get("price") and self.site:
+            if not site_forms.takes_payment(self.site.club):
+                self.add_error("price", "Connect PayPal or Square to take payments, or leave this blank.")
         return cleaned
 
 
 class SiteFormFieldForm(forms.ModelForm):
+    """One question. Its position comes from where it was dragged to (club_site_form_editor.js)."""
+
     class Meta:
         model = SiteFormField
         fields = ["label", "kind", "required", "choices", "help", "order"]
-        labels = {"label": "Question", "kind": "Answer", "choices": "Options", "help": "Hint", "order": "Position"}
-        widgets = {"choices": forms.Textarea(attrs={"rows": 2, "placeholder": "One per line"})}
+        labels = {"label": "Question", "kind": "Answer", "choices": "Options", "help": "Hint"}
+        widgets = {
+            "choices": forms.Textarea(attrs={"rows": 2, "placeholder": "One per line"}),
+            "order": forms.HiddenInput(attrs={"data-question-order": "1"}),
+        }
 
     def clean(self):
         cleaned = super().clean()
