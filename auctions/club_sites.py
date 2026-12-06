@@ -557,6 +557,8 @@ def section(page, user=None) -> dict:
     if page.kind == "board":
         # Someone taken off the club's member list comes off its public board too.
         return {"officers": site.officers.exclude(member__is_deleted=True)}
+    if page.kind == "bap":
+        return {"leaderboards": leaderboards(site.club)}
     if page.kind == "sponsors":
         return {
             "sponsors": [
@@ -565,6 +567,49 @@ def section(page, user=None) -> dict:
             ]
         }
     return {}
+
+
+def leaderboards(club) -> list[dict]:
+    """The club's breeder award leaderboards, as the club's page here shows them: the top ten in each."""
+    from .views.base import _bap_leaderboard
+
+    boards = [("Breeder awards", "bap_points"), ("Breeder awards this year", "bap_points_ytd")]
+    if club.separate_hap:
+        boards += [("Horticultural awards", "hap_points"), ("Horticultural awards this year", "hap_points_ytd")]
+    if club.separate_cap:
+        boards += [("Culture awards", "culture_points"), ("Culture awards this year", "culture_points_ytd")]
+    found = []
+    for title, field in boards:
+        rows = [(rank, member.display_name, getattr(member, field)) for rank, member, _me in _bap_leaderboard(club, field, None)]
+        if rows:
+            found.append({"title": title, "rows": rows})
+    return found
+
+
+def home_extras(site) -> dict:
+    """What every club's home page shows under its own text: what's coming up and the current auction."""
+    from . import club_events
+
+    club = site.club
+    upcoming, _past = club_events.upcoming_events(club, limit=3, exclude_pickups=True)
+    events_page = site.pages.filter(kind="events", published=True, members_only=False).first()
+    base = page_url(events_page.path) if events_page else ""
+    return {
+        "coming_up": [(event, f"{base}{event.pk}/" if base else "") for event in upcoming],
+        "current_auction": current_auction(club),
+    }
+
+
+def current_auction(club):
+    """The club's auction people are looking for now: the one running or the next one, else the last one."""
+    from django.db.models import Q
+    from django.utils import timezone
+
+    from .models import Auction
+
+    auctions = Auction.objects.filter(club=club, is_deleted=False, promote_this_auction=True)
+    live = auctions.filter(Q(date_end__isnull=True) | Q(date_end__gte=timezone.now())).order_by("date_start")
+    return live.first() or auctions.order_by("-date_start").first()
 
 
 def event_at(site, path: str):
@@ -596,8 +641,45 @@ def next_menu_position(site) -> int:
     from django.db.models import Max
 
     pages = site.pages.aggregate(top=Max("menu_order"))["top"] or 0
-    links = site.menu_links.aggregate(top=Max("menu_order"))["top"] or 0
+    links = site.menu_links.filter(place="menu").aggregate(top=Max("menu_order"))["top"] or 0
     return max(pages, links) + 1
+
+
+def next_footer_position(site) -> int:
+    from django.db.models import Max
+
+    return (site.menu_links.filter(place="footer").aggregate(top=Max("menu_order"))["top"] or 0) + 1
+
+
+def footer_links(site) -> list[dict]:
+    """The footer's own links, in their order, as the menu's are: ``label``, ``url`` and ``key``."""
+    links = site.menu_links.filter(place="footer").order_by("menu_order", "label")
+    return [
+        {"label": link.label, "url": safe_link(link.url), "key": f"link-{link.pk}", "pk": link.pk}
+        for link in links
+        if safe_link(link.url)
+    ]
+
+
+@transaction.atomic
+def reorder_footer(site, keys) -> int:
+    """Put the footer's links in the order of ``keys`` (``link-<pk>``); others go after, as they were."""
+    from .models import SiteMenuLink
+
+    position = 0
+    named = set()
+    for key in keys or []:
+        kind, _, pk = str(key).partition("-")
+        if kind != "link" or not pk.isdigit():
+            continue
+        position += 1
+        if SiteMenuLink.objects.filter(site=site, place="footer", pk=int(pk)).update(menu_order=position):
+            named.add(int(pk))
+    for link in site.menu_links.filter(place="footer").order_by("menu_order", "label"):
+        if link.pk not in named:
+            position += 1
+            SiteMenuLink.objects.filter(pk=link.pk).update(menu_order=position)
+    return len(named)
 
 
 @transaction.atomic
@@ -618,7 +700,10 @@ def reorder_menu(site, keys) -> int:
         model = {"page": SitePage, "link": SiteMenuLink}.get(kind)
         if model is not None:
             position += 1
-            updated = model.objects.filter(site=site, pk=int(pk)).update(menu_order=position)
+            rows = model.objects.filter(site=site, pk=int(pk))
+            if model is SiteMenuLink:
+                rows = rows.filter(place="menu")
+            updated = rows.update(menu_order=position)
             moved += updated
             if updated:
                 named.add(f"{kind}-{pk}")
@@ -627,7 +712,7 @@ def reorder_menu(site, keys) -> int:
     rest = [(page.menu_order, page.title.lower(), SitePage, page.pk, f"page-{page.pk}") for page in site.pages.all()]
     rest += [
         (link.menu_order, link.label.lower(), SiteMenuLink, link.pk, f"link-{link.pk}")
-        for link in site.menu_links.all()
+        for link in site.menu_links.filter(place="menu")
     ]
     for _order, _label, model, pk, key in sorted(rest, key=lambda item: (item[0], item[1])):
         if key not in named:
@@ -713,7 +798,8 @@ def menu(site, user=None):
         for page in menu_pages(site, user)
     ]
     items += [
-        (link.menu_order, link.label, safe_link(link.url), None, f"link-{link.pk}") for link in site.menu_links.all()
+        (link.menu_order, link.label, safe_link(link.url), None, f"link-{link.pk}")
+        for link in site.menu_links.filter(place="menu")
     ]
     items = [item for item in items if item[2]]
     items.sort(key=lambda item: (item[0], item[1].lower()))
@@ -787,3 +873,177 @@ def redeem_code(code: str, host: str, state: str):
     if value.get("host") != host or not secrets.compare_digest(str(value.get("state")), str(state)):
         return None
     return User.objects.filter(pk=value.get("user"), is_active=True).first()
+
+
+# ---------------------------------------------------------------------------------------------- pictures
+
+#: The longest side a picture is kept at. Bigger is only bytes: a club page is at most this wide.
+PICTURE_MAX_SIDE = 1600
+
+
+def shrink_picture(data: bytes, max_side: int = PICTURE_MAX_SIDE, keep: str = "") -> tuple[bytes, str] | None:
+    """A picture made no bigger than ``max_side`` and re-saved: ``(bytes, extension)``, or None if it isn't one.
+
+    Re-saving is also what makes an upload safe to serve: only pixels survive, never what else a file held.
+    A picture with transparency stays a PNG (a logo); anything else becomes a JPEG. ``keep`` (``.jpg``,
+    ``.png`` or ``.webp``) saves it in that format instead, for a file whose name is already fixed.
+    """
+    from io import BytesIO
+
+    from PIL import Image, ImageOps
+
+    try:
+        with Image.open(BytesIO(data)) as picture:
+            picture.load()
+            picture = ImageOps.exif_transpose(picture)
+            picture.thumbnail((max_side, max_side))
+            transparent = picture.mode in ("RGBA", "LA", "PA") or (
+                picture.mode == "P" and "transparency" in picture.info
+            )
+            out = BytesIO()
+            if keep in (".jpg", ".jpeg"):
+                picture.convert("RGB").save(out, format="JPEG", quality=85, optimize=True)
+                return out.getvalue(), keep
+            if keep == ".webp":
+                picture.convert("RGBA" if transparent else "RGB").save(out, format="WEBP", quality=85)
+                return out.getvalue(), keep
+            if transparent or keep == ".png":
+                picture.convert("RGBA").save(out, format="PNG", optimize=True)
+                return out.getvalue(), ".png"
+            picture.convert("RGB").save(out, format="JPEG", quality=85, optimize=True)
+            return out.getvalue(), ".jpg"
+    except Exception:
+        return None
+
+
+def shrink_upload(upload, max_side: int = PICTURE_MAX_SIDE):
+    """An uploaded picture shrunk and re-saved, as a file a model's ImageField can take; else as it was."""
+    from django.core.files.base import ContentFile
+    from django.core.files.uploadedfile import UploadedFile
+
+    if not isinstance(upload, UploadedFile):
+        return upload
+    upload.seek(0)
+    shrunk = shrink_picture(upload.read(), max_side)
+    upload.seek(0)
+    if shrunk is None:
+        return upload
+    data, extension = shrunk
+    stem = (upload.name or "picture").rsplit(".", 1)[0][:80] or "picture"
+    return ContentFile(data, name=f"{stem}{extension}")
+
+
+#: Biggest picture an editor may send to a page, before it's shrunk.
+MAX_PICTURE_UPLOAD = 15 * 1024 * 1024
+
+
+def save_picture(site, upload) -> tuple[str, str]:
+    """A picture put on a page in the editor: ``(url, problem)``. Kept as the site's own file, shrunk."""
+    import hashlib
+
+    from django.core.files.base import ContentFile
+    from django.core.files.storage import default_storage
+
+    from .models import SiteMedia
+
+    if upload is None:
+        return "", "Pick a picture."
+    if upload.size > MAX_PICTURE_UPLOAD:
+        return "", "That picture is too big. Try one under 15 MB."
+    shrunk = shrink_picture(upload.read())
+    if shrunk is None:
+        return "", "That isn't a picture this site can use. Try a JPEG or PNG."
+    data, extension = shrunk
+    digest = hashlib.sha256(data).hexdigest()
+    media = SiteMedia.objects.filter(site=site, source_hash=digest).first()
+    if media is None:
+        name = f"club_sites/{site.pk}/pictures/{digest[:32]}{extension}"
+        if not default_storage.exists(name):
+            name = default_storage.save(name, ContentFile(data))
+        media, _ = SiteMedia.objects.get_or_create(
+            site=site,
+            source_hash=digest,
+            defaults={"source_url": "", "name": name, "copied": True, "size": len(data)},
+        )
+    return default_storage.url(media.name), ""
+
+
+# ---------------------------------------------------------------------------------------------- around every page
+
+
+def social_links(club) -> list[tuple[str, str]]:
+    """The club's Facebook, Discord and Instagram, as ``(label, url)``, for the footer."""
+    found = []
+    for label, value in (
+        ("Facebook", club.facebook_page),
+        ("Discord", club.discord_invite_link),
+        ("Instagram", club.instagram),
+    ):
+        url = safe_link(value)
+        if url:
+            found.append((label, url))
+    return found
+
+
+def calendar_links(site) -> dict:
+    """Subscribe links for the club's calendar, as the club's page on this site has them."""
+    from urllib.parse import quote_plus
+
+    from django.urls import reverse
+
+    if not site.footer_calendar:
+        return {}
+    ical = main_site_url(
+        reverse("club_events_ical", kwargs={"slug": site.club.url_key}, urlconf=settings.ROOT_URLCONF)
+    )
+    return {
+        "subscribe": re.sub(r"^https?://", "webcal://", ical),
+        "google": "https://calendar.google.com/calendar/r?cid=" + quote_plus(ical),
+    }
+
+
+def chrome(request, site, can_edit: bool = False) -> dict:
+    """What a club's site draws around its content, on its own pages and on this site's pages under ``/a/``."""
+    from django.urls import reverse
+
+    club = site.club
+    slug = club.slug
+    data = {
+        "site": site,
+        "club": club,
+        "menu": menu(site, request.user),
+        "can_edit": can_edit,
+        "on_primary": text_on(site.primary_color),
+        "on_accent": text_on(site.accent_color),
+        "footer_links": footer_links(site),
+        "social_links": social_links(club),
+        "calendar": calendar_links(site),
+        "membership_url": reverse("club_detail", kwargs={"slug": slug}) if request.user.is_authenticated else "",
+        "sign_out_url": reverse("account_logout"),
+    }
+    if can_edit:
+        root = settings.ROOT_URLCONF
+        data.update(
+            {
+                "settings_url": main_site_url(reverse("club_site", kwargs={"slug": slug}, urlconf=root)),
+                # Everything the editing tools post to is on this host, through /a/, where the session is.
+                "menu_order_url": reverse("club_site_order", kwargs={"slug": slug, "what": "menu"}),
+                "footer_order_url": reverse("club_site_order", kwargs={"slug": slug, "what": "footer"}),
+                "board_order_url": reverse("club_site_order", kwargs={"slug": slug, "what": "board"}),
+                "dialog_url": reverse("club_site_dialog", kwargs={"slug": slug, "what": "WHAT"}).replace(
+                    "WHAT/", ""
+                ),
+                "picture_url": reverse("club_site_picture", kwargs={"slug": slug}),
+            }
+        )
+    return data
+
+
+def other_board_page(site, page=None):
+    """The site's board page other than ``page``: a site has one board, so it has one board page."""
+    from .models import SitePage
+
+    pages = SitePage.objects.filter(site=site, kind=SitePage.KIND_BOARD)
+    if page is not None and page.pk:
+        pages = pages.exclude(pk=page.pk)
+    return pages.first()

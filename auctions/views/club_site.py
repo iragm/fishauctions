@@ -38,16 +38,19 @@ from auctions import club_domains, club_mail, club_sites, site_forms, site_impor
 from auctions.client_ip import rate_limit_address
 from auctions.club_site_forms import (
     ClubSiteForm,
+    FooterForm,
     SiteFormFieldFormSet,
     SiteFormForm,
     SiteMenuLinkForm,
     SiteOfficerForm,
     SitePageForm,
     SitePostForm,
+    SponsorForm,
     SponsorLogoForm,
 )
 from auctions.models import (
     ClubMember,
+    ClubSite,
     ClubSiteDomain,
     DonationVendor,
     SiteForm,
@@ -61,6 +64,7 @@ from auctions.models import (
 from auctions.services import club_managed_auctions_for, csv_cell, needs_email_reverification
 from auctions.views.base import (
     ClubViewMixin,
+    club_from_url,
     _get_or_create_membership_invoice,
     _membership_renewal_state,
     safe_next_url,
@@ -82,6 +86,13 @@ __all__ = [
     "ClubSiteBoardShowView",
     "ClubSiteInlineSaveView",
     "ClubSiteOrderView",
+    "ClubSiteDialogView",
+    "ClubSiteFormsView",
+    "ClubSiteSponsorView",
+    "ClubSiteImportProgressView",
+    "ClubSiteAddressCheckView",
+    "club_current_auction",
+    "ClubSitePictureView",
     "club_site_authorize",
     "club_site_logout",
     "club_site_confirm",
@@ -157,6 +168,9 @@ def club_site_page(request, path=""):
         if can_edit
         else "",
         "announcements": club_sites.home_announcements(site) if not page.path else [],
+        **(club_sites.home_extras(site) if not page.path else {}),
+        # Arrived from "Edit" on the editor's list of pages: start in edit mode.
+        "start_editing": can_edit and request.GET.get("edit") == "1",
         **_form_context(request, site_form, visitor),
     }
     return render(request, "auctions/club_site/page.html", context)
@@ -218,32 +232,9 @@ def _send_form(request, site, page, site_form, visitor):
 
 
 def _chrome(request, site, can_edit):
-    """What every page of a club's site draws around its content."""
-    slug = site.club.slug
-    editing = {}
-    if can_edit:
-        # The editor's own pages live on this site; reordering the menu is posted on the club's host, where
-        # this visitor's session is, through ``/a/``.
-        editing = {
-            "add_page_url": club_sites.main_site_url(
-                reverse("club_site_page_add", kwargs={"slug": slug}, urlconf=settings.ROOT_URLCONF)
-            ),
-            "settings_url": club_sites.main_site_url(
-                reverse("club_site", kwargs={"slug": slug}, urlconf=settings.ROOT_URLCONF)
-            ),
-            "menu_order_url": reverse("club_site_order", kwargs={"slug": slug, "what": "menu"}),
-        }
-    return {
-        "site": site,
-        "club": site.club,
-        "menu": club_sites.menu(site, request.user),
-        "can_edit": can_edit,
-        "on_primary": club_sites.text_on(site.primary_color),
-        "on_accent": club_sites.text_on(site.accent_color),
-        "account_url": club_sites.main_site_url(reverse("account", urlconf=settings.ROOT_URLCONF)),
-        "silent_sign_in_url": _silent_sign_in_url(request),
-        **editing,
-    }
+    """What every page of a club's site draws around its content (``club_sites.chrome``)."""
+    data = club_sites.chrome(request, site, can_edit)
+    return {**data, "chrome": data, "silent_sign_in_url": _silent_sign_in_url(request)}
 
 
 def _silent_sign_in_url(request) -> str:
@@ -322,18 +313,18 @@ def club_site_confirm(request, token):
 
 
 def club_site_logout(request):
-    """Signing out of a club's site, in the club's own look. Only this host's session ends."""
-    site = _club_site_or_404(request)
-    if request.method == "POST":
-        logout(request)
-        response = HttpResponseRedirect("/")
-        response.set_cookie(
-            _SIGNED_OUT_COOKIE, "1", max_age=365 * 86400, secure=not settings.DEBUG, httponly=True, samesite="Lax"
-        )
-        return response
-    if not request.user.is_authenticated:
-        return HttpResponseRedirect("/")
-    return render(request, "auctions/club_site/logout.html", _chrome(request, site, False))
+    """Signing out of a club's site: the menu's button posts here and the visitor stays where they were.
+    Only this host's session ends. A plain visit signs nobody out."""
+    _club_site_or_404(request)
+    back = safe_next_url(request, "/")
+    if request.method != "POST":
+        return HttpResponseRedirect(back)
+    logout(request)
+    response = HttpResponseRedirect(back)
+    response.set_cookie(
+        _SIGNED_OUT_COOKIE, "1", max_age=365 * 86400, secure=not settings.DEBUG, httponly=True, samesite="Lax"
+    )
+    return response
 
 
 def club_site_to_main_site(request, rest):
@@ -373,6 +364,18 @@ def club_site_sso_start(request):
     if request.user.is_authenticated:
         return HttpResponseRedirect(next_url)
     silent = request.GET.get("silent") == "1"
+    if not silent and request.GET.get("go") != "1":
+        # Say where they're going first: a club's site handing over to another site's sign-in page,
+        # unannounced, looks like phishing.
+        query = request.GET.copy()
+        query["go"] = "1"
+        context = {
+            **_chrome(request, request.club_site, False),
+            "continue_url": f"{request.path}?{query.urlencode()}",
+            "back_url": next_url,
+            "accounts_host": club_sites.site_domain(),
+        }
+        return render(request, "auctions/club_site/sign_in.html", context)
     state = secrets.token_urlsafe(24)
     request.session[_SSO_SESSION_KEY] = {"state": state, "next": next_url, "silent": silent}
     query = {"host": host, "state": state}
@@ -669,7 +672,7 @@ class ClubSiteOrderView(_SiteEditorMixin, View):
     """A new order for the menu or the board, dragged into place: JSON ``{"items": [...]}``."""
 
     def post(self, request, slug, what):
-        if what not in ("menu", "board"):
+        if what not in ("menu", "board", "footer"):
             raise Http404
         try:
             keys = json.loads(request.body or b"{}").get("items") or []
@@ -679,6 +682,8 @@ class ClubSiteOrderView(_SiteEditorMixin, View):
             return JsonResponse({"error": "That order couldn't be read."}, status=400)
         if what == "menu":
             moved = club_sites.reorder_menu(self.site, keys)
+        elif what == "footer":
+            moved = club_sites.reorder_footer(self.site, keys)
         else:
             moved = club_sites.reorder_board(self.site, keys)
         return JsonResponse({"moved": moved})
@@ -716,6 +721,149 @@ class ClubSiteInlineSaveView(_SiteEditorMixin, View):
         body = page.body if body is None else str(body)
         club_sites.save_page(self.site, request.user, page=page, title=title, path=page.path, body=body)
         return JsonResponse({"saved": True})
+
+
+class ClubSiteDialogView(_SiteEditorMixin, View):
+    """The small forms edit mode opens on the club's own site: a menu or footer link, someone on the board,
+    the footer, a page's settings, or a new page. GET is the form; POST answers JSON when it saved, or the
+    form again with its problems."""
+
+    kinds = ("link", "officer", "footer", "page", "newpage")
+
+    def dispatch(self, request, *args, **kwargs):
+        if kwargs.get("what") not in self.kinds:
+            raise Http404
+        return super().dispatch(request, *args, **kwargs)
+
+    def _item(self, what, pk):
+        model = {"link": SiteMenuLink, "officer": SiteOfficer, "page": SitePage}.get(what)
+        if model is None:
+            return None
+        if what == "page" and not pk:
+            raise Http404
+        return get_object_or_404(model, site=self.site, pk=pk) if pk else None
+
+    def _form(self, what, item, data=None, files=None):
+        if what == "link":
+            return SiteMenuLinkForm(data, instance=item or SiteMenuLink(site=self.site), site=self.site)
+        if what == "officer":
+            return SiteOfficerForm(data, files, instance=item or SiteOfficer(site=self.site), site=self.site)
+        if what == "footer":
+            return FooterForm(data, site=self.site)
+        form = SitePageForm(data, instance=item or SitePage(site=self.site), site=self.site)
+        if what == "newpage":
+            # A new page starts with a title and an address; everything else is on the page itself.
+            for name in ("form", "published", "members_only", "show_in_menu"):
+                form.fields.pop(name, None)
+            form.fields["kind"].initial = request_kind(self.request)
+            if self.site.pages.filter(path="").exists():
+                form.fields["path"].widget.attrs["data-suggest"] = "1"
+        return form
+
+    def _render(self, request, what, item, form, status=200):
+        place = request.GET.get("place") or (item.place if what == "link" and item else "menu")
+        headings = {
+            "link": ("Change the link" if item else ("Add a link to the footer" if place == "footer" else "Add a link to the menu")),
+            "officer": "Change their details" if item else "Add someone to the board",
+            "footer": "The footer",
+            "page": "Page settings",
+            "newpage": "Add a page",
+        }
+        query = f"?place={place}" if what == "link" and not item else ""
+        context = {
+            "form": form,
+            "heading": headings[what],
+            "action": request.path + query,
+            "can_delete": bool(item),
+            "delete_label": {"link": "Delete the link", "officer": "Take them off", "page": "Delete the page"}.get(what, ""),
+            "page_addresses": [
+                (page.title, club_sites.page_url(page.path)) for page in self.site.pages.filter(published=True)
+            ]
+            if what == "link"
+            else [],
+        }
+        return render(request, "auctions/club_site/dialog.html", context, status=status)
+
+    def get(self, request, slug, what, pk=None):
+        item = self._item(what, pk)
+        return self._render(request, what, item, self._form(what, item))
+
+    def post(self, request, slug, what, pk=None):
+        item = self._item(what, pk)
+        if item is not None and request.POST.get("action") == "delete":
+            item.delete()
+            return JsonResponse({"saved": True, "go": "/" if what == "page" else ""})
+        form = self._form(what, item, request.POST, request.FILES)
+        if not form.is_valid():
+            return self._render(request, what, item, form, status=400)
+        try:
+            go = self._save(request, what, item, form)
+        except club_sites.PathTaken as taken:
+            form.add_error("path", str(taken))
+            return self._render(request, what, item, form, status=400)
+        return JsonResponse({"saved": True, "go": go})
+
+    def _save(self, request, what, item, form):
+        if what == "link":
+            if not item:
+                place = "footer" if request.GET.get("place") == "footer" else "menu"
+                form.instance.place = place
+                form.instance.menu_order = (
+                    club_sites.next_footer_position(self.site) if place == "footer" else club_sites.next_menu_position(self.site)
+                )
+            form.save()
+            return ""
+        if what == "officer":
+            if not item:
+                last = self.site.officers.order_by("-order").values_list("order", flat=True).first() or 0
+                form.instance.order = last + 1
+            form.save()
+            return ""
+        if what == "footer":
+            form.save()
+            return ""
+        data = form.cleaned_data
+        if what == "newpage":
+            page = club_sites.save_page(
+                self.site,
+                request.user,
+                title=data["title"],
+                path=data["path"],
+                body="",
+                kind=data["kind"],
+                menu_order=club_sites.next_menu_position(self.site),
+            )
+            return f"{club_sites.page_url(page.path)}?edit=1"
+        old_path = item.path
+        page = club_sites.save_page(
+            self.site,
+            request.user,
+            page=item,
+            title=data["title"],
+            path=data["path"],
+            body=item.body,
+            kind=data["kind"],
+            form=data.get("form"),
+            published=data["published"],
+            members_only=data["members_only"],
+            show_in_menu=data["show_in_menu"],
+        )
+        return club_sites.page_url(page.path) if page.path != old_path else ""
+
+
+def request_kind(request) -> str:
+    kind = request.GET.get("kind") or SitePage.KIND_PAGE
+    return kind if kind in dict(SitePage.KIND_CHOICES) else SitePage.KIND_PAGE
+
+
+class ClubSitePictureView(_SiteEditorMixin, View):
+    """A picture put on a page in edit mode: shrunk, kept as the site's own file, and its address returned."""
+
+    def post(self, request, slug):
+        url, problem = club_sites.save_picture(self.site, request.FILES.get("picture"))
+        if problem:
+            return JsonResponse({"error": problem}, status=400)
+        return JsonResponse({"url": url})
 
 
 class ClubSiteMenuLinkView(_SiteItemView):
@@ -845,7 +993,8 @@ class ClubSiteImportView(_SiteEditorMixin, View):
         if not isinstance(report, dict):
             report = None
         source = request.GET.get("from") or (report or {}).get("source") or ""
-        context = self._context(report=report, source=source)
+        failed = site_import.failed_files(self.site) if report and report.get("state") in ("done", "copying") else []
+        context = self._context(report=report, source=source, failed_files=failed)
         return render(request, "auctions/club_site/import.html", context)
 
     def post(self, request, slug):
@@ -853,7 +1002,6 @@ class ClubSiteImportView(_SiteEditorMixin, View):
         if problem:
             messages.error(request, problem)
         else:
-            messages.success(request, "Importing. This page shows how it went.")
         return redirect("club_site_import", slug=self.club.slug)
 
 
@@ -912,3 +1060,84 @@ class ClubSiteDomainsView(_SiteEditorMixin, View):
             elif outcome == "unknown":
                 messages.error(request, "Couldn't check just now. Try again in a minute.")
         return redirect("club_site_domains", slug=self.club.slug)
+
+
+def club_current_auction(request, slug):
+    """A link that stays good from one auction to the next: the club's auction running now, or its next."""
+    club = club_from_url(slug)
+    if club is None:
+        raise Http404
+    auction = club_sites.current_auction(club)
+    if auction is None:
+        return redirect("club_detail", slug=club.slug)
+    return HttpResponseRedirect(auction.get_absolute_url())
+
+
+class ClubSiteFormsView(_SiteEditorMixin, View):
+    """The website's forms in one place: what each is for, where it shows, and its answers."""
+
+    def get(self, request, slug):
+        rows = []
+        for site_form in self.site.forms.prefetch_related("pages"):
+            rows.append(
+                {
+                    "form": site_form,
+                    "pages": [(page.title, club_sites.page_url(page.path)) for page in site_form.pages.all()],
+                    "answers": site_form.submissions.count(),
+                }
+            )
+        context = self._context(
+            rows=rows, can_manage=club_sites.can_manage(request.user, self.club), site_url=club_sites.site_url(self.site)
+        )
+        return render(request, "auctions/club_site/forms.html", context)
+
+
+class ClubSiteSponsorView(_SiteEditorMixin, View):
+    """A sponsor added by hand, for a club that doesn't track its donations here."""
+
+    def get(self, request, slug):
+        return self._render(request, SponsorForm(site=self.site))
+
+    def post(self, request, slug):
+        form = SponsorForm(request.POST, request.FILES, instance=DonationVendor(club=self.club), site=self.site)
+        if not form.is_valid():
+            return self._render(request, form)
+        vendor = form.save()
+        messages.success(request, f"Added {vendor.name}.")
+        return redirect(f"{reverse('club_site', kwargs={'slug': self.club.slug})}#sponsors")
+
+    def _render(self, request, form):
+        context = self._context(form=form, item=None, noun="sponsor")
+        return render(request, "auctions/club_site/item_form.html", context)
+
+
+class ClubSiteImportProgressView(_SiteEditorMixin, View):
+    """How the running import is going, for the import page to show as it happens."""
+
+    club_editors_only = True
+
+    def get(self, request, slug):
+        report = site_import.last_report(self.site)
+        if not isinstance(report, dict):
+            report = {}
+        return JsonResponse(
+            {
+                "state": report.get("state", ""),
+                "source": report.get("source", ""),
+                "done": report.get("state") in ("done", "failed"),
+                "steps": report.get("steps", [])[-200:],
+                "files": report.get("files", 0),
+                "failed": site_import.failed_files(self.site),
+                "error": report.get("error", ""),
+            }
+        )
+
+
+class ClubSiteAddressCheckView(_SiteEditorMixin, View):
+    """Whether an address under this site is free, as it's typed."""
+
+    def get(self, request, slug):
+        label, problem = club_sites.normalize_subdomain(request.GET.get("subdomain"))
+        if not problem and ClubSite.objects.filter(subdomain=label).exclude(pk=self.site.pk).exists():
+            problem = "Another club has that one."
+        return JsonResponse({"ok": not problem, "problem": problem, "address": f"{label}.{club_sites.site_domain()}"})

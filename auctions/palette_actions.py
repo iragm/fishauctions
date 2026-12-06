@@ -8697,7 +8697,9 @@ def club_site(request, params: dict[str, Any]) -> dict[str, Any]:
             for post in site.posts.all()[:LIST_LIMIT]
         ],
         "board": [{"role": officer.title, "name": officer.name} for officer in site.officers.all()],
-        "menu_links": [{"label": link.label, "link": link.url} for link in site.menu_links.all()],
+        "menu_links": [
+            {"label": link.label, "link": link.url, "place": link.place} for link in site.menu_links.all()
+        ],
         "last_import": site_import.last_report(site),
         "domains": [_site_domain_row(domain) for domain in site.domains.order_by("-is_primary", "pk")],
         "summary": f"{club.name}'s website is at {address}, with {len(pages)} page(s).",
@@ -9012,9 +9014,17 @@ def save_site_menu_link(request, params: dict[str, Any]) -> dict[str, Any]:
     form = SiteMenuLinkForm(data, instance=link or SiteMenuLink(site=site), site=site)
     if not form.is_valid():
         return _form_problem(form)
-    form.instance.menu_order = max(
-        0, _int(params, "menu_position", link.menu_order if link else club_sites.next_menu_position(site))
-    )
+    place = _str(params, "place") or (link.place if link else "menu")
+    if place not in ("menu", "footer"):
+        return _error("place is menu or footer.")
+    form.instance.place = place
+    if link and link.place == place:
+        default_position = link.menu_order
+    else:
+        default_position = (
+            club_sites.next_footer_position(site) if place == "footer" else club_sites.next_menu_position(site)
+        )
+    form.instance.menu_order = max(0, _int(params, "menu_position", default_position))
     saved = form.save()
     return _ok(f"{'Saved' if link else 'Added'} the menu link {saved.label}.", club=club.name)
 
@@ -14410,7 +14420,7 @@ register(
         ),
         params={
             "subdomain": "string, optional. The first part of its address here, lowercase letters, numbers and dashes.",
-            "theme": "string, optional. classic, modern, bold, nature or minimal.",
+            "theme": "string, optional. light (coloured header), light_plain (white header) or dark.",
             "home_announcements": "integer, optional. How many of the club's latest announcements the home page shows, 0 to 20.",
             "upcoming_events": "integer, optional. How many upcoming events an events page lists, 0 to 50.",
             "past_events": "integer, optional. How many past events an events page lists, 0 to 50.",
@@ -14560,13 +14570,14 @@ register(
         name="save_site_menu_link",
         description=(
             "Add a link to a club website's menu that isn't one of its pages, like its Facebook group, "
-            "or change one. Pages join the menu through save_site_page."
+            "or to its footer, or change one. Pages join the menu through save_site_page."
         ),
         params={
             "menu_link": "string, optional. The link to change, by its label. Omit to add one.",
             "label": "string, optional. What the menu says; required for a new link.",
             "link": "string, optional. A web address, or a path on the site like /a/auctions/; required for a new link.",
             "menu_position": "integer, optional. Lower comes first; a new link goes last.",
+            "place": "string, optional. menu (the default) or footer; a footer link can go to one of the site's own pages.",
             "club": _SITE_CLUB,
         },
         danger=DANGER_CONFIRM,

@@ -36,20 +36,19 @@ iframe { max-width: 100%; }
 .site-form-trap { position: absolute; left: -9999px; }
 .site-button { display: inline-block; background: var(--site-accent); color: var(--site-on-accent); border: 0; border-radius: .25rem; padding: .6rem 1.2rem; font: inherit; font-weight: 600; text-decoration: none; cursor: pointer; }
 
-/* Themes: the same markup, five looks. */
-.theme-modern { font-family: "Helvetica Neue", Arial, sans-serif; }
-.theme-modern .site-header { box-shadow: 0 2px 8px rgba(0, 0, 0, .15); }
-.theme-modern .site-card { border: 0; box-shadow: 0 1px 6px rgba(0, 0, 0, .12); }
-.theme-bold { font-family: "Trebuchet MS", system-ui, sans-serif; }
-.theme-bold .site-header .site-wrap { padding-top: 1.5rem; padding-bottom: 1.5rem; }
-.theme-bold .site-name { font-size: 2rem; text-transform: uppercase; letter-spacing: .04em; }
-.theme-bold h1 { border-left: .4rem solid var(--site-accent); padding-left: .75rem; }
-.theme-nature { font-family: Georgia, "Times New Roman", serif; background: #f6f4ee; }
-.theme-nature .site-card { background: #fff; border-color: #ddd6c4; }
-.theme-nature .site-header { border-bottom: 6px solid var(--site-accent); }
-.theme-minimal .site-header { background: #fff; color: #1d1d1d; border-bottom: 1px solid #e5e5e5; }
-.theme-minimal .site-menu a:hover, .theme-minimal .site-menu a[aria-current="page"] { border-bottom-color: var(--site-primary); }
-.theme-minimal .site-footer { border-top-width: 1px; border-top-color: #e5e5e5; }
+/* Themes: the same markup, three looks. Light, with a coloured header, is the plain stylesheet above. */
+.theme-light_plain .site-header { background: #fff; color: #1d1d1d; border-bottom: 1px solid #e5e5e5; }
+.theme-light_plain .site-name { color: var(--site-primary); }
+.theme-light_plain .site-menu a:hover, .theme-light_plain .site-menu a[aria-current="page"] { border-bottom-color: var(--site-primary); }
+.theme-light_plain .site-footer { border-top-width: 1px; border-top-color: #e5e5e5; }
+.theme-dark { background: #16181c; color: #e8e8e8; }
+.theme-dark a { color: var(--site-accent); }
+.theme-dark .site-header { background: #0d0e10; color: #fff; border-bottom: 3px solid var(--site-primary); }
+.theme-dark .site-card { background: #22252b; border-color: #33373f; }
+.theme-dark .site-muted, .theme-dark .site-footer { color: #b5b5b5; }
+.theme-dark .site-list li, .theme-dark .site-announcement { border-color: #33373f; }
+.theme-dark .site-form input:not([type="checkbox"]):not([type="radio"]), .theme-dark .site-form select, .theme-dark .site-form textarea { background: #22252b; color: #e8e8e8; border-color: #444; }
+.theme-dark .site-draft { background: #4a3b00; color: #ffe9a8; border-color: #6b5600; }
 
 /* Folded menu on a narrow screen: a button opens it (club_site.js). */
 .site-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
@@ -80,3 +79,36 @@ iframe { max-width: 100%; }
 .site-menu .sorting { opacity: .5; }
 .site-announcements { margin-top: 2rem; }
 .site-announcement { padding: .75rem 0; border-top: 1px solid #e5e5e5; }
+
+/* Round three: the footer, signing out from the menu, the home page's coming-up list, leaderboards. */
+.site-footer-text { margin: 0 0 .5rem; }
+.site-footer-links { list-style: none; margin: 0 0 .5rem; padding: 0; display: flex; flex-wrap: wrap; gap: .25rem 1rem; }
+.site-footer-calendar, .site-footer-name { margin: 0 0 .25rem; }
+.site-sign-out { margin: 0; }
+.site-sign-out button { background: none; border: 0; padding: .25rem 0; color: inherit; font: inherit; cursor: pointer; border-bottom: 2px solid transparent; }
+.site-sign-out button:hover { border-bottom-color: var(--site-accent); }
+.site-cancel { margin-left: 1rem; }
+.site-coming-up { margin-top: 2rem; }
+.site-leaderboard li { display: flex; gap: .5rem; align-items: baseline; }
+.site-leaderboard li .site-muted:last-child { margin-left: auto; }
+@media (max-width: 48rem) { .site-sign-out button { display: block; width: 100%; text-align: left; padding: .6rem 0; } }
+
+/* Editors only: pencils on what can be changed, shown in edit mode, and the small form they open. */
+.site-edit-button { display: none; background: var(--site-accent); color: var(--site-on-accent); border: 0; border-radius: .25rem; padding: .1rem .45rem; margin-left: .35rem; font: inherit; font-size: .85rem; cursor: pointer; }
+.site-editing .site-edit-button { display: inline-block; }
+.site-editing .site-edit-only-inline { display: inline-block; }
+.site-edit-only-inline { display: none; }
+.site-editing li.site-edit-only { display: list-item; }
+.site-card { position: relative; }
+.site-card-edit { position: absolute; top: .4rem; right: .4rem; }
+.site-editing .site-cards[data-sortable] .site-card { cursor: grab; outline: 1px dashed var(--site-accent); }
+.site-cards .sorting, .site-footer-links .sorting { opacity: .5; }
+.site-editing .site-footer-links [data-key] { cursor: grab; outline: 1px dashed currentColor; outline-offset: 2px; }
+.site-dialog { border: 0; border-radius: .5rem; padding: 0; width: min(34rem, calc(100vw - 2rem)); max-height: calc(100vh - 2rem); color: #1d1d1d; background: #fff; box-shadow: 0 10px 40px rgba(0, 0, 0, .35); }
+.site-dialog::backdrop { background: rgba(0, 0, 0, .45); }
+.site-dialog form { padding: 1.25rem; }
+.site-dialog h2 { margin-top: 0; font-size: 1.25rem; }
+.site-dialog .site-form-row input:not([type="checkbox"]):not([type="radio"]), .site-dialog .site-form-row select, .site-dialog .site-form-row textarea { width: 100%; padding: .5rem; border: 1px solid #bbb; border-radius: .25rem; font: inherit; background: #fff; color: #1d1d1d; }
+.site-dialog-buttons { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; margin-top: 1rem; }
+.site-dialog-buttons .site-delete { margin-left: auto; background: #b00020; color: #fff; }
+.site-dialog .site-button-plain { background: #e5e5e5; color: #1d1d1d; }

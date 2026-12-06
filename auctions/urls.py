@@ -1060,6 +1060,26 @@ urlpatterns = [
         views.ClubSiteInlineSaveView.as_view(),
         name="club_site_page_inline",
     ),
+    path("clubs/<slug:slug>/site/dialog/<str:what>/", views.ClubSiteDialogView.as_view(), name="club_site_dialog"),
+    path(
+        "clubs/<slug:slug>/site/dialog/<str:what>/<int:pk>/",
+        views.ClubSiteDialogView.as_view(),
+        name="club_site_dialog_item",
+    ),
+    path("clubs/<slug:slug>/site/picture/", views.ClubSitePictureView.as_view(), name="club_site_picture"),
+    path("clubs/<slug:slug>/site/forms/", views.ClubSiteFormsView.as_view(), name="club_site_forms"),
+    path("clubs/<slug:slug>/site/sponsors/add/", views.ClubSiteSponsorView.as_view(), name="club_site_sponsor_add"),
+    path(
+        "clubs/<slug:slug>/site/import/progress/",
+        views.ClubSiteImportProgressView.as_view(),
+        name="club_site_import_progress",
+    ),
+    path(
+        "clubs/<slug:slug>/site/address-check/",
+        views.ClubSiteAddressCheckView.as_view(),
+        name="club_site_address_check",
+    ),
+    path("clubs/<slug:slug>/auction/", views.club_current_auction, name="club_current_auction"),
     path("clubs/<slug:slug>/site/menu/add/", views.ClubSiteMenuLinkView.as_view(), name="club_site_link_add"),
     path("clubs/<slug:slug>/site/menu/<int:pk>/", views.ClubSiteMenuLinkView.as_view(), name="club_site_link_edit"),
     path(

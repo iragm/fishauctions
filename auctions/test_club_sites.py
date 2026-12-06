@@ -754,10 +754,10 @@ class EditingOnTheSiteTests(ClubSiteCase):
         url = reverse("club_site", kwargs={"slug": self.club.slug})
         page = self.client.get(url)
         self.assertContains(page, "theme-picker")
-        self.assertContains(page, 'value="nature"')
+        self.assertContains(page, 'value="dark"')
         data = {
             "subdomain": self.site.subdomain,
-            "theme": "nature",
+            "theme": "dark",
             "primary_color": "#112233",
             "accent_color": "#445566",
             "home_announcements": 5,
@@ -766,7 +766,7 @@ class EditingOnTheSiteTests(ClubSiteCase):
         }
         self.client.post(url, data)
         self.site.refresh_from_db()
-        self.assertEqual((self.site.theme, self.site.home_announcements, self.site.events_past), ("nature", 5, 2))
+        self.assertEqual((self.site.theme, self.site.home_announcements, self.site.events_past), ("dark", 5, 2))
         self.client.post(url, {**data, "home_announcements": 500})
         self.site.refresh_from_db()
         self.assertEqual(self.site.home_announcements, 5)
