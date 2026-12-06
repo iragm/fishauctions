@@ -71,6 +71,7 @@ def club_sidebar(context):
         "api_keys",
         "donation_settings",
         "website_integration",
+        "site",
     }
 
     bap_lots_base = reverse("club_bap_lots", kwargs={"slug": club.slug})
@@ -99,4 +100,7 @@ def club_sidebar(context):
         "show_donation_tracking": club.enable_donation_tracking and can_manage_donations,
         "show_announcements": can_send_announcements,
         "show_library": can_use_library(user),
+        # The website sits under Setup for those who have Setup; someone who may only edit the website
+        # gets it in the sidebar, since Setup isn't theirs.
+        "show_website_link": club.site_enabled and not can_edit_settings and perm("permission_edit_website"),
     }

@@ -50,3 +50,33 @@ iframe { max-width: 100%; }
 .theme-minimal .site-header { background: #fff; color: #1d1d1d; border-bottom: 1px solid #e5e5e5; }
 .theme-minimal .site-menu a:hover, .theme-minimal .site-menu a[aria-current="page"] { border-bottom-color: var(--site-primary); }
 .theme-minimal .site-footer { border-top-width: 1px; border-top-color: #e5e5e5; }
+
+/* Folded menu on a narrow screen: a button opens it (club_site.js). */
+.site-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.site-menu { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem 1rem; }
+.site-menu-toggle { display: none; background: transparent; border: 2px solid currentColor; color: inherit; border-radius: .25rem; padding: .4rem .55rem; cursor: pointer; }
+.site-menu-bars, .site-menu-bars::before, .site-menu-bars::after { display: block; width: 1.25rem; height: 2px; background: currentColor; position: relative; content: ""; }
+.site-menu-bars::before { position: absolute; top: -6px; }
+.site-menu-bars::after { position: absolute; top: 6px; }
+@media (max-width: 48rem) {
+  .site-menu-toggle { display: block; }
+  .site-menu { display: none; width: 100%; flex-direction: column; align-items: stretch; }
+  .site-menu.open { display: flex; }
+  .site-menu ul { flex-direction: column; gap: 0; }
+  .site-menu a { display: block; padding: .6rem 0; border-bottom: 1px solid rgba(127, 127, 127, .3); }
+}
+
+/* What the club's editors see: a bar of tools, the draft notice, and the page while it's being edited. */
+.site-tools { background: #222; color: #fff; font-size: .9rem; }
+.site-tools .site-wrap { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem 1rem; padding-top: .4rem; padding-bottom: .4rem; }
+.site-tool { color: #fff; background: transparent; border: 1px solid rgba(255, 255, 255, .5); border-radius: .25rem; padding: .2rem .7rem; font: inherit; text-decoration: none; cursor: pointer; }
+.site-tool-save { background: #2e7d32; border-color: #2e7d32; }
+.site-tool-status { color: #ddd; }
+.site-draft { background: #fff3cd; color: #5c4400; border: 1px solid #f0d58a; border-radius: .25rem; padding: .5rem .75rem; }
+.site-edit-only { display: none; }
+.site-editing .site-edit-only { display: block; }
+.site-editing [contenteditable="true"] { outline: 2px dashed var(--site-accent); outline-offset: 4px; }
+.site-editing .site-menu [data-key] { cursor: grab; outline: 1px dashed currentColor; outline-offset: 2px; }
+.site-menu .sorting { opacity: .5; }
+.site-announcements { margin-top: 2rem; }
+.site-announcement { padding: .75rem 0; border-top: 1px solid #e5e5e5; }

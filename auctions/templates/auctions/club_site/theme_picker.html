@@ -1,0 +1,13 @@
+{% comment %}The themes as small pages, each in its own theme's classes from club_site.css; club_site_editor.js recolours them as the colours change.{% endcomment %}
+<div class="theme-picker" role="radiogroup">
+{% for group_name, options, index in widget.optgroups %}{% for option in options %}
+  <label class="theme-choice" for="{{ option.attrs.id }}">
+    <input type="radio" name="{{ option.name }}" value="{{ option.value }}" id="{{ option.attrs.id }}" class="visually-hidden"{% if option.selected %} checked{% endif %}{% if widget.required %} required{% endif %}>
+    <span class="theme-preview theme-{{ option.value }}" aria-hidden="true">
+      <span class="site-header"><span class="site-name">Club</span><span class="site-menu-dots">&bull; &bull; &bull;</span></span>
+      <span class="theme-preview-body"><span class="theme-preview-h1">Welcome</span><span class="theme-preview-line"></span><span class="theme-preview-line short"></span><span class="site-button">Join</span></span>
+    </span>
+    <span class="theme-choice-name">{{ option.label }}</span>
+  </label>
+{% endfor %}{% endfor %}
+</div>

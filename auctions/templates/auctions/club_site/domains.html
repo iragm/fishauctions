@@ -32,7 +32,7 @@
   {% if domain.problem %}<div class="text-warning small mt-2">{{ domain.problem }}</div>{% endif %}
   {% if domain.steps %}
   <div class="mt-2">
-    {% if domain.steps.provider %}<div class="small text-muted">DNS at {{ domain.steps.provider }}</div>{% endif %}
+    {% if domain.steps.provider %}<div class="small text-muted">DNS at {% if domain.steps.dns_url %}<a href="{{ domain.steps.dns_url }}" target="_blank" rel="noopener noreferrer">{{ domain.steps.provider }}</a>{% else %}{{ domain.steps.provider }}{% endif %}</div>{% endif %}
     <table class="table table-sm mb-1"><thead><tr><th>Type</th><th>Name</th><th>Value</th></tr></thead>
       <tbody>{% for record in domain.steps.records %}<tr><td>{{ record.type }}</td><td><code>{{ record.name }}</code></td><td><code>{{ record.value }}</code></td></tr>{% endfor %}</tbody></table>
     {% if domain.steps.note %}<div class="small">{{ domain.steps.note }}</div>{% endif %}

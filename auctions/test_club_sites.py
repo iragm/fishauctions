@@ -171,7 +171,7 @@ class PublicSiteTests(ClubSiteCase):
         self.assertContains(self.get("/secret/"), "<p>s</p>")
         self.assertContains(self.get("/"), "Secret")
         self.client.force_login(self.admin)
-        self.assertContains(self.get("/draft/"), "Not published")
+        self.assertContains(self.get("/draft/"), "This is a draft")
 
     def test_another_clubs_page_is_not_served_here(self):
         other = Club.objects.create(name=f"Other {_label()}", site_enabled=True)
@@ -553,6 +553,298 @@ class SectionTests(ClubSiteCase):
         self.assertNotContains(response, "javascript:")
         self.assertEqual(club_sites.safe_link("example.org/shop"), "https://example.org/shop")
         self.assertEqual(club_sites.safe_link("//evil.example"), "")
+
+
+class EditingOnTheSiteTests(ClubSiteCase):
+    """Requests 59 to 65: editing in place, the menu dragged, the board from permissions, signing in quietly."""
+
+    def _editor_client(self):
+        client = Client()
+        client.force_login(self.admin)
+        return client
+
+    def test_an_editor_changes_a_page_in_place_on_the_clubs_own_host(self):
+        client = self._editor_client()
+        page = self.get("/", client=client)
+        self.assertContains(page, "data-edit-toggle")
+        self.assertContains(page, "Add a page")
+        url = reverse("club_site_page_inline", kwargs={"slug": self.club.slug, "pk": self.home.pk})
+        response = client.post(
+            "/a" + url,
+            json.dumps({"title": "Hello", "body": "<p>New text</p><script>alert(1)</script>"}),
+            content_type="application/json",
+            HTTP_HOST=self.host,
+        )
+        self.assertEqual(response.status_code, 200, response.content)
+        self.home.refresh_from_db()
+        self.assertEqual(self.home.title, "Hello")
+        self.assertIn("New text", self.home.body)
+        self.assertNotIn("script", self.home.body)
+        self.assertEqual(self.home.revisions.count(), 2)
+        blank = client.post(
+            "/a" + url, json.dumps({"title": " "}), content_type="application/json", HTTP_HOST=self.host
+        )
+        self.assertEqual(blank.status_code, 400)
+        # Nobody else: a member sees no tools and can't save.
+        member = Client()
+        member.force_login(self.member)
+        self.assertNotContains(self.get("/", client=member), "data-edit-toggle")
+        denied = member.post(
+            "/a" + url, json.dumps({"title": "x"}), content_type="application/json", HTTP_HOST=self.host
+        )
+        self.assertEqual(denied.status_code, 403)
+        other = ClubSite.objects.create(club=Club.objects.create(name=_label(), site_enabled=True), subdomain=_label())
+        theirs = club_sites.save_page(other, self.admin, title="Theirs", path="t", body="")
+        wrong = reverse("club_site_page_inline", kwargs={"slug": self.club.slug, "pk": theirs.pk})
+        self.assertEqual(client.post(wrong, "{}", content_type="application/json").status_code, 404)
+
+    def test_the_website_permission_is_enough_to_edit_it(self):
+        editor = User.objects.create_user(username=_label(), password="pw")
+        ClubMember.objects.create(club=self.club, user=editor, permission_edit_website=True)
+        self.assertTrue(club_sites.can_edit(editor, self.club))
+        self.client.force_login(editor)
+        self.assertEqual(self.client.get(reverse("club_site", kwargs={"slug": self.club.slug})).status_code, 200)
+        # Not the club's other settings.
+        self.assertEqual(self.client.get(reverse("club_setup", kwargs={"slug": self.club.slug})).status_code, 403)
+        # Nor the site's address, domains, imports or visitors' answers.
+        self.assertFalse(club_sites.can_manage(editor, self.club))
+        for name in ("club_site_domains", "club_site_import"):
+            self.assertEqual(self.client.get(reverse(name, kwargs={"slug": self.club.slug})).status_code, 403)
+        old = self.site.subdomain
+        self.client.post(
+            reverse("club_site", kwargs={"slug": self.club.slug}),
+            {
+                "subdomain": "moved-" + old[:20],
+                "theme": self.site.theme,
+                "primary_color": "#123456",
+                "accent_color": "#654321",
+                "home_announcements": 3,
+                "events_upcoming": 10,
+                "events_past": 0,
+            },
+        )
+        self.site.refresh_from_db()
+        self.assertEqual(self.site.subdomain, old)
+        self.assertEqual(self.site.primary_color, "#123456")
+
+    def test_the_menu_and_board_are_dragged_into_order(self):
+        from auctions.models import SiteMenuLink, SiteOfficer
+
+        about = club_sites.save_page(self.site, self.admin, title="About", path="about", body="", menu_order=1)
+        link = SiteMenuLink.objects.create(site=self.site, label="Facebook", url="https://facebook.com/x", menu_order=2)
+        other = ClubSite.objects.create(club=Club.objects.create(name=_label(), site_enabled=True), subdomain=_label())
+        theirs = club_sites.save_page(other, self.admin, title="Theirs", path="t", body="", menu_order=7)
+        self.client.force_login(self.admin)
+        url = reverse("club_site_order", kwargs={"slug": self.club.slug, "what": "menu"})
+        keys = [f"link-{link.pk}", f"page-{theirs.pk}", f"page-{about.pk}", f"page-{self.home.pk}", "nonsense"]
+        response = self.client.post(url, json.dumps({"items": keys}), content_type="application/json")
+        self.assertEqual(response.json()["moved"], 3)
+        labels = [item["label"] for item in club_sites.menu(self.site)]
+        self.assertEqual(labels, ["Facebook", "About", "Welcome"])
+        theirs.refresh_from_db()
+        self.assertEqual(theirs.menu_order, 7)
+        bad = self.client.post(url, "not json", content_type="application/json")
+        self.assertEqual(bad.status_code, 400)
+        self.assertEqual(
+            self.client.post(
+                reverse("club_site_order", kwargs={"slug": self.club.slug, "what": "x"}),
+                "{}",
+                content_type="application/json",
+            ).status_code,
+            404,
+        )
+        first = SiteOfficer.objects.create(site=self.site, title="President", name="Pat", order=1)
+        second = SiteOfficer.objects.create(site=self.site, title="Treasurer", name="Sam", order=2)
+        board = reverse("club_site_order", kwargs={"slug": self.club.slug, "what": "board"})
+        self.client.post(board, json.dumps({"items": [second.pk, first.pk]}), content_type="application/json")
+        self.assertEqual(list(self.site.officers.values_list("name", flat=True)), ["Sam", "Pat"])
+        # A new page or link goes on the end of the menu.
+        self.client.post(
+            reverse("club_site_page_add", kwargs={"slug": self.club.slug}),
+            {"title": "Last", "path": "last", "body": "", "published": "on", "show_in_menu": "on"},
+        )
+        self.assertEqual(club_sites.menu(self.site)[-1]["label"], "Last")
+
+    def test_members_with_a_permission_can_be_put_on_the_board(self):
+        treasurer = ClubMember.objects.create(
+            club=self.club, name="Robin", email="robin@example.com", permission_money=True
+        )
+        unnamed = ClubMember.objects.create(club=self.club, email="secret@example.com", permission_view=True)
+        ClubMember.objects.create(club=self.club, name="Plain member")
+        rows = club_sites.board_candidates(self.site)
+        by_member = {row["member"].pk: row for row in rows}
+        self.assertIn(treasurer.pk, by_member)
+        self.assertNotIn("Plain member", [row["member"].name for row in rows])
+        self.assertEqual(by_member[treasurer.pk]["role"], "Treasurer")
+        self.client.force_login(self.admin)
+        settings_page = self.client.get(reverse("club_site", kwargs={"slug": self.club.slug}))
+        self.assertContains(settings_page, "Robin")
+        show = reverse("club_site_board_show", kwargs={"slug": self.club.slug, "member": treasurer.pk})
+        self.client.post(show, {"shown": "1"})
+        self.client.post(show, {"shown": "1"})
+        self.assertEqual(self.site.officers.filter(member=treasurer).count(), 1)
+        self.client.post(
+            reverse("club_site_board_show", kwargs={"slug": self.club.slug, "member": unnamed.pk}), {"shown": "1"}
+        )
+        # Someone with no name shows as a club member, never as their email address.
+        self.assertFalse(self.site.officers.filter(name__icontains="secret").exists())
+        club_sites.save_page(self.site, self.admin, title="Board", path="board", body="", kind="board")
+        self.assertContains(self.get("/board/"), "Robin")
+        self.client.post(show, {"shown": "0"})
+        self.assertNotContains(self.get("/board/"), "Robin")
+        stranger = ClubMember.objects.create(
+            club=Club.objects.create(name=_label()), name="Elsewhere", permission_admin=True
+        )
+        response = self.client.post(
+            reverse("club_site_board_show", kwargs={"slug": self.club.slug, "member": stranger.pk}), {"shown": "1"}
+        )
+        self.assertEqual(response.status_code, 404)
+
+    def test_every_club_permission_has_a_board_role(self):
+        from auctions.views import CLUB_PERMISSION_FIELDS
+
+        self.assertEqual({flag for flag, _role in club_sites.PERMISSION_ROLES}, set(CLUB_PERMISSION_FIELDS))
+
+    def test_events_have_their_own_pages_on_the_site(self):
+        import datetime
+
+        from auctions.models import ClubEvent
+
+        soon = timezone.now() + datetime.timedelta(days=3)
+        event = ClubEvent.objects.create(club=self.club, title="Spring swap", date_start=soon, description="Bring fish")
+        past = ClubEvent.objects.create(
+            club=self.club, title="Old swap", date_start=timezone.now() - datetime.timedelta(days=30)
+        )
+        elsewhere = ClubEvent.objects.create(club=Club.objects.create(name=_label()), title="Theirs", date_start=soon)
+        club_sites.save_page(self.site, self.admin, title="Events", path="events", body="", kind="events")
+        listing = self.get("/events/")
+        self.assertContains(listing, f'href="/events/{event.pk}/"')
+        self.assertNotContains(listing, "Old swap")
+        ClubSite.objects.filter(pk=self.site.pk).update(events_past=5)
+        self.assertContains(self.get("/events/"), "Old swap")
+        detail = self.get(f"/events/{event.pk}/")
+        self.assertContains(detail, "Bring fish")
+        self.assertContains(detail, f'class="theme-{self.site.theme}"')
+        self.assertEqual(self.get(f"/events/{past.pk}/").status_code, 200)
+        self.assertEqual(self.get(f"/events/{elsewhere.pk}/").status_code, 404)
+        self.assertEqual(self.get(f"/about/{event.pk}/").status_code, 404)
+        SitePage.objects.filter(site=self.site, path="events").update(published=False)
+        self.assertEqual(self.get(f"/events/{event.pk}/").status_code, 404)
+
+    def test_the_home_page_shows_the_latest_announcements(self):
+        from auctions.models import ClubAnnouncement
+
+        for n in range(4):
+            ClubAnnouncement.objects.create(club=self.club, text=f"Notice {n}", sent_at=timezone.now())
+        later = ClubAnnouncement.objects.create(club=self.club, text="Not yet")
+        ClubAnnouncement.objects.filter(pk=later.pk).update(sent_at=None)
+        ClubAnnouncement.objects.create(club=self.club, text="Not here", sent_at=timezone.now(), show_on_website=False)
+        home = self.get("/")
+        self.assertEqual(home.content.decode().count('class="site-announcement"'), 3)
+        self.assertNotContains(home, "Not yet")
+        self.assertNotContains(home, "Not here")
+        ClubSite.objects.filter(pk=self.site.pk).update(home_announcements=0)
+        self.assertNotContains(self.get("/"), "site-announcement")
+        club_sites.save_page(self.site, self.admin, title="About", path="about", body="")
+        ClubSite.objects.filter(pk=self.site.pk).update(home_announcements=3)
+        self.assertNotContains(self.get("/about/"), "site-announcement")
+
+    def test_settings_take_a_theme_and_counts(self):
+        self.client.force_login(self.admin)
+        url = reverse("club_site", kwargs={"slug": self.club.slug})
+        page = self.client.get(url)
+        self.assertContains(page, "theme-picker")
+        self.assertContains(page, 'value="nature"')
+        data = {
+            "subdomain": self.site.subdomain,
+            "theme": "nature",
+            "primary_color": "#112233",
+            "accent_color": "#445566",
+            "home_announcements": 5,
+            "events_upcoming": 4,
+            "events_past": 2,
+        }
+        self.client.post(url, data)
+        self.site.refresh_from_db()
+        self.assertEqual((self.site.theme, self.site.home_announcements, self.site.events_past), ("nature", 5, 2))
+        self.client.post(url, {**data, "home_announcements": 500})
+        self.site.refresh_from_db()
+        self.assertEqual(self.site.home_announcements, 5)
+
+    def test_the_page_form_explains_itself(self):
+        self.client.force_login(self.admin)
+        page = self.client.get(reverse("club_site_page_add", kwargs={"slug": self.club.slug}))
+        self.assertContains(page, 'autocomplete="off"')
+        self.assertContains(page, "data-suggest")
+        # No forms yet: the form field can't be picked, and says why.
+        self.assertContains(page, "Add a form on the website page first.")
+        edit = self.client.get(reverse("club_site_page_edit", kwargs={"slug": self.club.slug, "pk": self.home.pk}))
+        self.assertContains(edit, 'form="delete-page"')
+        history = self.client.get(
+            reverse("club_site_page_history", kwargs={"slug": self.club.slug, "pk": self.home.pk})
+        )
+        self.assertNotContains(history, "data-confirm-title")  # Only one version: nothing to restore.
+        club_sites.save_page(self.site, self.admin, page=self.home, title="Again", path="", body="")
+        history = self.client.get(
+            reverse("club_site_page_history", kwargs={"slug": self.club.slug, "pk": self.home.pk})
+        )
+        self.assertContains(history, "Restore this version?")
+
+    def test_the_website_is_under_setup(self):
+        self.client.force_login(self.admin)
+        setup = self.client.get(reverse("club_setup", kwargs={"slug": self.club.slug}))
+        self.assertContains(setup, reverse("club_site", kwargs={"slug": self.club.slug}))
+        self.assertNotContains(setup, '<i class="bi bi-window me-1"></i> Website')
+
+    def test_signing_in_happens_quietly_for_someone_signed_in_on_the_main_site(self):
+        club_client, main_client = Client(), Client()
+        page = self.get("/", client=club_client)
+        self.assertContains(page, "data-silent-sign-in")
+        start = self.get("/a/login/?next=/&silent=1", client=club_client)
+        location = urlsplit(start["Location"])
+        self.assertIn("silent=1", location.query)
+        # Nobody signed in there: straight back, still signed out, never sent to a sign-in page.
+        back = main_client.get(f"{location.path}?{location.query}")
+        back_to = urlsplit(back["Location"])
+        self.assertEqual((back_to.netloc, back_to.path), (self.host, "/sso/callback/"))
+        self.assertIn("signed_in=0", back_to.query)
+        landing = self.get(f"{back_to.path}?{back_to.query}", client=club_client)
+        self.assertRedirects(landing, "/", fetch_redirect_response=False)
+        self.assertNotIn("_auth_user_id", club_client.session)
+        # Without silent, someone not signed in is asked to sign in, as before.
+        start = self.get("/a/login/?next=/", client=club_client)
+        location = urlsplit(start["Location"])
+        loud = main_client.get(f"{location.path}?{location.query}")
+        self.assertIn(reverse("account_login"), loud["Location"])
+        # signed_in=0 never signs anyone in, even with a code beside it.
+        self.assertNotIn("_auth_user_id", club_client.session)
+        # Someone signed in there is signed in here.
+        main_client.force_login(self.member)
+        start = self.get("/a/login/?next=/&silent=1", client=club_client)
+        location = urlsplit(start["Location"])
+        back_to = urlsplit(main_client.get(f"{location.path}?{location.query}")["Location"])
+        self.get(f"{back_to.path}?{back_to.query}", client=club_client)
+        self.assertEqual(str(club_client.session["_auth_user_id"]), str(self.member.pk))
+
+    def test_signing_out_is_in_the_clubs_look_and_stays_signed_out(self):
+        club_client = Client()
+        club_client.force_login(self.member)
+        page = self.get("/a/logout/", client=club_client)
+        self.assertContains(page, f'class="theme-{self.site.theme}"')
+        response = club_client.post("/a/logout/", HTTP_HOST=self.host)
+        self.assertRedirects(response, "/", fetch_redirect_response=False)
+        self.assertNotIn("_auth_user_id", club_client.session)
+        # The quiet check doesn't sign them straight back in.
+        self.assertNotContains(self.get("/", client=club_client), "data-silent-sign-in")
+        self.assertContains(self.get("/", client=club_client), "Sign in")
+
+    def test_the_menu_has_an_account_link_and_folds_on_a_phone(self):
+        club_client = Client()
+        club_client.force_login(self.member)
+        page = self.get("/", client=club_client)
+        self.assertContains(page, "Account")
+        self.assertContains(page, "data-menu-open")
+        self.assertNotContains(page, "data-silent-sign-in")
 
 
 class SectionSkillTests(SkillTests):
@@ -1466,6 +1758,10 @@ class DomainTests(_DomainCase):
         found = club_domains.steps(self.site, f"www.{third}")
         self.assertEqual((found["provider"], found["records"][0]["name"]), ("Cloudflare", "www"))
         self.assertIn("DNS only", found["note"])
+        # A link straight to the DNS settings where the address is predictable, and none where it isn't.
+        self.assertIn(third, found["dns_url"])
+        self.assertTrue(found["dns_url"].startswith("https://dash.cloudflare.com/"))
+        self.assertEqual(club_domains.steps(self.site, other)["dns_url"], "")
 
     def test_a_domain_is_its_owners(self):
         from auctions import club_domains

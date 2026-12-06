@@ -8612,8 +8612,11 @@ def add_club_event(request, params: dict[str, Any]) -> dict[str, Any]:
 # --- a club's own website (auctions/club_sites.py) ----------------------------------------------
 
 
-def _club_site_or_problem(request, params: dict[str, Any]):
-    """The club and its website for someone who may edit it: ``(club, site, problem)``."""
+def _club_site_or_problem(request, params: dict[str, Any], club_editors_only: bool = False):
+    """The club and its website for someone who may edit it: ``(club, site, problem)``.
+
+    ``club_editors_only`` keeps the address, domains, mail, imports and form answers from
+    members who may only edit the website."""
     from . import club_sites
 
     club, problem = _club_or_problem(request, params)
@@ -8623,6 +8626,8 @@ def _club_site_or_problem(request, params: dict[str, Any]):
         return None, None, _error(f"{club.name}'s website isn't turned on.")
     if not club_sites.can_edit(request.user, club):
         return None, None, _error(f"You don't have permission to change {club.name}'s website.")
+    if club_editors_only and not club_sites.can_manage(request.user, club):
+        return None, None, _error(f"Only {club.name}'s club editors can do that.")
     return club, club_sites.site_for_club(club), None
 
 
@@ -8740,9 +8745,12 @@ def set_club_site(request, params: dict[str, Any]) -> dict[str, Any]:
         "theme": _str(params, "theme") or site.theme,
         "primary_color": _str(params, "primary_color") or site.primary_color,
         "accent_color": _str(params, "accent_color") or site.accent_color,
+        "home_announcements": _int(params, "home_announcements", site.home_announcements),
+        "events_upcoming": _int(params, "upcoming_events", site.events_upcoming),
+        "events_past": _int(params, "past_events", site.events_past),
     }
     old_subdomain = site.subdomain
-    form = ClubSiteForm(data, instance=site)
+    form = ClubSiteForm(data, instance=site, can_manage=club_sites.can_manage(request.user, club))
     if not form.is_valid():
         return _form_problem(form)
     if form.cleaned_data["subdomain"] != old_subdomain:
@@ -8790,7 +8798,6 @@ def save_site_page(request, params: dict[str, Any]) -> dict[str, Any]:
         "published": flag("published", page.published if page else True),
         "members_only": flag("members_only", page.members_only if page else False),
         "show_in_menu": flag("in_menu", page.show_in_menu if page else True),
-        "menu_order": _int(params, "menu_position", page.menu_order if page else 0),
         "form": page.form_id if page else None,
     }
     if "form" in params:
@@ -8812,7 +8819,11 @@ def save_site_page(request, params: dict[str, Any]) -> dict[str, Any]:
             published=cleaned["published"],
             members_only=cleaned["members_only"],
             show_in_menu=cleaned["show_in_menu"],
-            menu_order=cleaned["menu_order"],
+            # The form has no position: people drag the menu. An agent may still name one.
+            # Never below 0: the column is unsigned, and the form that used to check it no longer has it.
+            menu_order=max(
+                0, _int(params, "menu_position", page.menu_order if page else club_sites.next_menu_position(site))
+            ),
             kind=cleaned["kind"],
             form=cleaned["form"],
         )
@@ -8970,17 +8981,19 @@ def save_site_officer(request, params: dict[str, Any]) -> dict[str, Any]:
         "email": _str(params, "email") if "email" in params else (officer.email if officer else ""),
         "show_email": (officer.show_email if officer else False) if show is None else show,
         "about": _str(params, "about") if "about" in params else (officer.about if officer else ""),
-        "order": _int(params, "position", officer.order if officer else 0),
     }
     form = SiteOfficerForm(data, instance=officer or SiteOfficer(site=site), site=site)
     if not form.is_valid():
         return _form_problem(form)
+    last = site.officers.order_by("-order").values_list("order", flat=True).first() or 0
+    form.instance.order = max(0, _int(params, "position", officer.order if officer else last + 1))
     saved = form.save()
     return _ok(f"{'Saved' if officer else 'Added'} {saved.name}, {saved.title}, on {club.name}'s board page.")
 
 
 def save_site_menu_link(request, params: dict[str, Any]) -> dict[str, Any]:
     """Add or change a menu link that isn't one of the site's pages, through ``SiteMenuLinkForm``."""
+    from . import club_sites
     from .club_site_forms import SiteMenuLinkForm
     from .models import SiteMenuLink
 
@@ -8995,11 +9008,13 @@ def save_site_menu_link(request, params: dict[str, Any]) -> dict[str, Any]:
     data = {
         "label": _str(params, "label") or (link.label if link else ""),
         "url": _str(params, "link") or (link.url if link else ""),
-        "menu_order": _int(params, "menu_position", link.menu_order if link else 0),
     }
     form = SiteMenuLinkForm(data, instance=link or SiteMenuLink(site=site), site=site)
     if not form.is_valid():
         return _form_problem(form)
+    form.instance.menu_order = max(
+        0, _int(params, "menu_position", link.menu_order if link else club_sites.next_menu_position(site))
+    )
     saved = form.save()
     return _ok(f"{'Saved' if link else 'Added'} the menu link {saved.label}.", club=club.name)
 
@@ -9041,7 +9056,7 @@ def import_club_site(request, params: dict[str, Any]) -> dict[str, Any]:
     """Queue bringing the club's old WordPress site over (``auctions/site_import.py``)."""
     from . import site_import
 
-    club, site, problem = _club_site_or_problem(request, params)
+    club, site, problem = _club_site_or_problem(request, params, club_editors_only=True)
     if problem:
         return problem
     problem = site_import.start(site, _str(params, "source"), request.user)
@@ -9069,7 +9084,7 @@ def add_site_domain(request, params: dict[str, Any]) -> dict[str, Any]:
     """Put a club's website on its own domain, or check one already added (``auctions/club_domains.py``)."""
     from . import club_domains
 
-    club, site, problem = _club_site_or_problem(request, params)
+    club, site, problem = _club_site_or_problem(request, params, club_editors_only=True)
     if problem:
         return problem
     domain, problem = club_domains.add(site, _str(params, "domain"))
@@ -9100,7 +9115,7 @@ def forward_site_email(request, params: dict[str, Any]) -> dict[str, Any]:
     """Forward all email to a club's domain to one club address, or stop (``auctions/club_mail.py``)."""
     from . import club_mail, club_sites
 
-    club, site, problem = _club_site_or_problem(request, params)
+    club, site, problem = _club_site_or_problem(request, params, club_editors_only=True)
     if problem:
         return problem
     hostname, _ = club_sites.normalize_hostname(_str(params, "domain"))
@@ -9129,7 +9144,7 @@ def remove_site_domain(request, params: dict[str, Any]) -> dict[str, Any]:
     """Take a domain off a club's website."""
     from . import club_domains, club_sites
 
-    club, site, problem = _club_site_or_problem(request, params)
+    club, site, problem = _club_site_or_problem(request, params, club_editors_only=True)
     if problem:
         return problem
     hostname, _ = club_sites.normalize_hostname(_str(params, "domain"))
@@ -9317,7 +9332,7 @@ def read_site_form_answers(request, params: dict[str, Any]) -> dict[str, Any]:
     from . import site_forms
     from .models import SiteForm
 
-    club, site, problem = _club_site_or_problem(request, params)
+    club, site, problem = _club_site_or_problem(request, params, club_editors_only=True)
     if problem:
         return problem
     site_form, problem = _site_item(site, SiteForm, _str(params, "form"), "title", "form")
@@ -14389,10 +14404,16 @@ register(
 register(
     Action(
         name="set_club_site",
-        description="Change a club website's address on this site, or its two colours. Name only what changes.",
+        description=(
+            "Change a club website's address on this site, its look and colours, or how many announcements "
+            "and events it lists. Name only what changes."
+        ),
         params={
             "subdomain": "string, optional. The first part of its address here, lowercase letters, numbers and dashes.",
-            "theme": "string, optional. classic.",
+            "theme": "string, optional. classic, modern, bold, nature or minimal.",
+            "home_announcements": "integer, optional. How many of the club's latest announcements the home page shows, 0 to 20.",
+            "upcoming_events": "integer, optional. How many upcoming events an events page lists, 0 to 50.",
+            "past_events": "integer, optional. How many past events an events page lists, 0 to 50.",
             "primary_color": "string, optional. The main colour, like #1f5f8b.",
             "accent_color": "string, optional. The second colour, like #e07a1f.",
             "club": _SITE_CLUB,
@@ -14426,7 +14447,7 @@ register(
             "published": "boolean, optional, default true. False keeps it as a draft only editors see.",
             "members_only": "boolean, optional, default false. Only the club's members can read it.",
             "in_menu": "boolean, optional, default true. Listed in the website's menu.",
-            "menu_position": "integer, optional, default 0. Lower comes first in the menu.",
+            "menu_position": "integer, optional. Lower comes first in the menu; a new page goes last.",
             "form": "string, optional. A website form to show under the text, by title; none takes it off.",
             "club": _SITE_CLUB,
         },
@@ -14522,7 +14543,7 @@ register(
             "email": "string, optional. Their email address.",
             "show_email": "boolean, optional, default false. Show the email address on the page.",
             "about": "string, optional. A line or two about them.",
-            "position": "integer, optional, default 0. Lower comes first.",
+            "position": "integer, optional. Lower comes first; someone new goes last.",
             "club": _SITE_CLUB,
         },
         danger=DANGER_CONFIRM,
@@ -14545,7 +14566,7 @@ register(
             "menu_link": "string, optional. The link to change, by its label. Omit to add one.",
             "label": "string, optional. What the menu says; required for a new link.",
             "link": "string, optional. A web address, or a path on the site like /a/auctions/; required for a new link.",
-            "menu_position": "integer, optional, default 0. Lower comes first.",
+            "menu_position": "integer, optional. Lower comes first; a new link goes last.",
             "club": _SITE_CLUB,
         },
         danger=DANGER_CONFIRM,
@@ -18064,6 +18085,15 @@ NOT_A_SKILL: dict[str, str] = {
     "ClubSiteFormAnswersView": (
         "Its only write is deleting one visitor's answer, a click beside it; read_site_form_answers reads "
         "them for an agent."
+    ),
+    "ClubSiteInlineSaveView": (
+        "Saves a page edited in place on the club's own site; save_site_page changes the same page for an agent."
+    ),
+    "ClubSiteOrderView": (
+        "Takes the menu or board as dragged into a new order; menu_position and position do it for an agent."
+    ),
+    "ClubSiteBoardShowView": (
+        "A checkbox beside each member with a club permission; save_site_officer adds anyone to the board."
     ),
     "ClubSiteSponsorLogoView": (
         "Takes a picture file from the computer it is on; an assistant sets a sponsor's website and dates "

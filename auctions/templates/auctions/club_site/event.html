@@ -1,0 +1,10 @@
+{% extends "auctions/club_site/base.html" %}
+{% block title %}{{ event.title }} &middot; {{ club.name }}{% endblock %}
+{% block content %}
+<p class="site-muted"><a href="{{ back_url }}">{{ events_page.title }}</a></p>
+<h1>{{ event.title }}</h1>
+{% if event.cancelled %}<p><strong>Cancelled</strong></p>{% endif %}
+<p>{{ event.when_display }}{% if event.location %}<br>{{ event.location }}{% endif %}</p>
+{% if event.description %}<div class="site-body">{{ event.description|linebreaks }}</div>{% endif %}
+{% if auction_url %}<p><a class="site-button" href="{{ auction_url }}">See the auction</a></p>{% endif %}
+{% endblock %}
