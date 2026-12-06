@@ -102,7 +102,13 @@ class ClubDetailView(ClubViewMixin, TemplateView):
             or getattr(request, "is_mobile_app", False)
         ):
             return ""
-        if kwargs.get("tab") or request.GET or self.club_sidebar_can_view:
+        if request.method != "GET" or kwargs.get("tab") or request.GET or self.club_sidebar_can_view:
+            return ""
+        # A member comes here for their own card, and lands here after joining.
+        if (
+            request.user.is_authenticated
+            and ClubMember.objects.filter(club=self.club, user=request.user, is_deleted=False).exists()
+        ):
             return ""
         site = club_sites.site_for_club(self.club, create=False)
         return club_sites.site_url(site) if site else ""

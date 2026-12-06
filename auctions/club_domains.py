@@ -584,11 +584,17 @@ def watch(now=None) -> dict:
 
     from .models import ClubSiteDomain
 
+    from . import club_mail
+
     counts = {"checked": 0, "verified": 0, "unverified": 0, "nudged": 0, "forgotten": 0}
-    if not enabled():
+    websites, mail = enabled(), club_mail.enabled()
+    if not websites and not mail:
         return counts
     now = now or timezone.now()
     domains = ClubSiteDomain.objects.select_related("site__club").filter(site__club__site_enabled=True)
+    if not websites:
+        # Only club email is set up here: its email-only domains still need watching.
+        domains = domains.filter(mail_only=True)
     for domain in domains.order_by(F("checked_on").asc(nulls_first=True), "pk"):
         try:
             _watch_one(domain, now, counts)

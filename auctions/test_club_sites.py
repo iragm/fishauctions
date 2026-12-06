@@ -2213,6 +2213,14 @@ class MailOnlyAndRoutesTests(ClubMailTests):
         self.assertEqual(self.resolve(f"hi@{host}").json()["recipient"], "board@example.com")
         other = ClubSite.objects.create(club=Club.objects.create(name=_label(), site_enabled=True), subdomain=_label())
         self.assertIn("Another club", club_domains.add(other, host, mail_only=True)[1])
+        # A name inside someone else's zone can't take the zone's email.
+        inner = f"mail.{_label()}.example"
+        self.cloudflare.dns[(inner.split(".", 1)[1], "NS")] = [{"type": 2, "data": "ns1.someone.example."}]
+        inner_domain, _ = club_domains.add(self.site, inner, mail_only=True)
+        self.cloudflare.dns[(club_domains.txt_name(inner), "TXT")] = [{"type": 16, "data": f'"{token}"'}]
+        club_domains.check(inner_domain)
+        inner_domain.refresh_from_db()
+        self.assertIn("itself", club_mail.start(inner_domain, "board@example.com"))
         # Its TXT record gone at two checks in a row, its email stops.
         del self.cloudflare.dns[(club_domains.txt_name(host), "TXT")]
         later = timezone.now() + timedelta(days=club_domains.RECHECK_DAYS + 1)
@@ -2248,3 +2256,55 @@ class MailOnlyAndRoutesTests(ClubMailTests):
         self.client.post(self.url, {"action": "route_remove", "domain": self.record.pk, "route": route.pk})
         self.assertFalse(self.record.mail_routes.exists())
         self.client.post(self.url, {"action": "route_remove", "domain": self.record.pk, "route": "x"})
+
+
+class ReviewFixTests(ClubSiteCase):
+    """What the adversarial review of the third round found."""
+
+    def test_the_footer_opens_with_what_is_there_and_only_club_editors_change_the_clubs_links(self):
+        self.club.facebook_page = "https://facebook.com/ours"
+        self.club.save()
+        editor = Client()
+        editor.force_login(self.admin)
+        url = f"/a/clubs/{self.club.slug}/site/dialog/footer/"
+        self.assertContains(editor.get(url, HTTP_HOST=self.host), "https://facebook.com/ours")
+        web_only = User.objects.create_user(username=_label(), password="pw", email="w@example.com")
+        ClubMember.objects.create(club=self.club, user=web_only, permission_edit_website=True)
+        volunteer = Client()
+        volunteer.force_login(web_only)
+        self.assertNotContains(volunteer.get(url, HTTP_HOST=self.host), "facebook_page")
+        volunteer.post(url, {"footer_text": "Hi", "facebook_page": "https://evil.example"}, HTTP_HOST=self.host)
+        self.club.refresh_from_db()
+        self.assertEqual(self.club.facebook_page, "https://facebook.com/ours")
+        sponsor = reverse("club_site_sponsor_add", kwargs={"slug": self.club.slug})
+        self.assertEqual(volunteer.post(sponsor, {"name": "Sneaky"}).status_code, 403)
+
+    def test_a_leaderboard_never_shows_an_email(self):
+        ClubMember.objects.create(club=self.club, email="nameless@example.com", bap_points=40)
+        Club.objects.filter(pk=self.club.pk).update(enable_breeder_award_program=True)
+        self.club.refresh_from_db()
+        rows = [row for board in club_sites.leaderboards(self.club) for row in board["rows"]]
+        self.assertTrue(rows)
+        self.assertNotIn("nameless@example.com", str(rows))
+
+    def test_a_member_and_a_form_post_stay_on_the_club_page(self):
+        url = reverse("club_detail", kwargs={"slug": self.club.slug})
+        self.client.force_login(self.member)
+        self.assertEqual(self.client.get(url).status_code, 200)
+        self.client.force_login(self.outsider)
+        self.assertEqual(self.client.get(url).status_code, 302)
+
+    def test_a_site_with_two_board_pages_can_still_change_them(self):
+        from auctions.club_site_forms import SitePageForm
+
+        first = club_sites.save_page(self.site, self.admin, title="Board", path="board", body="", kind="board")
+        SitePage.objects.create(site=self.site, title="Officers", path="officers", body="", kind="board")
+        form = SitePageForm(
+            {"title": "Our board", "path": "board", "kind": "board", "published": "on"}, instance=first, site=self.site
+        )
+        self.assertTrue(form.is_valid(), form.errors)
+
+    def test_a_picture_too_big_to_open_safely_is_refused(self):
+        with mock.patch.object(club_sites, "MAX_PICTURE_PIXELS", 100):
+            self.assertIsNone(club_sites.shrink_picture(_png((20, 20))))
+        self.assertIsNotNone(club_sites.shrink_picture(_png((20, 20))))

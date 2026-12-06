@@ -184,7 +184,8 @@ class SitePageForm(forms.ModelForm):
 
     def clean_kind(self):
         kind = self.cleaned_data.get("kind") or SitePage.KIND_PAGE
-        if kind == SitePage.KIND_BOARD and self.site:
+        # Only a page turning into the board: a site that already had two keeps working.
+        if kind == SitePage.KIND_BOARD and self.site and self.instance.kind != SitePage.KIND_BOARD:
             other = club_sites.other_board_page(self.site, self.instance)
             if other is not None:
                 msg = f"{other.title} already shows the board. A site has one board page."
@@ -395,9 +396,12 @@ class FooterForm(forms.Form):
         widget=forms.TextInput(attrs={"placeholder": "https://instagram.com/ourclub"}),
     )
 
-    def __init__(self, *args, site=None, **kwargs):
+    SOCIAL = ("facebook_page", "discord_invite_link", "instagram")
+
+    def __init__(self, data=None, *args, site=None, can_manage=True, **kwargs):
         self.site = site
-        if site is not None and not args and "initial" not in kwargs:
+        self.can_manage = can_manage
+        if site is not None and data is None and "initial" not in kwargs:
             club = site.club
             kwargs["initial"] = {
                 "footer_text": site.footer_text,
@@ -406,7 +410,11 @@ class FooterForm(forms.Form):
                 "discord_invite_link": club.discord_invite_link or "",
                 "instagram": club.instagram or "",
             }
-        super().__init__(*args, **kwargs)
+        super().__init__(data, *args, **kwargs)
+        if not can_manage:
+            # The club's own Facebook, Discord and Instagram are club settings: its settings editors' to change.
+            for name in self.SOCIAL:
+                del self.fields[name]
 
     def _link(self, name):
         raw = (self.cleaned_data.get(name) or "").strip()
@@ -429,11 +437,12 @@ class FooterForm(forms.Form):
         site.footer_text = self.cleaned_data["footer_text"].strip()
         site.footer_calendar = self.cleaned_data["footer_calendar"]
         site.save(update_fields=["footer_text", "footer_calendar"])
+        if not self.can_manage:
+            return
         club = site.club
-        club.facebook_page = self.cleaned_data["facebook_page"]
-        club.discord_invite_link = self.cleaned_data["discord_invite_link"]
-        club.instagram = self.cleaned_data["instagram"]
-        club.save(update_fields=["facebook_page", "discord_invite_link", "instagram"])
+        for name in self.SOCIAL:
+            setattr(club, name, self.cleaned_data[name])
+        club.save(update_fields=list(self.SOCIAL))
 
 
 class SiteFormForm(_SiteItemForm):

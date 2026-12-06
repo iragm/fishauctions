@@ -67,6 +67,7 @@ from auctions.views.base import (
     ClubViewMixin,
     _get_or_create_membership_invoice,
     _membership_renewal_state,
+    check_club_permission,
     club_from_url,
     safe_next_url,
 )
@@ -519,6 +520,7 @@ class ClubSiteView(_SiteEditorMixin, View):
             posts=self.site.posts.all()[:50],
             site_forms=self.site.forms.all(),
             sponsors=club_sites.sponsors(self.club),
+            may_add_sponsors=may_add_sponsors(self.request.user, self.club),
             site_url=site_url + "/",
             site_address=f"{self.site.subdomain}.{club_sites.site_domain()}",
             own_domain=club_sites.primary_host(self.site),
@@ -747,7 +749,7 @@ class ClubSiteDialogView(_SiteEditorMixin, View):
         if what == "officer":
             return SiteOfficerForm(data, files, instance=item or SiteOfficer(site=self.site), site=self.site)
         if what == "footer":
-            return FooterForm(data, site=self.site)
+            return FooterForm(data, site=self.site, can_manage=club_sites.can_manage(self.request.user, self.club))
         form = SitePageForm(data, instance=item or SitePage(site=self.site), site=self.site)
         if what == "newpage":
             # A new page starts with a title and an address; everything else is on the page itself.
@@ -1126,13 +1128,24 @@ class ClubSiteFormsView(_SiteEditorMixin, View):
         return render(request, "auctions/club_site/forms.html", context)
 
 
+def may_add_sponsors(user, club) -> bool:
+    return club_sites.can_manage(user, club) or check_club_permission(user, club, "permission_manage_donations")
+
+
 class ClubSiteSponsorView(_SiteEditorMixin, View):
-    """A sponsor added by hand, for a club that doesn't track its donations here."""
+    """A sponsor added by hand, for a club that doesn't track its donations here. It is a donation record,
+    so it is for the club's settings editors and whoever looks after its donations."""
+
+    def _check(self, request):
+        if not may_add_sponsors(request.user, self.club):
+            raise PermissionDenied
 
     def get(self, request, slug):
+        self._check(request)
         return self._render(request, SponsorForm(site=self.site))
 
     def post(self, request, slug):
+        self._check(request)
         form = SponsorForm(request.POST, request.FILES, instance=DonationVendor(club=self.club), site=self.site)
         if not form.is_valid():
             return self._render(request, form)

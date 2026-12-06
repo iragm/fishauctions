@@ -8981,6 +8981,8 @@ def save_site_officer(request, params: dict[str, Any]) -> dict[str, Any]:
         "email": _str(params, "email") if "email" in params else (officer.email if officer else ""),
         "show_email": (officer.show_email if officer else False) if show is None else show,
         "about": _str(params, "about") if "about" in params else (officer.about if officer else ""),
+        # Kept: an officer added from the member list stays linked to them.
+        "member": officer.member_id if officer else None,
     }
     form = SiteOfficerForm(data, instance=officer or SiteOfficer(site=site), site=site)
     if not form.is_valid():

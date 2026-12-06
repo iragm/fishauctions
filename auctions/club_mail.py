@@ -128,6 +128,9 @@ def start(domain, forward_to: str) -> str:
     zone, servers = _zone_of(domain.hostname)
     if not servers:
         return "Couldn't look the domain up just now. Try again in a minute."
+    if domain.mail_only and zone != domain.hostname:
+        # Its TXT record proves this name only; the email would be the whole of the zone's.
+        return f"Add {zone} itself for email, and prove that one."
     if _loops(address, zone):
         return f"Forward to an address that isn't at {zone}."
     taken = ClubSiteDomain.objects.filter(mail_hostname=zone, forward_email=True).exclude(pk=domain.pk)

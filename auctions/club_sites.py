@@ -581,7 +581,8 @@ def leaderboards(club) -> list[dict]:
     found = []
     for title, field in boards:
         rows = [
-            (rank, member.display_name, getattr(member, field))
+            # A name, never the email a member without one would otherwise show as: this page is public.
+            (rank, member.name or "A member", getattr(member, field))
             for rank, member, _me in _bap_leaderboard(club, field, None)
         ]
         if rows:
@@ -862,6 +863,10 @@ def shrink_picture(data: bytes, max_side: int = PICTURE_MAX_SIDE, keep: str = ""
 
     try:
         with Image.open(BytesIO(data)) as picture:
+            # A small file can still unpack to gigabytes: nothing a camera makes is this big.
+            if picture.size[0] * picture.size[1] > MAX_PICTURE_PIXELS:
+                return None
+            picture.draft("RGB", (max_side, max_side))
             picture.load()
             picture = ImageOps.exif_transpose(picture)
             picture.thumbnail((max_side, max_side))
@@ -902,6 +907,7 @@ def shrink_upload(upload, max_side: int = PICTURE_MAX_SIDE):
     return ContentFile(data, name=f"{stem}{extension}")
 
 
+MAX_PICTURE_PIXELS = 60_000_000
 #: Biggest picture an editor may send to a page, before it's shrunk.
 MAX_PICTURE_UPLOAD = 15 * 1024 * 1024
 
