@@ -7,7 +7,7 @@
     {% csrf_token %}
     <label for="import-source" class="form-label">Its address</label>
     <div class="input-group">
-      <input type="text" name="source" id="import-source" class="form-control" placeholder="example.org" value="{{ source|default:report.source|default:'' }}" required>
+      <input type="text" name="source" id="import-source" class="form-control" placeholder="example.org" value="{{ source }}" required>
       <button type="submit" class="btn btn-success text-dark">Import</button>
     </div>
     <div class="form-text">WordPress sites only.</div>

@@ -639,7 +639,11 @@ class ClubSiteImportView(_SiteEditorMixin, View):
 
     def get(self, request, slug):
         site_import.resume_copying(self.site)
-        context = self._context(report=site_import.last_report(self.site), source=request.GET.get("from", ""))
+        report = site_import.last_report(self.site)
+        if not isinstance(report, dict):
+            report = None
+        source = request.GET.get("from") or (report or {}).get("source") or ""
+        context = self._context(report=report, source=source)
         return render(request, "auctions/club_site/import.html", context)
 
     def post(self, request, slug):
