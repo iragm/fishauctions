@@ -963,6 +963,29 @@ class ClubPayPalCredentialsView(LoginRequiredMixin, ClubViewMixin, View):
         return redirect(settings_url)
 
 
+def _domain_email_context(user, club) -> dict:
+    """Email at the club's own domains, for its Emails page (``club_site/_domain_email.html``)."""
+    from auctions import club_mail, club_sites
+
+    if not club_mail.enabled():
+        return {"show_domain_email": False}
+    site = club_sites.site_for_club(club, create=False) if club.site_enabled else None
+    may_manage = site is not None and club_sites.can_manage(user, club)
+    domains = []
+    if may_manage:
+        for domain in site.domains.prefetch_related("mail_routes__member").order_by("-is_primary", "pk"):
+            if club_mail.usable(domain):
+                if domain.forward_email and not domain.mail_ready:
+                    domain.mail_steps = club_mail.steps(domain)
+                domains.append(domain)
+    return {
+        "show_domain_email": True,
+        "mail_domains": domains,
+        "route_members": club_mail.route_members(club) if domains else [],
+        "domains_url": reverse("club_site_domains", kwargs={"slug": club.slug}) if may_manage else "",
+    }
+
+
 class ClubEmailSettingsView(FormFrictionMixin, LoginRequiredMixin, ClubViewMixin, UpdateView):
     active_tab = "email_settings"
     template_name = "auctions/club_email_settings.html"
@@ -994,6 +1017,7 @@ class ClubEmailSettingsView(FormFrictionMixin, LoginRequiredMixin, ClubViewMixin
         context = super().get_context_data(**kwargs)
         context["club"] = self.club
         context["email_domain"] = settings.EMAIL_ROUTING_DOMAIN
+        context.update(_domain_email_context(self.request.user, self.club))
         show_email_routing = settings.SES_ROUTE_EMAILS_ENABLED
         context["show_email_routing"] = show_email_routing
         if not show_email_routing:

@@ -1,71 +1,68 @@
 {% extends "base.html" %}
-{% load static crispy_forms_tags %}
 {% block title %}Website &mdash; {{ club.name }}{% endblock %}
-{% block extra_css %}<link rel="stylesheet" href="{% static 'css/club_site_editor.css' %}">{% endblock %}
 {% block content %}
-{% comment %}The website's settings as steps, in the order a club new to it takes them, like club Setup. The words on a page are changed on the page itself (Edit, on the website); this page only says where. Import drops to the end once a site has been imported.{% endcomment %}
+{% comment %}The website's settings as rows, like club Setup. The words on a page are changed on the page itself (Edit, on the website); each row here opens its own page. A note above the rows names each page most club sites want and this one lacks, with a link that adds it. Import drops to the end once a site has been imported.{% endcomment %}
 <div class="help-note"><i class="bi bi-lightbulb-fill"></i><div>We offer free websites for clubs. You purchase a domain, or use <a href="{{ site_url }}" target="_blank" rel="noopener">{{ site_address }}</a>, and edit your content here.{% if can_manage and not imported %} Got an existing WordPress site? <a href="{% url 'club_site_import' club.slug %}">Import it here</a>.{% endif %}</div></div>
-
-{% if can_manage %}{% url 'club_site_import' club.slug as import_url %}{% endif %}
-<ol class="list-group list-group-numbered site-steps mb-4">
-  <li class="list-group-item d-flex gap-2 align-items-start">
-    <div class="ms-1 me-auto"><a class="fw-bold" href="{{ site_url }}" target="_blank" rel="noopener">See your website <i class="bi bi-box-arrow-up-right small"></i></a><div class="small text-muted">Signed in, every page has an Edit button: click any text to change it, or a pencil to change the rest.</div></div>
-  </li>
+{% if missing %}
+<div class="alert alert-warning text-dark py-2">
+  <ul class="list-unstyled mb-0">
+    {% for note in missing %}<li>{{ note.text }} {% if note.kind == "contact" %}<a class="alert-link text-dark" href="{% url 'club_site_forms' club.slug %}">Add a form</a>{% else %}<a class="alert-link text-dark" href="{% url 'club_site_page_add' club.slug %}?kind={{ note.kind }}">Add it</a>{% endif %}</li>{% endfor %}
+  </ul>
+</div>
+{% endif %}
+<div class="list-group mt-3">
+  <a class="list-group-item list-group-item-action d-flex align-items-center gap-2" href="{{ site_url }}" target="_blank" rel="noopener">
+    <i class="bi bi-box-arrow-up-right fs-5"></i>
+    <span><strong>See your website</strong><br><small class="text-muted">Signed in, every page has an Edit button: click any text to change it, or a pencil to change the rest</small></span>
+  </a>
   {% if can_manage and not imported %}
-  <li class="list-group-item d-flex gap-2 align-items-start">
-    <div class="ms-1 me-auto"><a class="fw-bold" href="{{ import_url }}">Import a WordPress site</a><div class="small text-muted">Copies your old site's pages, news and pictures here to start from.</div></div>
-  </li>
+  <a class="list-group-item list-group-item-action d-flex align-items-center gap-2" href="{% url 'club_site_import' club.slug %}">
+    <i class="bi bi-wordpress fs-5"></i>
+    <span><strong>Import a WordPress site</strong><br><small class="text-muted">Copies your old site's pages, news and pictures here to start from</small></span>
+  </a>
   {% endif %}
   {% if can_manage %}
-  <li class="list-group-item d-flex gap-2 align-items-start">
-    <div class="ms-1 me-auto"><a class="fw-bold" href="{% url 'club_site_domains' club.slug %}">Configure your domain</a><div class="small text-muted">{% if own_domain %}Your website is at {{ own_domain }}.{% else %}Your website is at {{ site_address }} until you add a domain you own.{% endif %}</div></div>
-  </li>
+  <a class="list-group-item list-group-item-action d-flex align-items-center gap-2" href="{% url 'club_site_domains' club.slug %}">
+    <i class="bi bi-globe fs-5"></i>
+    <span><strong>Domain and email</strong><br><small class="text-muted">{% if own_domain %}Your website is at {{ own_domain }}{% else %}Your website is at {{ site_address }} until you add a domain you own{% endif %}</small></span>
+    {% if own_domain %}<i class="bi bi-check-circle-fill text-success ms-auto"></i>{% endif %}
+  </a>
   {% endif %}
-  <li class="list-group-item d-flex gap-2 align-items-start" id="pages">
-    <div class="ms-1 me-auto w-100">
-      <div class="d-flex justify-content-between align-items-center"><span class="fw-bold">{% if pages %}Edit pages{% else %}Add a page{% endif %}</span><a href="{% url 'club_site_page_add' club.slug %}" class="btn btn-sm btn-primary"><i class="bi bi-plus-lg"></i> Add a page</a></div>
-      <div class="small text-muted mb-1">Each opens on your website, ready to edit. The menu, footer and the rest are changed there too.</div>
-      <ul class="list-unstyled mb-0">
-        {% for page in pages %}<li><a href="{{ page.edit_url }}" target="_blank" rel="noopener">{{ page.title }}</a> <span class="text-muted small">/{{ page.path }}{% if not page.published %} (draft){% endif %}</span>{% if page.members_only %} <i class="bi bi-lock" title="Members only"></i>{% endif %} <a href="{% url 'club_site_page_history' club.slug page.pk %}" class="small">History</a></li>{% endfor %}
-      </ul>
-    </div>
-  </li>
-  <li class="list-group-item d-flex gap-2 align-items-start" id="news">
-    <div class="ms-1 me-auto w-100">
-      <div class="d-flex justify-content-between align-items-center"><span class="fw-bold">News posts</span><a href="{% url 'club_site_post_add' club.slug %}" class="btn btn-sm btn-primary"><i class="bi bi-plus-lg"></i> Add a post</a></div>
-      <div class="small text-muted mb-1">Longer articles, like a meeting recap, shown on a page set to show news posts. Short messages go out from Announcements.</div>
-      <ul class="list-unstyled mb-0">
-        {% for post in posts %}<li><a href="{% url 'club_site_post_edit' club.slug post.pk %}">{{ post.title }}</a> <span class="text-muted small">{{ post.published_on }}{% if not post.published %} (draft){% endif %}</span></li>{% endfor %}
-      </ul>
-    </div>
-  </li>
-  <li class="list-group-item d-flex gap-2 align-items-start" id="board">
-    <div class="ms-1 me-auto">{% if board_page %}<a class="fw-bold" href="{{ board_page.edit_url }}" target="_blank" rel="noopener">Board</a><div class="small text-muted">The people who run the club. Add someone, change a picture or drag them into order on the page.</div>{% else %}<a class="fw-bold" href="{% url 'club_site_page_add' club.slug %}?kind=board">Add a board page</a><div class="small text-muted">A page with the people who run the club.</div>{% endif %}</div>
-  </li>
-  <li class="list-group-item d-flex gap-2 align-items-start" id="forms">
-    <div class="ms-1 me-auto"><a class="fw-bold" href="{% url 'club_site_forms' club.slug %}">Forms</a><div class="small text-muted">{% if site_forms %}{{ site_forms|length }} form{{ site_forms|length|pluralize }}: contact, join, event sign-ups or the mailing list.{% else %}Let visitors contact you, join, sign up for an event or get your mailing list.{% endif %}</div></div>
-  </li>
-  <li class="list-group-item d-flex gap-2 align-items-start" id="sponsors">
-    <div class="ms-1 me-auto w-100">
-      <div class="d-flex justify-content-between align-items-center"><span class="fw-bold">Sponsors</span>{% if may_add_sponsors %}<a href="{% url 'club_site_sponsor_add' club.slug %}" class="btn btn-sm btn-primary"><i class="bi bi-plus-lg"></i> Add a sponsor</a>{% endif %}</div>
-      <div class="small text-muted mb-1">Shown on a page set to show sponsors. Donors you mark received in <a href="{% url 'club_donation_settings' club.slug %}">Donation tracking</a> show here for a year on their own.</div>
-      <ul class="list-unstyled mb-0">
-        {% for vendor in sponsors %}
-        <li class="mb-2">{{ vendor.name }} <span class="text-muted small">{{ vendor.last_donated_on }}</span>
-          <form method="post" action="{% url 'club_site_sponsor_logo' club.slug vendor.pk %}" enctype="multipart/form-data" class="d-inline-flex gap-2 align-items-center ms-2">{% csrf_token %}<input type="file" name="logo" accept="image/*" class="form-control form-control-sm" required aria-label="Logo for {{ vendor.name }}"><button type="submit" class="btn btn-sm btn-secondary">{% if vendor.logo %}Replace logo{% else %}Add logo{% endif %}</button></form>
-        </li>
-        {% endfor %}
-      </ul>
-    </div>
-  </li>
-  <li class="list-group-item d-flex gap-2 align-items-start" id="look">
-    <div class="ms-1 me-auto w-100"><span class="fw-bold">Theme</span><div class="small text-muted mb-2">How every page looks, and how much of the club's news and events the pages show.</div>{% crispy form %}</div>
-  </li>
+  <a class="list-group-item list-group-item-action d-flex align-items-center gap-2" href="{% url 'club_site_pages' club.slug %}">
+    <i class="bi bi-file-earmark-text fs-5"></i>
+    <span><strong>Pages</strong><br><small class="text-muted">{{ page_count }} page{{ page_count|pluralize }}; add one, or open one on your website to edit it</small></span>
+  </a>
+  <a class="list-group-item list-group-item-action d-flex align-items-center gap-2" href="{% url 'club_site_posts' club.slug %}">
+    <i class="bi bi-newspaper fs-5"></i>
+    <span><strong>News posts</strong><br><small class="text-muted">Longer articles, like a meeting recap; short messages go out from Announcements</small></span>
+  </a>
+  <a class="list-group-item list-group-item-action d-flex align-items-center gap-2" href="{% if board_page %}{{ board_page.edit_url }}{% else %}{% url 'club_site_page_add' club.slug %}?kind=board{% endif %}"{% if board_page %} target="_blank" rel="noopener"{% endif %}>
+    <i class="bi bi-people fs-5"></i>
+    <span><strong>Board</strong><br><small class="text-muted">{% if board_page %}The people who run the club; change them on the page{% else %}Add a page with the people who run the club{% endif %}</small></span>
+  </a>
+  <a class="list-group-item list-group-item-action d-flex align-items-center gap-2" href="{% url 'club_site_forms' club.slug %}">
+    <i class="bi bi-ui-checks fs-5"></i>
+    <span><strong>Forms</strong><br><small class="text-muted">Let visitors contact you, join, sign up for an event or get your mailing list</small></span>
+  </a>
+  <a class="list-group-item list-group-item-action d-flex align-items-center gap-2" href="{% url 'club_site_sponsors' club.slug %}">
+    <i class="bi bi-heart fs-5"></i>
+    <span><strong>Sponsors</strong><br><small class="text-muted">Thank the people who donate, with their logos</small></span>
+  </a>
+  <a class="list-group-item list-group-item-action d-flex align-items-center gap-2" href="{% url 'club_site_theme' club.slug %}">
+    <i class="bi bi-palette fs-5"></i>
+    <span><strong>Theme</strong><br><small class="text-muted">How every page looks, and how much of the club's news and events they show</small></span>
+  </a>
+  {% if may_see_visits %}
+  <a class="list-group-item list-group-item-action d-flex align-items-center gap-2" href="{% url 'club_stats' club.slug %}#website">
+    <i class="bi bi-graph-up fs-5"></i>
+    <span><strong>Visits</strong><br><small class="text-muted">Who comes to your website, and from where</small></span>
+  </a>
+  {% endif %}
   {% if can_manage and imported %}
-  <li class="list-group-item d-flex gap-2 align-items-start">
-    <div class="ms-1 me-auto"><a class="fw-bold" href="{{ import_url }}">Import a WordPress site</a><div class="small text-muted">Bring your old site's pages over again.</div></div>
-  </li>
+  <a class="list-group-item list-group-item-action d-flex align-items-center gap-2" href="{% url 'club_site_import' club.slug %}">
+    <i class="bi bi-wordpress fs-5"></i>
+    <span><strong>Import a WordPress site</strong><br><small class="text-muted">Bring your old site's pages over again</small></span>
+  </a>
   {% endif %}
-</ol>
+</div>
 {% endblock %}
-{% block extra_js %}{{ block.super }}<script src="{% static 'js/club_site_editor.js' %}"></script>{% endblock %}

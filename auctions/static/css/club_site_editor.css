@@ -19,3 +19,6 @@
 .theme-preview.theme-dark .theme-preview-line { background: #44484f; }
 [data-sortable] [draggable="true"] { cursor: grab; }
 [data-sortable] .sorting { opacity: .5; }
+.theme-preview.theme-app { background: #222; color: #dee2e6; }
+.theme-preview.theme-app .site-header { background: var(--site-primary, #1f5f8b) linear-gradient(180deg, rgba(255, 255, 255, .15), rgba(255, 255, 255, 0)); }
+.theme-preview.theme-app .theme-preview-line { background: #444; }

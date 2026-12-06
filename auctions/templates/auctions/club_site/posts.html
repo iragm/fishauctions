@@ -1,0 +1,16 @@
+{% extends "base.html" %}
+{% block title %}News posts &mdash; {{ club.name }}{% endblock %}
+{% block content %}
+{% comment %}The website's news posts: longer articles, shown on a page set to show news posts.{% endcomment %}
+<div class="d-flex justify-content-between align-items-center mb-2">
+  <p class="text-muted mb-0">Shown on a page set to show news posts.</p>
+  <a href="{% url 'club_site_post_add' club.slug %}" class="btn btn-sm btn-primary"><i class="bi bi-plus-lg"></i> Add a post</a>
+</div>
+<div class="list-group mb-3">
+  {% for post in posts %}
+  <a class="list-group-item list-group-item-action d-flex flex-wrap gap-2 align-items-center" href="{% url 'club_site_post_edit' club.slug post.pk %}"><span class="fw-bold me-auto">{{ post.title }}</span> <span class="text-muted small">{{ post.published_on }}{% if not post.published %} (draft){% endif %}</span></a>
+  {% empty %}
+  <div class="list-group-item text-muted">No posts yet.</div>
+  {% endfor %}
+</div>
+{% endblock %}

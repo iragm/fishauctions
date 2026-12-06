@@ -17,6 +17,23 @@
       </div>
     </div>
   </div>
+  {% if website %}
+  <div class="col-12" id="website">
+    <div class="card">
+      <div class="card-body">
+        <h4 class="card-title">Website visits</h4>
+        <p class="text-muted small">{{ website.visitors }} visitor{{ website.visitors|pluralize }} and {{ website.views }} page view{{ website.views|pluralize }} in the last {{ website.days }} days, not counting your website's editors or search engines.{% if website.top_pages or website.top_from %} Lists are the last 30 days.{% endif %}</p>
+        <div style="height: 300px;">
+          <canvas id="club-website-chart"></canvas>
+        </div>
+        <div class="row mt-3">
+          <div class="col-md-6"><h6>Most read pages</h6><table class="table table-sm"><tbody>{% for key, n in website.top_pages %}<tr><td><code>{{ key }}</code></td><td class="text-end">{{ n }}</td></tr>{% empty %}<tr><td class="text-muted">None yet.</td></tr>{% endfor %}</tbody></table></div>
+          <div class="col-md-6"><h6>Visitors came from</h6><table class="table table-sm"><tbody>{% for key, n in website.top_from %}<tr><td>{{ key }}</td><td class="text-end">{{ n }}</td></tr>{% empty %}<tr><td class="text-muted">None yet.</td></tr>{% endfor %}</tbody></table></div>
+        </div>
+      </div>
+    </div>
+  </div>
+  {% endif %}
   <div class="col-12">
     <div class="card">
       <div class="card-body">
@@ -32,11 +49,20 @@
 
 {{ club_auction_stats|json_script:"club-auction-stats-data" }}
 {{ club_membership_growth|json_script:"club-membership-growth-data" }}
+{% if website %}{{ website.chart|json_script:"club-website-data" }}{% endif %}
 {% endblock %}
 
 {% block extra_js %}
 <script src="{% static 'js/vendor/Chart.min.js' %}"></script>
 <script>
+  var websiteData = document.getElementById('club-website-data');
+  if (websiteData) {
+    new Chart(document.getElementById('club-website-chart').getContext('2d'), {
+      type: 'line',
+      data: JSON.parse(websiteData.textContent),
+      options: { responsive: true, maintainAspectRatio: false, elements: { line: { tension: 0 } }, scales: { yAxes: [{ ticks: { beginAtZero: true, precision: 0 } }] } }
+    });
+  }
   var auctionStatsCtx = document.getElementById('club-auction-stats-chart').getContext('2d');
   new Chart(auctionStatsCtx, {
     type: 'line',

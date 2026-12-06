@@ -1,15 +1,18 @@
-{% comment %}The club's footer: its own line, its links (dragged into order in edit mode), its Facebook, Discord and Instagram, and the calendar links.{% endcomment %}
+{% comment %}The club's footer, in one flowing row: its links (dragged into order in edit mode), its Facebook, Discord and Instagram, the calendar links and its name. Its own line of text, if any, sits above.{% endcomment %}
 <footer class="site-footer">
   <div class="site-wrap">
     {% if club_chrome.site.footer_text %}<p class="site-footer-text">{{ club_chrome.site.footer_text|linebreaksbr }}</p>{% endif %}
-    {% if club_chrome.footer_links or club_chrome.can_edit and editable %}
-    <ul class="site-footer-links"{% if club_chrome.can_edit and editable %} data-sortable="{{ club_chrome.footer_order_url }}" data-sort-needs-edit{% endif %}>
-      {% for link in club_chrome.footer_links %}<li data-key="{{ link.key }}"><a href="{{ link.url }}">{{ link.label }}</a>{% if club_chrome.can_edit and editable %}<button type="button" class="site-edit-button" data-dialog="link/{{ link.pk }}/" aria-label="Change {{ link.label }}">&#9998;</button>{% endif %}</li>{% endfor %}
-      {% if club_chrome.can_edit and editable %}<li class="site-edit-only"><button type="button" class="site-edit-button" data-dialog="link/?place=footer">+ Add a link</button></li>{% endif %}
-    </ul>
-    {% endif %}
-    {% if club_chrome.social_links %}<ul class="site-footer-links">{% for label, url in club_chrome.social_links %}<li><a href="{{ url }}" rel="noopener noreferrer" target="_blank">{{ label }}</a></li>{% endfor %}</ul>{% endif %}
-    {% if club_chrome.calendar %}<p class="site-footer-calendar">Add our events to your calendar: <a href="{{ club_chrome.calendar.google }}" rel="noopener noreferrer" target="_blank">Google</a> &middot; <a href="{{ club_chrome.calendar.subscribe }}">Apple or Outlook</a></p>{% endif %}
-    <p class="site-footer-name">&copy; {% now "Y" %} {{ club_chrome.club.name }}{% if club_chrome.can_edit and editable %} <button type="button" class="site-edit-button site-edit-only-inline" data-dialog="footer/">&#9998; Change the footer</button>{% endif %}</p>
+    <div class="site-footer-row">
+      {% if club_chrome.footer_links or club_chrome.can_edit and editable %}
+      <ul class="site-footer-links{% if not club_chrome.footer_links %} site-footer-empty{% endif %}"{% if club_chrome.can_edit and editable %} data-sortable="{{ club_chrome.footer_order_url }}" data-sort-needs-edit{% endif %}>
+        {% for link in club_chrome.footer_links %}<li data-key="{{ link.key }}"><a href="{{ link.url }}">{{ link.label }}</a>{% if club_chrome.can_edit and editable %}<button type="button" class="site-edit-button" data-dialog="link/{{ link.pk }}/" aria-label="Change {{ link.label }}">&#9998;</button>{% endif %}</li>{% endfor %}
+        {% if club_chrome.can_edit and editable %}<li class="site-edit-only"><button type="button" class="site-edit-button" data-dialog="link/?place=footer">+ Add a link</button></li>{% endif %}
+      </ul>
+      {% endif %}
+      {% for social in club_chrome.social_links %}<a class="site-footer-item" href="{{ social.url }}" rel="noopener noreferrer" target="_blank"><i class="bi bi-{{ social.icon }}" aria-hidden="true"></i> {{ social.label }}</a>{% endfor %}
+      {% if club_chrome.calendar %}<a class="site-footer-item" href="{{ club_chrome.calendar.google }}" rel="noopener noreferrer" target="_blank" title="Add our events to Google Calendar"><i class="bi bi-google" aria-hidden="true"></i> Google Calendar</a><a class="site-footer-item" href="{{ club_chrome.calendar.subscribe }}" title="Add our events to Apple or Outlook"><i class="bi bi-calendar-plus" aria-hidden="true"></i> Apple or Outlook</a>{% endif %}
+      <span class="site-footer-item site-footer-name">&copy; {% now "Y" %} {{ club_chrome.club.name }}</span>
+      {% if club_chrome.can_edit and editable %}<button type="button" class="site-edit-button site-edit-only-inline" data-dialog="footer/">&#9998; Edit footer</button>{% endif %}
+    </div>
   </div>
 </footer>

@@ -39,6 +39,7 @@ class ClubSiteForm(forms.ModelForm):
             "events_upcoming",
             "events_past",
             "subdomain",
+            "google_analytics_id",
         ]
         labels = {
             "subdomain": "Address",
@@ -48,6 +49,7 @@ class ClubSiteForm(forms.ModelForm):
             "home_announcements": "Announcements on the home page",
             "events_upcoming": "Upcoming events on an events page",
             "events_past": "Past events on an events page",
+            "google_analytics_id": "Google Analytics",
         }
         widgets = {
             "theme": ThemePicker,
@@ -71,8 +73,11 @@ class ClubSiteForm(forms.ModelForm):
             self.fields["subdomain"].widget.attrs["data-address-check"] = reverse(
                 "club_site_address_check", kwargs={"slug": self.instance.club.slug}
             )
-        # Only the club's own editors move the site to a new address.
+        # Only the club's own editors move the site to a new address, or send its visitors' numbers elsewhere.
         self.fields["subdomain"].disabled = not can_manage
+        self.fields["google_analytics_id"].disabled = not can_manage
+        self.fields["google_analytics_id"].widget.attrs["placeholder"] = "G-XXXXXXXXXX"
+        self.fields["google_analytics_id"].help_text = "Your own measurement ID, if you use Google Analytics."
         self.fields["home_announcements"].help_text = "The latest ones you sent from Announcements; 0 for none."
         self.fields["events_upcoming"].help_text = "On a page set to show events."
         self.fields["events_past"].help_text = "0 shows only what's coming up."
@@ -89,6 +94,7 @@ class ClubSiteForm(forms.ModelForm):
             "events_upcoming",
             "events_past",
             "subdomain",
+            "google_analytics_id",
         )
         self.helper.add_input(Submit("save", "Save", css_class="btn-success"))
 
@@ -100,6 +106,13 @@ class ClubSiteForm(forms.ModelForm):
             msg = "That name is taken."
             raise forms.ValidationError(msg)
         return label
+
+    def clean_google_analytics_id(self):
+        value = (self.cleaned_data.get("google_analytics_id") or "").strip().upper()
+        if value and not club_sites.valid_analytics_id(value):
+            msg = "That isn't a measurement ID. It starts with G-."
+            raise forms.ValidationError(msg)
+        return value
 
     def _color(self, field):
         value = (self.cleaned_data.get(field) or "").lower()
@@ -165,6 +178,7 @@ class SitePageForm(forms.ModelForm):
         self.fields["members_only"].help_text = "Only signed-in club members can see it."
         forms_here = SiteForm.objects.filter(site=site) if site else SiteForm.objects.none()
         self.fields["form"].queryset = forms_here
+        self.fields["form"].empty_label = "No form"
         self.fields["form"].help_text = "Shown under your text."
         if self.instance.pk is None and site and site.pages.filter(path="").exists():
             # A new page's address is suggested from its title, but not while the site still needs its
@@ -368,7 +382,8 @@ class SponsorForm(_SiteItemForm):
 
 
 class FooterForm(forms.Form):
-    """The footer: its own line, the calendar links, and the club's Facebook, Discord and Instagram."""
+    """The footer: its own line, the calendar links, and whether the club's Facebook, Discord and Instagram
+    show. Those addresses are the club's own (its General page), so here they are only shown or not."""
 
     footer_text = forms.CharField(
         label="Footer text",
@@ -376,73 +391,47 @@ class FooterForm(forms.Form):
         max_length=500,
         widget=forms.Textarea(attrs={"rows": 2, "placeholder": "Meets the second Tuesday of the month"}),
     )
-    footer_calendar = forms.BooleanField(label="Links to add our events to a calendar", required=False)
-    facebook_page = forms.CharField(
-        label="Facebook",
-        required=False,
-        max_length=255,
-        widget=forms.TextInput(attrs={"placeholder": "https://facebook.com/groups/ourclub"}),
-    )
-    discord_invite_link = forms.CharField(
-        label="Discord invite",
-        required=False,
-        max_length=255,
-        widget=forms.TextInput(attrs={"placeholder": "https://discord.gg/..."}),
-    )
-    instagram = forms.CharField(
-        label="Instagram",
-        required=False,
-        max_length=255,
-        widget=forms.TextInput(attrs={"placeholder": "https://instagram.com/ourclub"}),
-    )
+    footer_calendar = forms.BooleanField(label="Calendar links", required=False)
+    footer_facebook = forms.BooleanField(label="Facebook", required=False)
+    footer_discord = forms.BooleanField(label="Discord", required=False)
+    footer_instagram = forms.BooleanField(label="Instagram", required=False)
 
-    SOCIAL = ("facebook_page", "discord_invite_link", "instagram")
+    #: Each checkbox, and the club setting it shows.
+    SOCIAL = (
+        ("footer_facebook", "facebook_page"),
+        ("footer_discord", "discord_invite_link"),
+        ("footer_instagram", "instagram"),
+    )
+    FIELDS = ("footer_text", "footer_calendar", "footer_facebook", "footer_discord", "footer_instagram")
 
-    def __init__(self, data=None, *args, site=None, can_manage=True, **kwargs):
+    def __init__(self, data=None, *args, site=None, **kwargs):
+        from django.urls import reverse
+        from django.utils.html import format_html
+
         self.site = site
-        self.can_manage = can_manage
-        if site is not None and data is None and "initial" not in kwargs:
-            club = site.club
-            kwargs["initial"] = {
-                "footer_text": site.footer_text,
-                "footer_calendar": site.footer_calendar,
-                "facebook_page": club.facebook_page or "",
-                "discord_invite_link": club.discord_invite_link or "",
-                "instagram": club.instagram or "",
-            }
+        # Also on a POST, so changed_data (and the history line) compares against what is stored.
+        if site is not None and "initial" not in kwargs:
+            kwargs["initial"] = {name: getattr(site, name) for name in self.FIELDS}
         super().__init__(data, *args, **kwargs)
-        if not can_manage:
-            # The club's own Facebook, Discord and Instagram are club settings: its settings editors' to change.
-            for name in self.SOCIAL:
-                del self.fields[name]
-
-    def _link(self, name):
-        raw = (self.cleaned_data.get(name) or "").strip()
-        if raw and not club_sites.safe_link(raw):
-            msg = "That isn't a web address."
-            raise forms.ValidationError(msg)
-        return club_sites.safe_link(raw)
-
-    def clean_facebook_page(self):
-        return self._link("facebook_page")
-
-    def clean_discord_invite_link(self):
-        return self._link("discord_invite_link")
-
-    def clean_instagram(self):
-        return self._link("instagram")
+        if site is None:
+            return
+        club = site.club
+        setup = reverse("club_edit", kwargs={"slug": club.slug})
+        for name, setting in self.SOCIAL:
+            field = self.fields[name]
+            if club_sites.safe_link(getattr(club, setting)):
+                continue
+            field.disabled = True
+            self.initial[name] = False
+            field.help_text = format_html('Not set yet: add it in <a href="{}">club setup</a>.', setup)
 
     def save(self):
         site = self.site
         site.footer_text = self.cleaned_data["footer_text"].strip()
-        site.footer_calendar = self.cleaned_data["footer_calendar"]
-        site.save(update_fields=["footer_text", "footer_calendar"])
-        if not self.can_manage:
-            return
-        club = site.club
-        for name in self.SOCIAL:
-            setattr(club, name, self.cleaned_data[name])
-        club.save(update_fields=list(self.SOCIAL))
+        for name in self.FIELDS[1:]:
+            if not self.fields[name].disabled:
+                setattr(site, name, self.cleaned_data[name])
+        site.save(update_fields=list(self.FIELDS))
 
 
 class SiteFormForm(_SiteItemForm):

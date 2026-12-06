@@ -1,14 +1,18 @@
 {% load static %}<!DOCTYPE html>
-<html lang="en">
+<html lang="en"{% if site.theme == "app" %} data-bs-theme="dark"{% endif %}>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{% block title %}{{ club.name }}{% endblock %}</title>
 <meta property="og:site_name" content="{{ club.name }}">
 {% if club.icon %}<link rel="icon" href="{{ club.icon.url }}">{% endif %}
+{% if site.theme == "app" %}<link rel="stylesheet" href="{% static 'css/vendor/bootstrap.min.css' %}">{% endif %}
+<link rel="stylesheet" href="{% static 'css/vendor/bootstrap-icons.min.css' %}">
 <link rel="stylesheet" href="{% static 'css/club_site.css' %}">
 {% if can_edit %}<link rel="stylesheet" href="{% static 'summernote/summernote-lite.min.css' %}">{% endif %}
-<style>:root { --site-primary: {{ site.primary_color }}; --site-on-primary: {{ on_primary }}; --site-accent: {{ site.accent_color }}; --site-on-accent: {{ on_accent }}; }</style>
+<style>:root { --site-primary: {{ site.primary_color }}; --site-on-primary: {{ on_primary }}; --site-accent: {{ site.accent_color }}; --site-on-accent: {{ on_accent }}; --site-logo-height: {{ site.logo_height }}px; --site-link: {{ link }}; }</style>
+{% if analytics_id and not can_edit %}<script async src="https://www.googletagmanager.com/gtag/js?id={{ analytics_id }}"></script>
+<script>window.dataLayer = window.dataLayer || []; function gtag(){dataLayer.push(arguments);} gtag('js', new Date()); gtag('config', '{{ analytics_id }}');</script>{% endif %}
 </head>
 <body class="theme-{{ site.theme }}"{% if silent_sign_in_url %} data-silent-sign-in="{{ silent_sign_in_url }}"{% endif %}{% if start_editing %} data-start-editing{% endif %}>
 <a class="skip-link" href="#content">Skip to content</a>

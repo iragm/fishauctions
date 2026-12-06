@@ -41,6 +41,8 @@
 {% endif %}
 {% endif %}
 
+{% if show_domain_email %}{% include "auctions/club_site/_domain_email.html" %}{% endif %}
+
 {% if club.mailchimp_audience_id %}
 <div class="alert alert-info mb-3" role="alert">
   <i class="bi bi-envelope-paper me-1"></i>
