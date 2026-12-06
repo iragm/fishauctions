@@ -1,0 +1,23 @@
+{% extends "base.html" %}
+{% block title %}Forms &mdash; {{ club.name }}{% endblock %}
+{% block content %}
+{% comment %}Every website form in one place. A form shows on the website once a page's settings name it; until then it says so here. A Google Form goes straight into a page instead, so the last line says how.{% endcomment %}
+<div class="d-flex justify-content-between align-items-center mb-2">
+  <p class="text-muted mb-0">Questions visitors answer on your website. Answers are emailed to you and kept here.</p>
+  <a href="{% url 'club_site_form_add' club.slug %}" class="btn btn-sm btn-primary"><i class="bi bi-plus-lg"></i> Add a form</a>
+</div>
+<div class="list-group mb-3">
+  {% for row in rows %}
+  <div class="list-group-item d-flex flex-wrap gap-2 align-items-center">
+    <div class="me-auto"><a class="fw-bold" href="{% url 'club_site_form_edit' club.slug row.form.pk %}">{{ row.form.title }}</a> <span class="text-muted small">{{ row.form.get_kind_display }}{% if not row.form.is_open %} (closed){% endif %}</span>
+      <div class="small text-muted">{% if row.pages %}On {% for title, url in row.pages %}<a href="{{ site_url }}{{ url|slice:'1:' }}" target="_blank" rel="noopener">{{ title }}</a>{% if not forloop.last %}, {% endif %}{% endfor %}{% else %}Not on a page yet: open a page's settings on your website and pick it.{% endif %}</div>
+    </div>
+    {% if can_manage %}<a href="{% url 'club_site_form_answers' club.slug row.form.pk %}" class="btn btn-sm btn-secondary">{{ row.answers }} answer{{ row.answers|pluralize }}</a>{% endif %}
+  </div>
+  {% empty %}
+  <div class="list-group-item text-muted">No forms yet.</div>
+  {% endfor %}
+</div>
+<p class="small text-muted">Already use a Google Form? In Google Forms choose Send, then &lt;&gt;, copy the code, and paste it into a page on your website with the &lt;/&gt; button while editing.</p>
+<a href="{% url 'club_site' club.slug %}" class="btn btn-secondary">Back to the website</a>
+{% endblock %}
