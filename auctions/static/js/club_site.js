@@ -18,7 +18,7 @@
   }
 
   var silent = document.body.getAttribute('data-silent-sign-in');
-  if (!silent || navigator.webdriver || /bot|crawl|spider|slurp|preview/i.test(navigator.userAgent)) { return; }
+  if (!silent || silent.charAt(0) !== '/' || silent.charAt(1) === '/' || navigator.webdriver || /bot|crawl|spider|slurp|preview/i.test(navigator.userAgent)) { return; }
   var key = 'club-site-sign-in-checked';
   try {
     if (window.sessionStorage.getItem(key)) { return; }
@@ -26,5 +26,8 @@
   } catch (e) {
     return;
   }
-  window.location.replace(silent);
+  // Only ever a path on this same site.
+  var target = new URL(silent, window.location.href);
+  if (target.origin !== window.location.origin) { return; }
+  window.location.replace(target.href);
 })();
