@@ -1,0 +1,36 @@
+{% load help_tags %}
+{% comment %}See HELP.md for the voice. A club's own website hosted here: its address and domain, editing on the page itself, what each kind of page shows, forms, importing an old site, and email at the club's domain.{% endcomment %}
+<p>We offer free websites for clubs. Your club's pages, menu and look are yours; its events, auction, announcements, board and breeder award leaderboards fill themselves in from what you already keep here.</p>
+
+<h2 class="h5 mt-4" id="start">Getting started</h2>
+<p>{% page "club_site" "Website" %}, under {% page "club_setup" "Setup" %}, is a short list of steps. Your site is already live at your club's address on this site; {% ui "See your website" %} opens it.</p>
+<ul>
+  <li>Got an old WordPress site? {% ui "Import a WordPress site" %} copies its pages, news posts, menu and pictures here. It isn't a perfect copy: look over every page afterwards and tidy what came across oddly. The import page shows each page as it's copied, and lists any file it couldn't fetch.</li>
+  <li>Not WordPress? Start with {% page "club_site_page_add" "Add a page" %} instead, and copy your words across.</li>
+</ul>
+
+<h2 class="h5 mt-4" id="editing">Changing a page</h2>
+<p>Signed in as one of the website's editors, every page of your site has a bar along the top. {% ui "Edit" %} turns the page into its own editor:</p>
+<ul>
+  <li>Click the title or any text and type. The picture button adds a picture from your computer; big ones are shrunk for you.</li>
+  <li>A pencil changes everything else: a menu or footer link, someone on the board, the footer itself.</li>
+  <li>Drag the menu, the footer links and the board cards into a new order.</li>
+  <li>{% ui "Save" %} keeps the words. Every save is kept, so {% ui "History" %} on the website page can put an older version back.</li>
+</ul>
+<p>{% ui "Page settings" %} sets a page's address, whether it's in the menu, members only, or a draft, and what it shows under your words:</p>
+<ul>
+  <li><strong>News posts</strong>: longer articles, newest first. Short messages go out from Announcements instead, and the latest show on the home page.</li>
+  <li><strong>Events</strong>: your club calendar, each with its own page.</li>
+  <li><strong>Board</strong>: the people who run the club, with a picture, a role and, if you say so, an email address. A site has one board page.</li>
+  <li><strong>Sponsors</strong>: businesses that gave to the club. Donors marked received in donation tracking show for a year on their own; {% ui "Add a sponsor" %} adds one by hand.</li>
+  <li><strong>Breeder awards</strong>: your BAP, HAP and CAP leaderboards.</li>
+</ul>
+{% tip %}The home page always shows your current auction, what's coming up and your latest announcement, so it's never out of date even if nobody touches it.{% endtip %}
+
+<h2 class="h5 mt-4" id="forms">Forms</h2>
+<p>A form asks visitors a few questions: contact, join the club, a mailing list, or sign-ups for an event with places and a price. Make one under Forms on the website page, then pick it in a page's settings to show it there. Each answer is emailed to the addresses you choose and kept under Answers. Already using a Google Form? Paste its embed code into a page while editing, with the code button.</p>
+
+<h2 class="h5 mt-4" id="domain">Your own domain and email</h2>
+<p>Domain and email, under Setup, puts the site on a domain your club owns, like www.ourclub.org. Add it, then add the records it shows where your domain is kept (GoDaddy, Namecheap, Cloudflare and so on); it starts working once they're in.</p>
+<p>Email works even if your website lives somewhere else, like Wix: tick the box for email only. Once the records are in, mail to your domain comes to an address you pick, and you can send single addresses such as president@ to a member with a club role. When they step down, their address goes back to the rest.</p>
+{% tip %}Visitors sign in through this site. Your website says so first, and brings them straight back.{% endtip %}

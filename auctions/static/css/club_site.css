@@ -84,7 +84,7 @@ iframe { max-width: 100%; }
 .site-footer-text { margin: 0 0 .5rem; }
 .site-footer-links { list-style: none; margin: 0 0 .5rem; padding: 0; display: flex; flex-wrap: wrap; gap: .25rem 1rem; }
 .site-footer-calendar, .site-footer-name { margin: 0 0 .25rem; }
-.site-sign-out { margin: 0; }
+.site-sign-out { margin: 0; display: inline; }
 .site-sign-out button { background: none; border: 0; padding: .25rem 0; color: inherit; font: inherit; cursor: pointer; border-bottom: 2px solid transparent; }
 .site-sign-out button:hover { border-bottom-color: var(--site-accent); }
 .site-cancel { margin-left: 1rem; }
@@ -112,3 +112,14 @@ iframe { max-width: 100%; }
 .site-dialog-buttons { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; margin-top: 1rem; }
 .site-dialog-buttons .site-delete { margin-left: auto; background: #b00020; color: #fff; }
 .site-dialog .site-button-plain { background: #e5e5e5; color: #1d1d1d; }
+
+/* This site's own pages under /a/ on a club's website, drawn light for the light themes. */
+.club-site-app:not(.theme-dark) .help-note { color: #3a3f44; }
+.site-sign-out button { line-height: inherit; }
+/* The vendor theme is dark with its colours compiled in: the light themes put them back to light. */
+.club-site-app:not(.theme-dark) .card { --bs-card-bg: #fff; --bs-card-cap-bg: #f3f3f3; --bs-card-border-color: #dee2e6; color: #1d1d1d; }
+.club-site-app:not(.theme-dark) .list-group { --bs-list-group-bg: #fff; --bs-list-group-color: #1d1d1d; --bs-list-group-border-color: #dee2e6; --bs-list-group-action-hover-bg: #f3f3f3; --bs-list-group-action-hover-color: #1d1d1d; }
+.club-site-app:not(.theme-dark) .modal-content { --bs-modal-bg: #fff; color: #1d1d1d; }
+.club-site-app:not(.theme-dark) .text-muted { color: #5c636a !important; }
+.club-site-app:not(.theme-dark) .form-text { color: #5c636a; }
+.club-site-app:not(.theme-dark) .form-check-input:not(:checked) { background-color: #fff; border-color: #8a8f94; }
