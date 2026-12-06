@@ -5,16 +5,15 @@
 <form method="post" enctype="multipart/form-data">
   {% csrf_token %}
   <div class="card mb-3"><div class="card-body">{% crispy form %}</div></div>
-  <div class="d-flex flex-wrap gap-2">
+  <div class="d-flex flex-wrap align-items-center gap-2">
     <button type="submit" class="btn btn-success text-dark">Save</button>
     <a href="{% url 'club_site' club.slug %}" class="btn btn-secondary">Cancel</a>
+    {% if item %}<button type="submit" form="delete-item" class="btn btn-danger ms-auto">Delete {{ noun }}</button>{% endif %}
   </div>
 </form>
 {% if item %}
-<form method="post" class="mt-4" data-confirm="This can't be undone." data-confirm-title="Delete this {{ noun }}?" data-confirm-ok="Delete {{ noun }}" data-confirm-variant="danger">
-  {% csrf_token %}
-  <input type="hidden" name="action" value="delete">
-  <button type="submit" class="btn btn-danger">Delete {{ noun }}</button>
+<form method="post" id="delete-item" data-confirm="This can't be undone." data-confirm-title="Delete this {{ noun }}?" data-confirm-ok="Delete {{ noun }}" data-confirm-variant="danger">
+  {% csrf_token %}<input type="hidden" name="action" value="delete">
 </form>
 {% endif %}
 {% endblock %}

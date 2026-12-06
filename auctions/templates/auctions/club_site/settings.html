@@ -1,13 +1,17 @@
 {% extends "base.html" %}
-{% load crispy_forms_tags %}
+{% load static crispy_forms_tags %}
 {% block title %}Website &mdash; {{ club.name }}{% endblock %}
+{% block extra_css %}<link rel="stylesheet" href="{% static 'css/club_site_editor.css' %}">{% endblock %}
 {% block content %}
-<div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
-  <a href="{{ site_url }}" target="_blank" rel="noopener">{{ site_url }}</a>
-  <a href="{% url 'club_site_page_add' club.slug %}" class="btn btn-primary"><i class="bi bi-plus-lg"></i> Add a page</a>
-  <a href="{% url 'club_site_import' club.slug %}" class="btn btn-secondary"><i class="bi bi-download"></i> Import</a>
-  <a href="{% url 'club_site_domains' club.slug %}" class="btn btn-secondary"><i class="bi bi-globe"></i> Domain</a>
+{% comment %}Each section says in one plain line what it is for: the people editing a club's website are rarely technical.{% endcomment %}
+<div class="d-flex flex-wrap align-items-center gap-2 mb-3">
+  <a href="{{ site_url }}" target="_blank" rel="noopener" class="btn btn-success text-dark"><i class="bi bi-box-arrow-up-right"></i> See your website</a>
+  {% if can_manage %}<a href="{% url 'club_site_import' club.slug %}" class="btn btn-secondary"><i class="bi bi-download"></i> Import</a>
+  <a href="{% url 'club_site_domains' club.slug %}" class="btn btn-secondary"><i class="bi bi-globe"></i> Domain</a>{% endif %}
 </div>
+
+<div class="d-flex justify-content-between align-items-center"><h5 class="mb-0">Pages</h5><a href="{% url 'club_site_page_add' club.slug %}" class="btn btn-sm btn-primary"><i class="bi bi-plus-lg"></i> Add a page</a></div>
+<p class="text-muted small">Each page is one screen of your website. The one with a blank address is the home page.</p>
 <div class="card mb-4"><div class="card-body p-0">
 <table class="table mb-0">
   <tbody>
@@ -23,29 +27,66 @@
   </tbody>
 </table>
 </div></div>
-<div class="d-flex justify-content-between align-items-center"><h5>News</h5><a href="{% url 'club_site_post_add' club.slug %}" class="btn btn-sm btn-primary"><i class="bi bi-plus-lg"></i> Add a post</a></div>
+
+<div class="d-flex justify-content-between align-items-center"><h5 class="mb-0" id="menu">Menu</h5><a href="{% url 'club_site_link_add' club.slug %}" class="btn btn-sm btn-primary"><i class="bi bi-plus-lg"></i> Add a link</a></div>
+<p class="text-muted small">Along the top of every page. Drag to change the order. A link can go anywhere, like your Facebook page.</p>
+<ul class="list-group mb-4" data-sortable="{% url 'club_site_order' club.slug 'menu' %}">
+  {% for item in menu %}
+  <li class="list-group-item d-flex align-items-center gap-2" data-key="{{ item.key }}"><i class="bi bi-grip-vertical text-muted" data-drag role="button" aria-label="Drag to move {{ item.label }}"></i>{{ item.label }}</li>
+  {% empty %}<li class="list-group-item text-muted">Pages you put in the menu show here.</li>
+  {% endfor %}
+</ul>
+{% if links %}
+<ul class="list-unstyled mb-4 small">
+  {% for link in links %}<li><a href="{% url 'club_site_link_edit' club.slug link.pk %}">Edit {{ link.label }}</a> <span class="text-muted">{{ link.url }}</span></li>{% endfor %}
+</ul>
+{% endif %}
+
+<div class="d-flex justify-content-between align-items-center"><h5 class="mb-0">News</h5><a href="{% url 'club_site_post_add' club.slug %}" class="btn btn-sm btn-primary"><i class="bi bi-plus-lg"></i> Add a post</a></div>
+<p class="text-muted small">Longer articles, like a meeting recap. They show on a page set to show news. Short messages go out from Announcements instead, and the latest ones show on the home page.</p>
 <ul class="list-unstyled mb-4">
   {% for post in posts %}<li><a href="{% url 'club_site_post_edit' club.slug post.pk %}">{{ post.title }}</a> <span class="text-muted">{{ post.published_on }}{% if not post.published %} (draft){% endif %}</span></li>{% empty %}<li class="text-muted">No posts yet.</li>{% endfor %}
 </ul>
-<div class="d-flex justify-content-between align-items-center"><h5>Board</h5><a href="{% url 'club_site_officer_add' club.slug %}" class="btn btn-sm btn-primary"><i class="bi bi-plus-lg"></i> Add a board member</a></div>
-<ul class="list-unstyled mb-4">
-  {% for officer in officers %}<li><a href="{% url 'club_site_officer_edit' club.slug officer.pk %}">{{ officer.name }}</a> <span class="text-muted">{{ officer.title }}</span></li>{% empty %}<li class="text-muted">Nobody yet.</li>{% endfor %}
+
+<div class="d-flex justify-content-between align-items-center"><h5 class="mb-0" id="board">Board</h5><a href="{% url 'club_site_officer_add' club.slug %}" class="btn btn-sm btn-primary"><i class="bi bi-plus-lg"></i> Add a board member</a></div>
+<p class="text-muted small">The people who run the club, on a page set to show the board. Drag to change the order.</p>
+<ul class="list-group mb-2" data-sortable="{% url 'club_site_order' club.slug 'board' %}">
+  {% for officer in officers %}
+  <li class="list-group-item d-flex align-items-center gap-2" data-key="{{ officer.pk }}"><i class="bi bi-grip-vertical text-muted" data-drag role="button" aria-label="Drag to move {{ officer.name }}"></i><a href="{% url 'club_site_officer_edit' club.slug officer.pk %}">{{ officer.name }}</a> <span class="text-muted">{{ officer.title }}</span></li>
+  {% empty %}<li class="list-group-item text-muted">Nobody yet.</li>
+  {% endfor %}
 </ul>
-<div class="d-flex justify-content-between align-items-center"><h5>Forms</h5><a href="{% url 'club_site_form_add' club.slug %}" class="btn btn-sm btn-primary"><i class="bi bi-plus-lg"></i> Add a form</a></div>
+{% if board_candidates %}
+<div class="mb-4">
+  <div class="small text-muted mb-1">Members with a club permission</div>
+  {% for row in board_candidates %}
+  <form method="post" action="{% url 'club_site_board_show' club.slug row.member.pk %}" class="form-check">
+    {% csrf_token %}<input type="hidden" name="shown" value="{% if row.officer %}0{% else %}1{% endif %}">
+    <input class="form-check-input" type="checkbox" id="board-member-{{ row.member.pk }}"{% if row.officer %} checked{% endif %} onchange="this.form.submit()">
+    <label class="form-check-label" for="board-member-{{ row.member.pk }}">{{ row.member.name|default:"Unnamed member" }} <span class="text-muted">{{ row.role }}</span></label>
+  </form>
+  {% endfor %}
+</div>
+{% endif %}
+
+<div class="d-flex justify-content-between align-items-center"><h5 class="mb-0">Forms</h5><a href="{% url 'club_site_form_add' club.slug %}" class="btn btn-sm btn-primary"><i class="bi bi-plus-lg"></i> Add a form</a></div>
+<p class="text-muted small">Questions visitors can answer: contact, join, sign up for an event, or get your mailing list. Put a form on a page to show it.</p>
 <ul class="list-unstyled mb-4">
-  {% for site_form in site_forms %}<li><a href="{% url 'club_site_form_edit' club.slug site_form.pk %}">{{ site_form.title }}</a> <span class="text-muted">{{ site_form.get_kind_display }}{% if not site_form.is_open %} (closed){% endif %}</span> &middot; <a href="{% url 'club_site_form_answers' club.slug site_form.pk %}">Answers</a></li>{% empty %}<li class="text-muted">A page shows a form once you pick it on the page.</li>{% endfor %}
+  {% for site_form in site_forms %}<li><a href="{% url 'club_site_form_edit' club.slug site_form.pk %}">{{ site_form.title }}</a> <span class="text-muted">{{ site_form.get_kind_display }}{% if not site_form.is_open %} (closed){% endif %}</span>{% if can_manage %} &middot; <a href="{% url 'club_site_form_answers' club.slug site_form.pk %}">Answers</a>{% endif %}</li>{% empty %}<li class="text-muted">No forms yet.</li>{% endfor %}
 </ul>
-<div class="d-flex justify-content-between align-items-center"><h5>Menu links</h5><a href="{% url 'club_site_link_add' club.slug %}" class="btn btn-sm btn-primary"><i class="bi bi-plus-lg"></i> Add a link</a></div>
-<ul class="list-unstyled mb-4">
-  {% for link in links %}<li><a href="{% url 'club_site_link_edit' club.slug link.pk %}">{{ link.label }}</a> <span class="text-muted">{{ link.url }}</span></li>{% empty %}<li class="text-muted">Only the site's own pages.</li>{% endfor %}
-</ul>
-<h5>Sponsors</h5>
+
+<h5 class="mb-0">Sponsors</h5>
+<p class="text-muted small">Donors you marked received in the last year, on a page set to show sponsors.</p>
 <ul class="list-unstyled mb-4">
   {% for vendor in sponsors %}
   <li class="mb-2">{{ vendor.name }} <span class="text-muted">{{ vendor.last_donated_on }}</span>
     <form method="post" action="{% url 'club_site_sponsor_logo' club.slug vendor.pk %}" enctype="multipart/form-data" class="d-inline-flex gap-2 align-items-center ms-2">{% csrf_token %}<input type="file" name="logo" accept="image/*" class="form-control form-control-sm" required><button type="submit" class="btn btn-sm btn-primary">{% if vendor.logo %}Replace logo{% else %}Add logo{% endif %}</button></form>
   </li>
-  {% empty %}<li class="text-muted">Donors marked received in the last year show here.</li>{% endfor %}
+  {% empty %}<li class="text-muted">None in the last year.</li>{% endfor %}
 </ul>
+
+<h5 class="mb-0">Look and settings</h5>
+<p class="text-muted small">How every page looks, and how much of the club's news and events they show.</p>
 <div class="card"><div class="card-body">{% crispy form %}</div></div>
 {% endblock %}
+{% block extra_js %}{{ block.super }}<script src="{% static 'js/club_site_sortable.js' %}"></script><script src="{% static 'js/club_site_editor.js' %}"></script>{% endblock %}

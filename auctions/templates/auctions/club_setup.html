@@ -51,6 +51,12 @@ choice: each row hides while the other is connected.{% endcomment %}
     {% if connected.brevo %}<i class="bi bi-check-circle-fill text-success ms-auto"></i>{% endif %}
   </a>
   {% endif %}
+  {% if club.site_enabled %}
+  <a class="list-group-item list-group-item-action d-flex align-items-center gap-2" href="{% url 'club_site' club.slug %}">
+    <i class="bi bi-window fs-5"></i>
+    <span><strong>Website</strong><br><small class="text-muted">Your club's own website: pages, menu, look and domain</small></span>
+  </a>
+  {% endif %}
   <a class="list-group-item list-group-item-action d-flex align-items-center gap-2" href="{% url 'club_website_integration' club.slug %}">
     <i class="bi bi-code-slash fs-5"></i>
     <span><strong>Website integration</strong><br><small class="text-muted">Put your events, auction, announcements and leaderboard on your own site</small></span>

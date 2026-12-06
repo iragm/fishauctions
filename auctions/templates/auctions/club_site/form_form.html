@@ -22,16 +22,20 @@
     </div>
   </div></div>
   {% endfor %}
-  <div class="d-flex flex-wrap gap-2 mt-3">
+  <div class="d-flex flex-wrap align-items-center gap-2 mt-3">
     <button type="submit" class="btn btn-success text-dark">Save</button>
     <a href="{% url 'club_site' club.slug %}" class="btn btn-secondary">Cancel</a>
+    {% if item %}<button type="submit" form="delete-item" class="btn btn-danger ms-auto">Delete form</button>{% endif %}
   </div>
 </form>
+{% if preview %}
+<h5 class="mt-4">How it looks</h5>
+<p class="text-muted small">As visitors see it on your website, once saved.</p>
+<div class="card mb-3"><div class="card-body">{% if item.intro %}<p>{{ item.intro|linebreaksbr }}</p>{% endif %}<fieldset disabled>{% for field in preview %}{% if field.name != honeypot %}{{ field|as_crispy_field }}{% endif %}{% endfor %}</fieldset></div></div>
+{% endif %}
 {% if item %}
-<form method="post" class="mt-4" data-confirm="Its answers go too. This can't be undone." data-confirm-title="Delete this form?" data-confirm-ok="Delete form" data-confirm-variant="danger">
-  {% csrf_token %}
-  <input type="hidden" name="action" value="delete">
-  <button type="submit" class="btn btn-danger">Delete form</button>
+<form method="post" id="delete-item" data-confirm="Its answers go too. This can't be undone." data-confirm-title="Delete this form?" data-confirm-ok="Delete form" data-confirm-variant="danger">
+  {% csrf_token %}<input type="hidden" name="action" value="delete">
 </form>
 {% endif %}
 {% endblock %}

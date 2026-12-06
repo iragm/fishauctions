@@ -8,18 +8,26 @@ the editor and the sign-in hand-off run on this site.
 from __future__ import annotations
 
 import csv
+import json
 import secrets
 from urllib.parse import urlencode
 
 from django.conf import settings
 from django.contrib import messages
-from django.contrib.auth import login
-from django.contrib.auth.decorators import login_required
+from django.contrib.auth import login, logout
 from django.contrib.auth.mixins import LoginRequiredMixin
+from django.contrib.auth.views import redirect_to_login
 from django.core.exceptions import PermissionDenied
 from django.db import transaction
 from django.db.models import Q
-from django.http import Http404, HttpResponse, HttpResponseBadRequest, HttpResponseNotAllowed, HttpResponseRedirect
+from django.http import (
+    Http404,
+    HttpResponse,
+    HttpResponseBadRequest,
+    HttpResponseNotAllowed,
+    HttpResponseRedirect,
+    JsonResponse,
+)
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import Resolver404, resolve, reverse
 from django.utils import timezone
@@ -39,6 +47,7 @@ from auctions.club_site_forms import (
     SponsorLogoForm,
 )
 from auctions.models import (
+    ClubMember,
     ClubSiteDomain,
     DonationVendor,
     SiteForm,
@@ -70,7 +79,11 @@ __all__ = [
     "ClubSitePageHistoryView",
     "ClubSitePageView",
     "ClubSiteView",
+    "ClubSiteBoardShowView",
+    "ClubSiteInlineSaveView",
+    "ClubSiteOrderView",
     "club_site_authorize",
+    "club_site_logout",
     "club_site_confirm",
     "club_site_page",
     "club_site_robots",
@@ -80,6 +93,8 @@ __all__ = [
 ]
 
 _SSO_SESSION_KEY = "club_site_sso"
+#: Set when someone signs out of a club's site, so the quiet check doesn't sign them straight back in.
+_SIGNED_OUT_COOKIE = "club_site_signed_out"
 
 
 def _club_site_or_404(request):
@@ -101,6 +116,9 @@ def club_site_page(request, path=""):
         post = club_sites.post_at(site, path)
         if post is not None:
             return _post(request, site, post)
+        event, events_page = club_sites.event_at(site, path)
+        if event is not None:
+            return _event(request, site, event, events_page)
     if page is None and moved_to is not None and _may_see(request, site, moved_to):
         return HttpResponseRedirect(club_sites.page_url(moved_to.path))
     if page is None and path and _this_site_has(request.path):
@@ -135,6 +153,10 @@ def club_site_page(request, path=""):
         "body": club_sites.clean_body(page.body),
         **club_sites.section(page, request.user),
         "edit_url": _editor_url("club_site_page_edit", site, page.pk),
+        "inline_url": reverse("club_site_page_inline", kwargs={"slug": site.club.slug, "pk": page.pk})
+        if can_edit
+        else "",
+        "announcements": club_sites.home_announcements(site) if not page.path else [],
         **_form_context(request, site_form, visitor),
     }
     return render(request, "auctions/club_site/page.html", context)
@@ -197,6 +219,20 @@ def _send_form(request, site, page, site_form, visitor):
 
 def _chrome(request, site, can_edit):
     """What every page of a club's site draws around its content."""
+    slug = site.club.slug
+    editing = {}
+    if can_edit:
+        # The editor's own pages live on this site; reordering the menu is posted on the club's host, where
+        # this visitor's session is, through ``/a/``.
+        editing = {
+            "add_page_url": club_sites.main_site_url(
+                reverse("club_site_page_add", kwargs={"slug": slug}, urlconf=settings.ROOT_URLCONF)
+            ),
+            "settings_url": club_sites.main_site_url(
+                reverse("club_site", kwargs={"slug": slug}, urlconf=settings.ROOT_URLCONF)
+            ),
+            "menu_order_url": reverse("club_site_order", kwargs={"slug": slug, "what": "menu"}),
+        }
     return {
         "site": site,
         "club": site.club,
@@ -204,7 +240,22 @@ def _chrome(request, site, can_edit):
         "can_edit": can_edit,
         "on_primary": club_sites.text_on(site.primary_color),
         "on_accent": club_sites.text_on(site.accent_color),
+        "account_url": club_sites.main_site_url(reverse("account", urlconf=settings.ROOT_URLCONF)),
+        "silent_sign_in_url": _silent_sign_in_url(request),
+        **editing,
     }
+
+
+def _silent_sign_in_url(request) -> str:
+    """Where club_site.js quietly checks, once a visit, whether this visitor is signed in on this site.
+
+    Only for someone not signed in here, on a host that can sign in at all.
+    """
+    if request.user.is_authenticated or request.COOKIES.get(_SIGNED_OUT_COOKIE):
+        return ""
+    if not club_sites.signs_in_here(club_sites.host_of(request)):
+        return ""
+    return f"{reverse('account_login')}?{urlencode({'next': request.get_full_path(), 'silent': '1'})}"
 
 
 def _editor_url(name, site, pk):
@@ -233,6 +284,24 @@ def _post(request, site, post):
     return render(request, "auctions/club_site/post.html", context)
 
 
+def _event(request, site, event, events_page):
+    """One of the club's events, on its own site and in its own look, under the events page that lists it."""
+    if not _may_see(request, site, events_page):
+        raise Http404
+    canonical = f"{club_sites.page_url(events_page.path)}{event.pk}/"
+    if request.path != canonical:
+        return HttpResponseRedirect(canonical)
+    auction = event.related_auction
+    context = {
+        **_chrome(request, site, club_sites.can_edit(request.user, site.club)),
+        "event": event,
+        "events_page": events_page,
+        "back_url": club_sites.page_url(events_page.path),
+        "auction_url": auction.get_absolute_url() if auction else "",
+    }
+    return render(request, "auctions/club_site/event.html", context)
+
+
 def _may_see(request, site, page) -> bool:
     if club_sites.can_edit(request.user, site.club):
         return True
@@ -250,6 +319,21 @@ def club_site_confirm(request, token):
         done = True
     context = {**_chrome(request, site, False), "done": done}
     return render(request, "auctions/club_site/confirm.html", context)
+
+
+def club_site_logout(request):
+    """Signing out of a club's site, in the club's own look. Only this host's session ends."""
+    site = _club_site_or_404(request)
+    if request.method == "POST":
+        logout(request)
+        response = HttpResponseRedirect("/")
+        response.set_cookie(
+            _SIGNED_OUT_COOKIE, "1", max_age=365 * 86400, secure=not settings.DEBUG, httponly=True, samesite="Lax"
+        )
+        return response
+    if not request.user.is_authenticated:
+        return HttpResponseRedirect("/")
+    return render(request, "auctions/club_site/logout.html", _chrome(request, site, False))
 
 
 def club_site_to_main_site(request, rest):
@@ -288,9 +372,13 @@ def club_site_sso_start(request):
     next_url = safe_next_url(request, "/")
     if request.user.is_authenticated:
         return HttpResponseRedirect(next_url)
+    silent = request.GET.get("silent") == "1"
     state = secrets.token_urlsafe(24)
-    request.session[_SSO_SESSION_KEY] = {"state": state, "next": next_url}
-    query = urlencode({"host": host, "state": state})
+    request.session[_SSO_SESSION_KEY] = {"state": state, "next": next_url, "silent": silent}
+    query = {"host": host, "state": state}
+    if silent:
+        query["silent"] = "1"
+    query = urlencode(query)
     return HttpResponseRedirect(
         club_sites.main_site_url(reverse("club_site_authorize", urlconf=settings.ROOT_URLCONF)) + f"?{query}"
     )
@@ -299,34 +387,56 @@ def club_site_sso_start(request):
 def club_site_sso_callback(request):
     """Back on the club host with a code: start this host's own session for the account it names."""
     _club_site_or_404(request)
-    pending = request.session.pop(_SSO_SESSION_KEY, None) or {}
+    pending = request.session.get(_SSO_SESSION_KEY) or {}
+    matched = bool(pending.get("state")) and secrets.compare_digest(
+        str(pending.get("state", "")), str(request.GET.get("state", ""))
+    )
+    if matched:
+        # Only the sign-in this answers is used up: another tab's, started since, keeps its own.
+        request.session.pop(_SSO_SESSION_KEY, None)
+    next_url = (pending.get("next") if matched else "") or "/"
+    if not url_has_allowed_host_and_scheme(next_url, allowed_hosts={request.get_host()}):
+        next_url = "/"
+    if request.GET.get("signed_in") == "0":
+        # A quiet check found nobody signed in on this site: carry on to the page, still signed out.
+        return HttpResponseRedirect(next_url)
+    if not matched:
+        if pending.get("silent"):
+            # Two tabs checked at once and this one's turn was taken: show a page, not an error.
+            return HttpResponseRedirect(next_url)
+        return HttpResponseBadRequest("That sign-in link has expired. Try signing in again.")
     user = club_sites.redeem_code(
         request.GET.get("code", ""), club_sites.host_of(request), request.GET.get("state", "")
     )
-    if user is None or not pending.get("state"):
-        return HttpResponseBadRequest("That sign-in link has expired. Try signing in again.")
-    if not secrets.compare_digest(str(pending["state"]), str(request.GET.get("state", ""))):
+    if user is None:
+        if pending.get("silent"):
+            return HttpResponseRedirect(next_url)
         return HttpResponseBadRequest("That sign-in link has expired. Try signing in again.")
     login(request, user, backend="django.contrib.auth.backends.ModelBackend")
-    next_url = pending.get("next") or "/"
-    if not url_has_allowed_host_and_scheme(next_url, allowed_hosts={request.get_host()}):
-        next_url = "/"
-    return HttpResponseRedirect(next_url)
+    response = HttpResponseRedirect(next_url)
+    response.delete_cookie(_SIGNED_OUT_COOKIE)
+    return response
 
 
-@login_required
 def club_site_authorize(request):
     """On this site: send a signed-in account back to the club host that asked, with a one-time code.
 
-    Only a host that serves an enabled club site gets one, so this never redirects anywhere else.
+    Only a host that serves an enabled club site gets one, so this never redirects anywhere else. A
+    ``silent`` check from someone not signed in here goes back with no code rather than to the sign-in
+    page, so visiting a club's site never asks anyone to sign in.
     """
     host = (request.GET.get("host") or "").strip().lower()
     state = request.GET.get("state") or ""
     if not club_sites.signs_in_here(host) or not state or len(state) > 100:
         raise Http404
-    code = club_sites.issue_code(request.user, host, state)
     scheme = "http" if settings.DEBUG else "https"
-    target = f"{scheme}://{host}/sso/callback/?{urlencode({'code': code, 'state': state})}"
+    if not request.user.is_authenticated:
+        if request.GET.get("silent") != "1":
+            return redirect_to_login(request.get_full_path())
+        target = f"{scheme}://{host}/sso/callback/?{urlencode({'signed_in': '0', 'state': state})}"
+    else:
+        code = club_sites.issue_code(request.user, host, state)
+        target = f"{scheme}://{host}/sso/callback/?{urlencode({'code': code, 'state': state})}"
     # Only to a host the club's site is stored under, not merely one that looked it up.
     site = club_sites.site_for_host(host)
     homes = set()
@@ -345,13 +455,16 @@ class _SiteEditorMixin(LoginRequiredMixin, ClubViewMixin):
     """Its settings editors, once the club's website is turned on."""
 
     active_tab = "site"
+    # Address, domains, mail, imports and visitors' answers stay with the club's own editors.
+    club_editors_only = False
 
     def dispatch(self, request, *args, **kwargs):
         self.get_club(kwargs.get("slug", ""))
         if request.user.is_authenticated:
             if not self.club.site_enabled:
                 raise Http404
-            if not club_sites.can_edit(request.user, self.club):
+            allowed = club_sites.can_manage if self.club_editors_only else club_sites.can_edit
+            if not allowed(request.user, self.club):
                 raise PermissionDenied
             self.site = club_sites.site_for_club(self.club)
         return super().dispatch(request, *args, **kwargs)
@@ -364,10 +477,14 @@ class ClubSiteView(_SiteEditorMixin, View):
     """The club's website: its address, colours and pages."""
 
     def get(self, request, slug):
-        return render(request, "auctions/club_site/settings.html", self._page_context(ClubSiteForm(instance=self.site)))
+        return render(
+            request,
+            "auctions/club_site/settings.html",
+            self._page_context(ClubSiteForm(instance=self.site, can_manage=self._can_manage())),
+        )
 
     def post(self, request, slug):
-        form = ClubSiteForm(request.POST, instance=self.site)
+        form = ClubSiteForm(request.POST, instance=self.site, can_manage=self._can_manage())
         if not form.is_valid():
             return render(request, "auctions/club_site/settings.html", self._page_context(form))
         old = club_sites.site_for_club(self.club, create=False)
@@ -377,8 +494,12 @@ class ClubSiteView(_SiteEditorMixin, View):
         messages.success(request, "Saved.")
         return redirect("club_site", slug=self.club.slug)
 
+    def _can_manage(self):
+        return club_sites.can_manage(self.request.user, self.club)
+
     def _page_context(self, form):
         return self._context(
+            can_manage=self._can_manage(),
             form=form,
             pages=self.site.pages.all(),
             posts=self.site.posts.all()[:50],
@@ -387,7 +508,16 @@ class ClubSiteView(_SiteEditorMixin, View):
             site_forms=self.site.forms.all(),
             sponsors=club_sites.sponsors(self.club),
             site_url=club_sites.site_url(self.site),
+            menu=self._menu(),
+            board_candidates=club_sites.board_candidates(self.site),
         )
+
+    def _menu(self):
+        """Everything in the menu, pages and links, in its order, for dragging into a new one."""
+        items = [(page.menu_order, page.title, f"page-{page.pk}") for page in self.site.pages.filter(show_in_menu=True)]
+        items += [(link.menu_order, link.label, f"link-{link.pk}") for link in self.site.menu_links.all()]
+        items.sort(key=lambda item: (item[0], item[1].lower()))
+        return [{"label": label, "key": key} for _order, label, key in items]
 
 
 class ClubSitePageView(_SiteEditorMixin, View):
@@ -430,7 +560,7 @@ class ClubSitePageView(_SiteEditorMixin, View):
             published=data["published"],
             members_only=data["members_only"],
             show_in_menu=data["show_in_menu"],
-            menu_order=data["menu_order"],
+            menu_order=None if page else club_sites.next_menu_position(self.site),
             kind=data["kind"],
             form=data.get("form"),
         )
@@ -528,11 +658,75 @@ class ClubSiteOfficerView(_SiteItemView):
     form_class = SiteOfficerForm
     noun = "board member"
 
+    def save(self, form):
+        if not form.instance.pk:
+            last = self.site.officers.order_by("-order").values_list("order", flat=True).first() or 0
+            form.instance.order = last + 1
+        form.save()
+
+
+class ClubSiteOrderView(_SiteEditorMixin, View):
+    """A new order for the menu or the board, dragged into place: JSON ``{"items": [...]}``."""
+
+    def post(self, request, slug, what):
+        if what not in ("menu", "board"):
+            raise Http404
+        try:
+            keys = json.loads(request.body or b"{}").get("items") or []
+        except (ValueError, AttributeError):
+            return JsonResponse({"error": "That order couldn't be read."}, status=400)
+        if not isinstance(keys, list) or len(keys) > 500:
+            return JsonResponse({"error": "That order couldn't be read."}, status=400)
+        if what == "menu":
+            moved = club_sites.reorder_menu(self.site, keys)
+        else:
+            moved = club_sites.reorder_board(self.site, keys)
+        return JsonResponse({"moved": moved})
+
+
+class ClubSiteBoardShowView(_SiteEditorMixin, View):
+    """Put a member who has a club permission on the board page, or take them off."""
+
+    def post(self, request, slug, member):
+        member = get_object_or_404(ClubMember, club=self.club, pk=member, is_deleted=False)
+        shown = request.POST.get("shown") == "1"
+        if shown and not club_sites.holds_a_permission(member):
+            # Only the members the list offers: otherwise any member's name could be put on the public
+            # page by number, by someone who may not see the member list.
+            raise Http404
+        club_sites.show_on_board(self.site, member, shown)
+        return redirect(f"{reverse('club_site', kwargs={'slug': self.club.slug})}#board")
+
+
+class ClubSiteInlineSaveView(_SiteEditorMixin, View):
+    """A page's title and text, changed in place on the club's own site: JSON ``{"title", "body"}``."""
+
+    def post(self, request, slug, pk):
+        page = get_object_or_404(SitePage, site=self.site, pk=pk)
+        try:
+            data = json.loads(request.body or b"{}")
+        except ValueError:
+            return JsonResponse({"error": "That couldn't be read."}, status=400)
+        if not isinstance(data, dict):
+            return JsonResponse({"error": "That couldn't be read."}, status=400)
+        title = str(data.get("title") if data.get("title") is not None else page.title).strip()[:255]
+        if not title:
+            return JsonResponse({"error": "The page needs a title."}, status=400)
+        body = data.get("body")
+        body = page.body if body is None else str(body)
+        club_sites.save_page(self.site, request.user, page=page, title=title, path=page.path, body=body)
+        return JsonResponse({"saved": True})
+
 
 class ClubSiteMenuLinkView(_SiteItemView):
     model = SiteMenuLink
     form_class = SiteMenuLinkForm
     noun = "menu link"
+
+    def save(self, form):
+        if not form.instance.pk:
+            form.instance.menu_order = club_sites.next_menu_position(self.site)
+        form.save()
 
 
 class ClubSiteSponsorLogoView(_SiteEditorMixin, View):
@@ -556,7 +750,11 @@ class ClubSiteFormView(_SiteEditorMixin, View):
         return get_object_or_404(SiteForm, site=self.site, pk=pk) if pk else None
 
     def _render(self, request, form, questions, item):
-        context = self._context(form=form, questions=questions, item=item)
+        # What a visitor sees, as saved, so the questions can be checked without leaving the editor.
+        preview = site_forms.build(item) if item else None
+        context = self._context(
+            form=form, questions=questions, item=item, preview=preview, honeypot=site_forms.HONEYPOT
+        )
         return render(request, "auctions/club_site/form_form.html", context)
 
     def get(self, request, slug, pk=None):
@@ -584,6 +782,8 @@ class ClubSiteFormView(_SiteEditorMixin, View):
 
 class ClubSiteFormAnswersView(_SiteEditorMixin, View):
     """What people sent through one form, as a list or a spreadsheet, and deleting one answer."""
+
+    club_editors_only = True
 
     shown = 200
 
@@ -637,6 +837,8 @@ class ClubSiteFormAnswersView(_SiteEditorMixin, View):
 class ClubSiteImportView(_SiteEditorMixin, View):
     """Bring the club's old WordPress site over, and how the last import went."""
 
+    club_editors_only = True
+
     def get(self, request, slug):
         site_import.resume_copying(self.site)
         report = site_import.last_report(self.site)
@@ -657,6 +859,8 @@ class ClubSiteImportView(_SiteEditorMixin, View):
 
 class ClubSiteDomainsView(_SiteEditorMixin, View):
     """The club's own domains: add one, see what to set at its DNS host, check it, make it the main one."""
+
+    club_editors_only = True
 
     def get(self, request, slug):
         domains = list(self.site.domains.order_by("-is_primary", "pk"))
