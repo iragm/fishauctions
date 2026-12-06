@@ -6,7 +6,8 @@
  * footer links and the board be dragged into a new order (club_site_sortable.js). A pencil opens a
  * small form in a <dialog> (views/club_site.py: ClubSiteDialogView): it answers JSON when it saved,
  * or the form again with its problems. Save posts the title and text as JSON to the page's
- * inline-save address (ClubSiteInlineSaveView), on this host through /a/.
+ * inline-save address (ClubSiteInlineSaveView), on this host through /a/. The logo has a handle that
+ * drags it bigger or smaller (ClubSiteLogoView).
  */
 (function ($) {
   var tools = document.getElementById('site-tools');
@@ -167,6 +168,56 @@
     });
   }
 
+  // ---------------------------------------------------------------- the logo, dragged bigger or smaller
+
+  var handle = document.querySelector('[data-logo-resize]');
+  if (handle) {
+    var logo = handle.parentNode.querySelector('.site-logo');
+    var root = document.documentElement;
+    var height = function (value) {
+      var px = Math.max(20, Math.min(160, Math.round(value)));
+      root.style.setProperty('--site-logo-height', px + 'px');
+      handle.setAttribute('aria-valuenow', px);
+      return px;
+    };
+    var saveLogo = function (px) {
+      fetch(handle.getAttribute('data-logo-resize'), {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json', 'X-CSRFToken': csrf() },
+        body: JSON.stringify({ height: px })
+      }).then(read).then(function (result) {
+        say(result.ok ? 'The logo size is saved.' : (result.data.error || "The logo size couldn't be saved."));
+      }).catch(function () { say("The logo size couldn't be saved. Check the connection and try again."); });
+    };
+    var drag = null;
+    // The handle sits inside the link to the home page: a drag is not a click.
+    handle.addEventListener('click', function (event) { event.preventDefault(); event.stopPropagation(); });
+    handle.addEventListener('pointerdown', function (event) {
+      event.preventDefault();
+      drag = { x: event.clientX, y: event.clientY, h: logo.getBoundingClientRect().height };
+      handle.setPointerCapture(event.pointerId);
+    });
+    handle.addEventListener('pointermove', function (event) {
+      if (!drag) { return; }
+      var moved = Math.max(event.clientX - drag.x, event.clientY - drag.y);
+      height(drag.h + moved);
+    });
+    var done = function () {
+      if (!drag) { return; }
+      drag = null;
+      saveLogo(parseInt(handle.getAttribute('aria-valuenow'), 10));
+    };
+    handle.addEventListener('pointerup', done);
+    handle.addEventListener('pointercancel', done);
+    handle.addEventListener('keydown', function (event) {
+      var step = { ArrowUp: 4, ArrowRight: 4, ArrowDown: -4, ArrowLeft: -4 }[event.key];
+      if (!step) { return; }
+      event.preventDefault();
+      saveLogo(height(logo.getBoundingClientRect().height + step));
+    });
+  }
+
   // ---------------------------------------------------------------- the small forms
 
   // A new page's address follows its title until it is typed in.
@@ -233,7 +284,8 @@
       // The page's own unsaved words go first, so the reload after this doesn't lose them.
       saveWords().then(function (ok) {
         if (!ok) { throw new Error('unsaved'); }
-        return fetch(form.action, {
+        // getAttribute: form.action is the Delete button, which is named action.
+        return fetch(form.getAttribute('action'), {
           method: 'POST',
           credentials: 'same-origin',
           headers: { 'X-CSRFToken': csrf() },

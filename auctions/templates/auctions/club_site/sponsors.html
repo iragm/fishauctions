@@ -1,0 +1,20 @@
+{% extends "base.html" %}
+{% block title %}Sponsors &mdash; {{ club.name }}{% endblock %}
+{% block content %}
+{% comment %}The sponsors a page set to show sponsors thanks: donors marked received in Donation tracking, for a year, and any added by hand. Each can have a logo.{% endcomment %}
+<div class="d-flex justify-content-between align-items-center mb-2">
+  <p class="text-muted mb-0">Donors you mark received in <a href="{% url 'club_donation_settings' club.slug %}">Donation tracking</a> show here for a year on their own.</p>
+  {% if may_add_sponsors %}<a href="{% url 'club_site_sponsor_add' club.slug %}" class="btn btn-sm btn-primary"><i class="bi bi-plus-lg"></i> Add a sponsor</a>{% endif %}
+</div>
+<div class="list-group mb-3">
+  {% for vendor in sponsors %}
+  <div class="list-group-item d-flex flex-wrap gap-2 align-items-center">
+    {% if vendor.logo %}<img src="{{ vendor.logo.url }}" alt="" style="height: 2rem; width: auto;">{% endif %}
+    <span class="me-auto">{{ vendor.name }} <span class="text-muted small">{{ vendor.last_donated_on }}</span></span>
+    <form method="post" action="{% url 'club_site_sponsor_logo' club.slug vendor.pk %}" enctype="multipart/form-data" class="d-inline-flex gap-2 align-items-center">{% csrf_token %}<input type="file" name="logo" accept="image/*" class="form-control form-control-sm" required aria-label="Logo for {{ vendor.name }}"><button type="submit" class="btn btn-sm btn-secondary text-nowrap">{% if vendor.logo %}Replace logo{% else %}Add logo{% endif %}</button></form>
+  </div>
+  {% empty %}
+  <div class="list-group-item text-muted">No sponsors yet.</div>
+  {% endfor %}
+</div>
+{% endblock %}

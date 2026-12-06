@@ -14,7 +14,16 @@ from django.urls import reverse
 from django.utils import timezone
 
 from auctions import club_sites, palette_actions
-from auctions.models import AgentProposal, Club, ClubMember, ClubSite, SitePage, SitePageRedirect, SitePageRevision
+from auctions.models import (
+    AgentProposal,
+    Club,
+    ClubHistory,
+    ClubMember,
+    ClubSite,
+    SitePage,
+    SitePageRedirect,
+    SitePageRevision,
+)
 from auctions.test_mcp_admin import AdminEndpointCase
 from auctions.tests import WritableMediaRoot
 
@@ -619,7 +628,7 @@ class EditingOnTheSiteTests(ClubSiteCase):
             self.assertEqual(self.client.get(reverse(name, kwargs={"slug": self.club.slug})).status_code, 403)
         old = self.site.subdomain
         self.client.post(
-            reverse("club_site", kwargs={"slug": self.club.slug}),
+            reverse("club_site_theme", kwargs={"slug": self.club.slug}),
             {
                 "subdomain": "moved-" + old[:20],
                 "theme": self.site.theme,
@@ -725,7 +734,7 @@ class EditingOnTheSiteTests(ClubSiteCase):
 
     def test_settings_take_a_theme_and_counts(self):
         self.client.force_login(self.admin)
-        url = reverse("club_site", kwargs={"slug": self.club.slug})
+        url = reverse("club_site_theme", kwargs={"slug": self.club.slug})
         page = self.client.get(url)
         self.assertContains(page, "theme-picker")
         self.assertContains(page, 'value="dark"')
@@ -1673,7 +1682,10 @@ class DomainTests(_DomainCase):
         self.assertEqual((domain.hostname, domain.cloudflare_id, domain.verified), (self.domain, "cf1", False))
         page = self.client.get(self.url)
         self.assertContains(page, TARGET)
-        self.assertContains(page, "doesn&#x27;t point here yet")
+        # The badge says it; the same words aren't said again under it.
+        self.assertContains(page, "Not pointed here yet")
+        self.assertNotContains(page, "doesn&#x27;t point here yet")
+        self.assertContains(page, "Copy setup instructions")
         self.assertEqual(self.client.get("/", HTTP_HOST=self.domain).status_code, 400)
 
         self.cloudflare.point(self.domain)
@@ -1971,7 +1983,9 @@ class ClubMailTests(_DomainCase):
         self.client.post(self.url, {"action": "forward", "domain": self.record.pk, "forward_to": "board@example.com"})
         self.record.refresh_from_db()
         self.assertTrue(self.record.forward_email)
-        self.assertContains(self.client.get(self.url), "inbound-smtp.us-east-2.amazonaws.com")
+        # Where its email goes is set on the club's Emails page.
+        emails = reverse("club_email_settings", kwargs={"slug": self.club.slug})
+        self.assertContains(self.client.get(emails), "inbound-smtp.us-east-2.amazonaws.com")
         self.client.post(self.url, {"action": "stop_forward", "domain": self.record.pk})
         self.record.refresh_from_db()
         self.assertFalse(self.record.forward_email)
@@ -2038,19 +2052,25 @@ class EditModeTests(WritableMediaRoot, ClubSiteCase):
         self.assertFalse(SiteMenuLink.objects.filter(pk=rules.pk).exists())
 
     def test_the_footer_has_the_clubs_words_links_and_calendar(self):
-        self.dialog(
-            "footer/",
-            {"footer_text": "We meet monthly", "footer_calendar": "on", "facebook_page": "https://facebook.com/x"},
-        )
-        self.club.refresh_from_db()
-        self.assertEqual(self.club.facebook_page, "https://facebook.com/x")
+        self.club.facebook_page = "https://facebook.com/x"
+        self.club.save()
+        form = self.dialog("footer/")
+        self.assertContains(form, "Edit footer")
+        self.assertContains(form, "Calendar links")
+        # Discord isn't set on the club: its box can't be ticked, and says where to set it.
+        self.assertContains(form, "club setup</a>")
+        self.dialog("footer/", {"footer_text": "We meet monthly", "footer_calendar": "on", "footer_facebook": "on"})
         page = self.get("/")
         self.assertContains(page, "We meet monthly")
         self.assertContains(page, "https://facebook.com/x")
-        self.assertContains(page, "Add our events to your calendar")
-        self.dialog("footer/", {"footer_text": "", "facebook_page": "javascript:x"})
-        self.club.refresh_from_db()
-        self.assertNotIn("javascript", self.club.facebook_page or "")
+        self.assertContains(page, "bi-facebook")
+        self.assertContains(page, "Google Calendar")
+        self.dialog("footer/", {"footer_text": "", "footer_discord": "on"})
+        self.site.refresh_from_db()
+        self.assertFalse(self.site.footer_facebook or self.site.footer_calendar)
+        # Discord had nothing to show, so its box stayed as it was.
+        self.assertTrue(self.site.footer_discord)
+        self.assertNotContains(self.get("/"), "https://facebook.com/x")
 
     def test_anyone_on_the_board_gets_the_same_details(self):
         from auctions.models import SiteOfficer
@@ -2112,10 +2132,13 @@ class EditModeTests(WritableMediaRoot, ClubSiteCase):
         page = self.editor.get(url)
         self.assertContains(page, "We offer free websites for clubs.")
         self.assertContains(page, "Import it here")
-        self.assertContains(page, "Configure your domain")
-        self.assertContains(page, "Add a board page")
-        self.assertContains(page, "News posts")
-        self.assertContains(page, "Add a sponsor")
+        self.assertContains(page, "Domain and email")
+        self.assertContains(page, "?kind=board")
+        self.assertNotContains(page, "list-group-numbered")
+        for name in ("club_site_pages", "club_site_posts", "club_site_sponsors", "club_site_theme"):
+            self.assertContains(page, reverse(name, kwargs={"slug": self.club.slug}))
+            self.assertEqual(self.editor.get(reverse(name, kwargs={"slug": self.club.slug})).status_code, 200)
+        self.assertContains(self.editor.get(reverse("club_site_sponsors", kwargs={"slug": self.club.slug})), "Add a sponsor")
         check = reverse("club_site_address_check", kwargs={"slug": self.club.slug})
         other = ClubSite.objects.create(club=Club.objects.create(name=_label()), subdomain=_label())
         self.assertEqual(self.editor.get(check, {"subdomain": other.subdomain}).json()["ok"], False)
@@ -2246,7 +2269,8 @@ class MailOnlyAndRoutesTests(ClubMailTests):
         self.client.post(self.url, {**add, "member": president.pk})
         route = self.record.mail_routes.get()
         self.assertEqual(route.local_part, "president")
-        self.assertContains(self.client.get(self.url), f"president@{self.bare}")
+        emails = reverse("club_email_settings", kwargs={"slug": self.club.slug})
+        self.assertContains(self.client.get(emails), f"president@{self.bare}")
         self.assertEqual(self.resolve(f"President@{self.bare}").json()["recipient"], "a@example.com")
         self.assertEqual(self.resolve(f"other@{self.bare}").json()["recipient"], "board@example.com")
         # Once they give up their role, it goes where everything else does.
@@ -2267,12 +2291,12 @@ class ReviewFixTests(ClubSiteCase):
         editor = Client()
         editor.force_login(self.admin)
         url = f"/a/clubs/{self.club.slug}/site/dialog/footer/"
-        self.assertContains(editor.get(url, HTTP_HOST=self.host), "https://facebook.com/ours")
+        self.assertContains(editor.get(url, HTTP_HOST=self.host), 'name="footer_facebook"')
         web_only = User.objects.create_user(username=_label(), password="pw", email="w@example.com")
         ClubMember.objects.create(club=self.club, user=web_only, permission_edit_website=True)
         volunteer = Client()
         volunteer.force_login(web_only)
-        self.assertNotContains(volunteer.get(url, HTTP_HOST=self.host), "facebook_page")
+        # The footer only shows or hides the club's own links; nobody changes them from here.
         volunteer.post(url, {"footer_text": "Hi", "facebook_page": "https://evil.example"}, HTTP_HOST=self.host)
         self.club.refresh_from_db()
         self.assertEqual(self.club.facebook_page, "https://facebook.com/ours")
@@ -2308,3 +2332,130 @@ class ReviewFixTests(ClubSiteCase):
         with mock.patch.object(club_sites, "MAX_PICTURE_PIXELS", 100):
             self.assertIsNone(club_sites.shrink_picture(_png((20, 20))))
         self.assertIsNotNone(club_sites.shrink_picture(_png((20, 20))))
+
+
+class RoundFourTests(ClubSiteCase):
+    """The fourth round: settings as rows, visits, the club's own analytics, the header and the footer."""
+
+    BROWSER = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Firefox/140.0"
+
+    def setUp(self):
+        super().setUp()
+        self.editor = Client()
+        self.editor.force_login(self.admin)
+
+    def test_every_dialog_posts_to_its_own_address(self):
+        # A form whose Delete button is named "action" has form.action pointing at the button, not the URL.
+        from pathlib import Path
+
+        script = (Path(settings.BASE_DIR) / "auctions/static/js/club_site_edit.js").read_text()
+        self.assertIn("fetch(form.getAttribute('action')", script)
+        self.assertNotIn("fetch(form.action", script)
+        dialog = self.editor.get(f"/a/clubs/{self.club.slug}/site/dialog/page/{self.home.pk}/", HTTP_HOST=self.host)
+        self.assertContains(dialog, "Delete this page")
+        self.assertContains(dialog, "No form")
+
+    def test_a_new_site_starts_with_its_auctions_and_events(self):
+        club = Club.objects.create(name=_label(), site_enabled=True)
+        site = club_sites.site_for_club(club)
+        events = site.pages.get()
+        self.assertEqual((events.kind, events.title, events.path), ("events", "Auctions and Events", "events"))
+        self.assertNotIn("No page shows your auctions", str(club_sites.missing_pages(site)))
+
+    def test_the_settings_page_says_what_most_sites_have(self):
+        Club.objects.filter(pk=self.club.pk).update(enable_breeder_award_program=True)
+        self.club.refresh_from_db()
+        missing = " ".join(note["text"] for note in club_sites.missing_pages(self.site))
+        for words in ("auctions and events", "board", "Breeder Award", "contact you"):
+            self.assertIn(words, missing)
+        self.assertNotIn("home page", missing)
+        page = self.editor.get(reverse("club_site", kwargs={"slug": self.club.slug}))
+        self.assertContains(page, "?kind=events")
+        self.assertContains(page, "?kind=bap")
+        add_home = self.editor.get(reverse("club_site_page_add", kwargs={"slug": self.club.slug}) + "?kind=home")
+        self.assertContains(add_home, 'value="Home"')
+
+    def test_visits_are_counted_for_visitors_only(self):
+        from auctions.models import ClubSiteVisit
+
+        visitor = Client(HTTP_USER_AGENT=self.BROWSER)
+        first = self.get("/", client=visitor, HTTP_REFERER="https://www.facebook.com/groups/x")
+        self.assertIn(club_sites.VISITOR_COOKIE, first.cookies)
+        self.get("/", client=visitor)
+        Client(HTTP_USER_AGENT="Googlebot/2.1").get("/", HTTP_HOST=self.host)
+        self.get("/", client=self.editor)
+        counts = {(row.kind, row.key): row.count for row in ClubSiteVisit.objects.filter(site=self.site)}
+        self.assertEqual(counts, {("page", "/"): 2, ("from", "www.facebook.com"): 1, ("visitors", ""): 1})
+        numbers = club_sites.visit_numbers(self.site)
+        self.assertEqual((numbers["visitors"], numbers["views"]), (1, 2))
+        stats = reverse("club_stats", kwargs={"slug": self.club.slug})
+        self.assertContains(self.editor.get(stats), "Website visits")
+        helper = User.objects.create_user(username=_label(), password="pw")
+        ClubMember.objects.create(club=self.club, user=helper, permission_view=True)
+        self.client.force_login(helper)
+        self.assertNotContains(self.client.get(stats), "Website visits")
+
+    def test_the_clubs_own_google_analytics(self):
+        url = reverse("club_site_theme", kwargs={"slug": self.club.slug})
+        data = {
+            "subdomain": self.site.subdomain,
+            "theme": "app",
+            "primary_color": "#112233",
+            "accent_color": "#445566",
+            "home_announcements": 1,
+            "events_upcoming": 4,
+            "events_past": 0,
+        }
+        self.editor.post(url, {**data, "google_analytics_id": "G-X'); alert(1);//"})
+        self.site.refresh_from_db()
+        self.assertEqual(self.site.google_analytics_id, "")
+        self.editor.post(url, {**data, "google_analytics_id": "g-abc1234"})
+        self.site.refresh_from_db()
+        self.assertEqual((self.site.google_analytics_id, self.site.theme), ("G-ABC1234", "app"))
+        visitor = self.get("/", client=Client(HTTP_USER_AGENT=self.BROWSER))
+        self.assertContains(visitor, "gtag/js?id=G-ABC1234")
+        self.assertContains(visitor, "css/vendor/bootstrap.min")
+        self.assertNotContains(self.get("/", client=self.editor), "gtag/js?id=G-ABC1234")
+        self.assertTrue(ClubHistory.objects.filter(club=self.club, action__icontains="google analytics").exists())
+
+    def test_the_logo_is_dragged_bigger_or_smaller(self):
+        url = f"/a/clubs/{self.club.slug}/site/logo/"
+        response = self.editor.post(url, json.dumps({"height": 999}), content_type="application/json", HTTP_HOST=self.host)
+        self.assertEqual(response.json(), {"height": club_sites.LOGO_MAX})
+        self.assertEqual(self.editor.post(url, "x", content_type="application/json", HTTP_HOST=self.host).status_code, 400)
+        self.client.force_login(self.member)
+        self.client.post(url, json.dumps({"height": 30}), content_type="application/json", HTTP_HOST=self.host)
+        self.site.refresh_from_db()
+        self.assertEqual(self.site.logo_height, club_sites.LOGO_MAX)
+        self.assertContains(self.get("/"), f"--site-logo-height: {club_sites.LOGO_MAX}px")
+
+    def test_links_from_the_site_stay_on_it(self):
+        page = self.get("/", client=self.editor)
+        self.assertContains(page, f'href="/a/clubs/{self.club.slug}/site/"')
+        self.assertContains(page, f"/a/clubs/{self.club.slug}/member/")
+        member = ClubMember.objects.get(club=self.club, user=self.admin)
+        self.assertEqual(
+            club_sites.membership_url(self.club, self.admin),
+            reverse("club_member_by_uuid", kwargs={"slug": self.club.slug, "uuid": member.uuid}),
+        )
+        self.assertEqual(
+            club_sites.membership_url(self.club, self.outsider), reverse("club_detail", kwargs={"slug": self.club.slug})
+        )
+
+    def test_the_clubs_website_field_follows_the_site(self):
+        club_sites.sync_homepage(self.site)
+        self.club.refresh_from_db()
+        self.assertEqual(self.club.homepage, club_sites.site_url(self.site).rstrip("/"))
+        self.club.homepage = "https://ourclub.org"
+        self.club.save()
+        club_sites.sync_homepage(self.site)
+        self.club.refresh_from_db()
+        self.assertEqual(self.club.homepage, "https://ourclub.org")
+
+    def test_email_at_the_domain_is_on_the_emails_page(self):
+        emails = reverse("club_email_settings", kwargs={"slug": self.club.slug})
+        with self.settings(CLUB_MAIL_REGION="us-east-2", SES_ROUTE_EMAILS_ENABLED=True, EMAIL_ROUTING_DOMAIN=DOMAIN):
+            page = self.editor.get(emails)
+        self.assertContains(page, "Email at your domain")
+        self.assertContains(page, "Connect your domain")
+        self.assertContains(page, "<fieldset disabled")

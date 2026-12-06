@@ -232,6 +232,12 @@ class ClubStatsView(LoginRequiredMixin, ClubViewMixin, TemplateView):
         context["club"] = self.club
         context["club_auction_stats"] = self.get_auction_stats_chart_data()
         context["club_membership_growth"] = self.get_membership_growth_chart_data()
+        from auctions import club_sites
+
+        # The website's visits, for the club's own editors only (club_sites.can_manage).
+        site = club_sites.site_for_club(self.club, create=False) if self.club.site_enabled else None
+        if site is not None and club_sites.can_manage(self.request.user, self.club):
+            context["website"] = club_sites.visit_numbers(site)
         return context
 
 

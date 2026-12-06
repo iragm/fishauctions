@@ -25,7 +25,7 @@
   })(window,document,'script','dataLayer','{{ GOOGLE_TAG_ID }}');</script>{% endif %}
   <!-- End Google Tag Manager -->
 {% endif %}{% endblock %}
-  <html class="no-js" lang="en" data-bs-theme="{% if club_chrome and club_chrome.site.theme != 'dark' %}light{% else %}dark{% endif %}">
+  <html class="no-js" lang="en" data-bs-theme="{% if club_chrome and club_chrome.site.theme != 'dark' and club_chrome.site.theme != 'app' %}light{% else %}dark{% endif %}">
     <head>
         <meta charset="utf-8" />
         {% block ads %}
@@ -146,7 +146,7 @@
         {% endblock %}
         <link rel="stylesheet" type="text/css" href="{% static 'css/auction_site.css' %}">
         {% comment %}On a club's own website (under /a/), its header, footer, colours and theme instead of ours.{% endcomment %}
-        {% if club_chrome %}<link rel="stylesheet" href="{% static 'css/club_site.css' %}"><style>:root { --site-primary: {{ club_chrome.site.primary_color }}; --site-on-primary: {{ club_chrome.on_primary }}; --site-accent: {{ club_chrome.site.accent_color }}; --site-on-accent: {{ club_chrome.on_accent }}; }</style>{% endif %}
+        {% if club_chrome %}<link rel="stylesheet" href="{% static 'css/club_site.css' %}"><style>:root { --site-primary: {{ club_chrome.site.primary_color }}; --site-on-primary: {{ club_chrome.on_primary }}; --site-accent: {{ club_chrome.site.accent_color }}; --site-on-accent: {{ club_chrome.on_accent }}; --site-logo-height: {{ club_chrome.site.logo_height }}px; --site-link: {{ club_chrome.link }}; --site-link-rgb: {{ club_chrome.link_rgb }}; }</style>{% endif %}
         <style>
 .bs-canvas-overlay {
    opacity: 0;

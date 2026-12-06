@@ -1,0 +1,19 @@
+{% extends "base.html" %}
+{% block title %}Pages &mdash; {{ club.name }}{% endblock %}
+{% block content %}
+{% comment %}Every page of the website. Each opens on the website, ready to edit; the menu, footer and the rest are changed there too.{% endcomment %}
+<div class="d-flex justify-content-between align-items-center mb-2">
+  <p class="text-muted mb-0">Each opens on your website, ready to edit.</p>
+  <a href="{% url 'club_site_page_add' club.slug %}" class="btn btn-sm btn-primary"><i class="bi bi-plus-lg"></i> Add a page</a>
+</div>
+<div class="list-group mb-3">
+  {% for page in pages %}
+  <div class="list-group-item d-flex flex-wrap gap-2 align-items-center">
+    <div class="me-auto"><a class="fw-bold" href="{{ page.edit_url }}" target="_blank" rel="noopener">{{ page.title }}</a> <span class="text-muted small">/{{ page.path }}{% if not page.published %} (draft){% endif %}{% if page.kind != "page" %} &middot; {{ page.get_kind_display }}{% endif %}</span>{% if page.members_only %} <i class="bi bi-lock" title="Members only"></i>{% endif %}</div>
+    <a href="{% url 'club_site_page_history' club.slug page.pk %}" class="small">History</a>
+  </div>
+  {% empty %}
+  <div class="list-group-item text-muted">No pages yet.</div>
+  {% endfor %}
+</div>
+{% endblock %}
