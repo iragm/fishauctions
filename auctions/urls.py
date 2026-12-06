@@ -1045,6 +1045,21 @@ urlpatterns = [
         views.ClubSiteFormAnswersView.as_view(),
         name="club_site_form_answers",
     ),
+    path(
+        "clubs/<slug:slug>/site/order/<str:what>/",
+        views.ClubSiteOrderView.as_view(),
+        name="club_site_order",
+    ),
+    path(
+        "clubs/<slug:slug>/site/board/member/<int:member>/",
+        views.ClubSiteBoardShowView.as_view(),
+        name="club_site_board_show",
+    ),
+    path(
+        "clubs/<slug:slug>/site/pages/<int:pk>/inline/",
+        views.ClubSiteInlineSaveView.as_view(),
+        name="club_site_page_inline",
+    ),
     path("clubs/<slug:slug>/site/menu/add/", views.ClubSiteMenuLinkView.as_view(), name="club_site_link_add"),
     path("clubs/<slug:slug>/site/menu/<int:pk>/", views.ClubSiteMenuLinkView.as_view(), name="club_site_link_edit"),
     path(

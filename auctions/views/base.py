@@ -242,6 +242,7 @@ CLUB_PERMISSION_FIELDS = (
     "permission_manage_bap",
     "permission_manage_donations",
     "permission_send_announcements",
+    "permission_edit_website",
 )
 
 

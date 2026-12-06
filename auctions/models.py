@@ -1792,6 +1792,9 @@ class ClubMember(CachedPropertiesMixin, ContactRecord):
         default=False,
         help_text="Add and email donation vendors.  Separate from member management: it sends mail in the club's name.",
     )
+    permission_edit_website = models.BooleanField(
+        default=False, help_text="Edit the club's own website: its pages, menu, board and forms."
+    )
     permission_send_announcements = models.BooleanField(
         default=False,
         help_text=(
@@ -1888,6 +1891,7 @@ class ClubMember(CachedPropertiesMixin, ContactRecord):
                 self.permission_manage_bap,
                 self.permission_manage_donations,
                 self.permission_send_announcements,
+                self.permission_edit_website,
             ]
         )
 
@@ -2629,6 +2633,10 @@ class ClubMember(CachedPropertiesMixin, ContactRecord):
         InvoicePayment.objects.filter(club_member=duplicate).update(club_member=self)
         SquareOffsitePayment.objects.filter(member=duplicate).update(member=self)
         SiteFormSubmission.objects.filter(member=duplicate).update(member=self)
+        # A board entry follows the member; one already on that board for the kept member wins.
+        on_board = SiteOfficer.objects.filter(member=self).values_list("site_id", flat=True)
+        SiteOfficer.objects.filter(member=duplicate, site_id__in=on_board).delete()
+        SiteOfficer.objects.filter(member=duplicate).update(member=self)
         # An unpaid dues invoice renews whoever it names.
         Invoice.objects.filter(club_member=duplicate).update(club_member=self)
         for column in ("auction_email_member", "contact_email_member", "donation_email_member"):
@@ -3458,6 +3466,11 @@ class ClubSite(models.Model):
     theme = models.CharField(max_length=20, choices=THEME_CHOICES, default="classic")
     primary_color = models.CharField(max_length=7, default="#1f5f8b")
     accent_color = models.CharField(max_length=7, default="#e07a1f")
+    #: How many of the club's announcements the home page shows; 0 for none.
+    home_announcements = models.PositiveSmallIntegerField(default=3)
+    #: How many upcoming and past events an events page lists.
+    events_upcoming = models.PositiveSmallIntegerField(default=10)
+    events_past = models.PositiveSmallIntegerField(default=0)
     created_on = models.DateTimeField(auto_now_add=True)
 
     def __str__(self):
@@ -3590,6 +3603,10 @@ class SiteOfficer(models.Model):
     show_email = models.BooleanField(default=False)
     about = models.TextField(blank=True, default="")
     order = models.PositiveIntegerField(default=0)
+    #: Set when the editor's board list added this person as a member with a club permission.
+    member = models.ForeignKey(
+        "ClubMember", null=True, blank=True, on_delete=models.SET_NULL, related_name="site_officer_rows"
+    )
 
     class Meta:
         ordering = ("order", "pk")

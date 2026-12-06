@@ -1533,7 +1533,7 @@
         "destructiveHint": true
       },
       "justifications": {
-        "read_only_justification": "Changes data on this site: change a club website's address on this site, or its two colours.",
+        "read_only_justification": "Changes data on this site: change a club website's address on this site, its look and colours, or how many announcements and events it lists.",
         "open_world_justification": "Stays inside this site's own auctions and clubs, scoped to what the signed-in user may already see or do there.",
         "destructive_justification": "It changes the address a club's website answers on, so links to the old one stop working."
       }

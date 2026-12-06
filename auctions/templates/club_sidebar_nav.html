@@ -70,7 +70,7 @@ below stretches past the sidebar instead of being clipped by text-truncate.{% en
   <a class="nav-link {% if active_tab == 'donations' %}active{% endif %}" href="{% url 'club_donation_vendors' club.slug %}"><i class="bi bi-gift me-1"></i> Donation Tracking</a>
   {% endif %}
 
-  {% if can_access_admin or can_edit_settings %}
+  {% if can_access_admin or can_edit_settings or show_website_link %}
   <hr class="my-2">
   {% endif %}
 
@@ -82,7 +82,7 @@ below stretches past the sidebar instead of being clipped by text-truncate.{% en
   {% comment %}Setup and Club history are the tail of the nav on purpose: they're occasional errands
   rather than things you come here to do, so they sit below the day-to-day links.{% endcomment %}
 
-  {% if can_edit_settings and club.site_enabled %}
+  {% if show_website_link %}
   <a class="nav-link {% if active_tab == 'site' %}active{% endif %}" href="{% url 'club_site' club.slug %}"><i class="bi bi-window me-1"></i> Website</a>
   {% endif %}
   {% if can_edit_settings %}

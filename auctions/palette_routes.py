@@ -1258,6 +1258,7 @@ def _user_sees_nec_speakers(user):
         "permission_manage_bap",
         "permission_manage_donations",
         "permission_send_announcements",
+        "permission_edit_website",
     ]
     any_permission = Q()
     for field_name in permission_fields:
@@ -1291,6 +1292,9 @@ EXCLUDED: dict[str, str] = {
     "club_site_form_edit": "One website form, opened from the website page; save_site_form for an agent.",
     "club_site_form_answers": "One form's answers, opened from the website page; read_site_form_answers for an agent.",
     "club_site_sponsor_logo": "The logo upload beside each sponsor on the website page.",
+    "club_site_page_inline": "JSON save for a page edited in place on the club's own site.",
+    "club_site_order": "JSON save for the menu or board dragged into a new order.",
+    "club_site_board_show": "The checkbox beside a member with a club permission on the website page.",
     "club_site_page_history": "One page's saved versions, opened from the website's page list; read_site_page lists them.",
     "blog_post": "The retired blog. Every old post's address redirects to the help section it moved to.",
     "add_to_calendar": "Needs a pickup location; the Add to calendar button sits next to each one on the auction page.",

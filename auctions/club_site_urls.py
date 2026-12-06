@@ -15,6 +15,7 @@ from auctions.views import club_site
 urlpatterns = [
     path("a/login/", club_site.club_site_sso_start, name="account_login"),
     path("a/signup/", club_site.club_site_sso_start, name="account_signup"),
+    path("a/logout/", club_site.club_site_logout, name="account_logout"),
     # Everything else about an account, and the admin and OAuth pages, happens on this site only.
     re_path(
         r"^a/(?P<rest>(?:{})/.*)$".format("|".join(sorted(club_sites.MAIN_SITE_ONLY))),

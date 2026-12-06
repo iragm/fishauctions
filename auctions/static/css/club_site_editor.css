@@ -1,0 +1,26 @@
+/* The website editor on this site (auctions/views/club_site.py): the theme picker's little pages. */
+.theme-picker { display: grid; grid-template-columns: repeat(auto-fill, minmax(9rem, 1fr)); gap: .75rem; margin-bottom: 1rem; }
+.theme-choice { cursor: pointer; text-align: center; }
+.theme-preview { display: block; height: 7rem; overflow: hidden; border: 2px solid var(--bs-border-color); border-radius: .5rem; background: #fff; color: #1d1d1d; font-size: .7rem; text-align: left; }
+.theme-choice input:checked + .theme-preview { border-color: var(--bs-primary); box-shadow: 0 0 0 .2rem rgba(var(--bs-primary-rgb), .35); }
+.theme-choice input:focus-visible + .theme-preview { outline: 2px solid var(--bs-primary); outline-offset: 2px; }
+.theme-choice-name { display: block; margin-top: .25rem; }
+.theme-preview .site-header { display: flex; justify-content: space-between; align-items: center; padding: .35rem .5rem; background: var(--site-primary, #1f5f8b); color: var(--site-on-primary, #fff); }
+.theme-preview .site-name { font-weight: 700; }
+.theme-preview-body { display: block; padding: .4rem .5rem; }
+.theme-preview-h1 { display: block; font-weight: 700; font-size: .85rem; margin-bottom: .25rem; }
+.theme-preview-line { display: block; height: .3rem; background: #ccc; border-radius: .15rem; margin-bottom: .25rem; }
+.theme-preview-line.short { width: 60%; }
+.theme-preview .site-button { display: inline-block; margin-top: .2rem; padding: .1rem .5rem; border-radius: .2rem; background: var(--site-accent, #e07a1f); color: var(--site-on-accent, #fff); font-weight: 600; }
+/* The same differences club_site.css draws between the themes, in miniature. */
+.theme-preview.theme-modern { font-family: "Helvetica Neue", Arial, sans-serif; }
+.theme-preview.theme-modern .site-header { box-shadow: 0 2px 6px rgba(0, 0, 0, .25); }
+.theme-preview.theme-bold { font-family: "Trebuchet MS", system-ui, sans-serif; }
+.theme-preview.theme-bold .site-header { padding: .6rem .5rem; }
+.theme-preview.theme-bold .site-name { text-transform: uppercase; letter-spacing: .05em; font-size: .8rem; }
+.theme-preview.theme-bold .theme-preview-h1 { border-left: .25rem solid var(--site-accent, #e07a1f); padding-left: .3rem; }
+.theme-preview.theme-nature { font-family: Georgia, "Times New Roman", serif; background: #f6f4ee; }
+.theme-preview.theme-nature .site-header { border-bottom: 4px solid var(--site-accent, #e07a1f); }
+.theme-preview.theme-minimal .site-header { background: #fff; color: #1d1d1d; border-bottom: 1px solid #e5e5e5; }
+[data-sortable] [draggable="true"] { cursor: grab; }
+[data-sortable] .sorting { opacity: .5; }

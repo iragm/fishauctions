@@ -73,6 +73,20 @@ PROVIDERS = (
     (r"\.azure-dns\.", "Azure", False),
 )
 
+#: Where a provider's DNS settings are for one domain, so the steps can link straight there. Only
+#: providers whose addresses are predictable; the rest just name the provider.
+DNS_PAGES = {
+    "Cloudflare": "https://dash.cloudflare.com/?to=/:account/{zone}/dns/records",
+    "GoDaddy": "https://dcc.godaddy.com/control/dnsmanagement?domainName={zone}",
+    "Namecheap": "https://ap.www.namecheap.com/Domains/DomainControlPanel/{zone}/advancedns",
+    "Squarespace": "https://account.squarespace.com/domains/managed/{zone}/dns/dns-settings",
+    "Hover": "https://www.hover.com/control_panel/domain/{zone}/dns",
+    "Name.com": "https://www.name.com/account/domain/details/{zone}#dns",
+    "DigitalOcean": "https://cloud.digitalocean.com/networking/domains/{zone}",
+    "Amazon Route 53": "https://console.aws.amazon.com/route53/v2/hostedzones",
+    "Wix": "https://manage.wix.com/account/domains",
+}
+
 TYPE_A, TYPE_NS, TYPE_CNAME, TYPE_TXT, TYPE_AAAA = 1, 2, 5, 16, 28
 
 
@@ -278,7 +292,14 @@ def steps(site, hostname: str) -> dict:
         note = "Set it to DNS only (grey cloud)."
     proof = {"type": "TXT", "name": txt_name(hostname)[: -len(zone) - 1], "value": ownership_token(site)}
     records = [point, proof] if point else [proof]
-    found = {"zone": zone, "provider": provider, "records": records, "note": note}
+    page = DNS_PAGES.get(provider, "")
+    found = {
+        "zone": zone,
+        "provider": provider,
+        "records": records,
+        "note": note,
+        "dns_url": page.format(zone=zone) if page else "",
+    }
     # Without nameservers the lookup failed or the domain doesn't exist yet: ask again soon, not every load.
     cache.set(key, found, STEPS_CACHE_SECONDS if servers else UNKNOWN_CACHE_SECONDS)
     return found
@@ -289,6 +310,8 @@ def steps_text(hostname: str, found: dict) -> str:
     lines = [f"Please point {hostname} at our club's new website."]
     if found.get("provider"):
         lines.append(f"Its DNS is at {found['provider']}.")
+    if found.get("dns_url"):
+        lines.append(f"The DNS settings are at {found['dns_url']}")
     for record in found.get("records") or []:
         lines.append(f"Add a DNS record: type {record['type']}, name {record['name']}, value {record['value']}")
     if found.get("note"):

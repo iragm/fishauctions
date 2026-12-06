@@ -1,0 +1,5 @@
+{% extends "auctions/club_site/base.html" %}
+{% block title %}Sign out &middot; {{ club.name }}{% endblock %}
+{% block content %}
+<form method="post">{% csrf_token %}<button type="submit" class="site-button">Sign out</button></form>
+{% endblock %}

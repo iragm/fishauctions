@@ -283,7 +283,16 @@ def can_edit(user, club) -> bool:
 
     if not user.is_authenticated or not club.site_enabled:
         return False
-    return bool(user.is_superuser or check_club_permission(user, club, "permission_edit_club"))
+    if user.is_superuser:
+        return True
+    return any(check_club_permission(user, club, flag) for flag in ("permission_edit_club", "permission_edit_website"))
+
+
+def can_manage(user, club) -> bool:
+    """Who may change a site's address, domains, mail and imports and read form answers: club editors only."""
+    from .views.base import check_club_permission
+
+    return can_edit(user, club) and (user.is_superuser or check_club_permission(user, club, "permission_edit_club"))
 
 
 def set_enabled(club, enabled: bool) -> None:
@@ -533,10 +542,21 @@ def section(page, user=None) -> dict:
     if page.kind == "news":
         return {"posts": [(post, post_url(post)) for post in visible_posts(site, user)[:30]]}
     if page.kind == "events":
-        upcoming, _past = club_events.upcoming_events(site.club, exclude_pickups=True)
-        return {"events": upcoming}
+        upcoming, past = club_events.upcoming_events(
+            site.club,
+            limit=site.events_upcoming or None,
+            include_past=bool(site.events_past),
+            past_limit=site.events_past,
+            exclude_pickups=True,
+        )
+        base = page_url(page.path)
+        return {
+            "events": [(event, f"{base}{event.pk}/") for event in (upcoming if site.events_upcoming else [])],
+            "past_events": [(event, f"{base}{event.pk}/") for event in past],
+        }
     if page.kind == "board":
-        return {"officers": site.officers.all()}
+        # Someone taken off the club's member list comes off its public board too.
+        return {"officers": site.officers.exclude(member__is_deleted=True)}
     if page.kind == "sponsors":
         return {
             "sponsors": [
@@ -547,13 +567,157 @@ def section(page, user=None) -> dict:
     return {}
 
 
+def event_at(site, path: str):
+    """``(event, events_page)`` for ``<an events page>/<event number>``, or ``(None, None)``.
+
+    An event's own page stays on the club's site, under the events page that lists it.
+    """
+    from .models import ClubEvent, SitePage
+
+    parent, _, number = (path or "").rpartition("/")
+    if not number.isdigit() or len(number) > 12:
+        return None, None
+    page = SitePage.objects.filter(site=site, path=parent, kind="events").first()
+    if page is None:
+        return None, None
+    event = ClubEvent.objects.filter(club=site.club, pk=int(number), is_deleted=False).first()
+    return (event, page) if event else (None, None)
+
+
+def home_announcements(site) -> list:
+    """The club's latest announcements for its home page, as many as the club chose."""
+    from .announcements import latest_for_website
+
+    return latest_for_website(site.club, site.home_announcements) if site.home_announcements else []
+
+
+def next_menu_position(site) -> int:
+    """A menu position after everything already in the menu, so a new page or link goes on the end."""
+    from django.db.models import Max
+
+    pages = site.pages.aggregate(top=Max("menu_order"))["top"] or 0
+    links = site.menu_links.aggregate(top=Max("menu_order"))["top"] or 0
+    return max(pages, links) + 1
+
+
+@transaction.atomic
+def reorder_menu(site, keys) -> int:
+    """Put the menu in the order of ``keys`` (``page-<pk>`` or ``link-<pk>``). Returns how many moved.
+
+    Anything named that isn't this site's is ignored, so a stale or forged list can't touch another club.
+    """
+    from .models import SiteMenuLink, SitePage
+
+    moved = 0
+    named = set()
+    position = 0
+    for key in keys or []:
+        kind, _, pk = str(key).partition("-")
+        if not pk.isdigit():
+            continue
+        model = {"page": SitePage, "link": SiteMenuLink}.get(kind)
+        if model is not None:
+            position += 1
+            updated = model.objects.filter(site=site, pk=int(pk)).update(menu_order=position)
+            moved += updated
+            if updated:
+                named.add(f"{kind}-{pk}")
+    # Whatever the list didn't name (a draft, a members-only page the dragger can't see, a link with an
+    # unusable address) goes after it in its old order, rather than keeping a position among the new ones.
+    rest = [(page.menu_order, page.title.lower(), SitePage, page.pk, f"page-{page.pk}") for page in site.pages.all()]
+    rest += [
+        (link.menu_order, link.label.lower(), SiteMenuLink, link.pk, f"link-{link.pk}")
+        for link in site.menu_links.all()
+    ]
+    for _order, _label, model, pk, key in sorted(rest, key=lambda item: (item[0], item[1])):
+        if key not in named:
+            position += 1
+            model.objects.filter(pk=pk).update(menu_order=position)
+    return moved
+
+
+@transaction.atomic
+def reorder_board(site, pks) -> int:
+    from .models import SiteOfficer
+
+    moved = 0
+    for position, pk in enumerate(pks or [], start=1):
+        if str(pk).isdigit():
+            moved += SiteOfficer.objects.filter(site=site, pk=int(pk)).update(order=position)
+    return moved
+
+
+#: The words a member's club permissions give them on the board list, most senior first.
+PERMISSION_ROLES = (
+    ("permission_admin", "Club admin"),
+    ("permission_edit_club", "Club settings"),
+    ("permission_money", "Treasurer"),
+    ("permission_manage_auctions", "Auctions"),
+    ("permission_edit_website", "Website"),
+    ("permission_send_announcements", "Announcements"),
+    ("permission_manage_bap", "Breeder awards"),
+    ("permission_manage_donations", "Donations"),
+    ("permission_add_edit", "Membership"),
+    ("permission_export", "Membership"),
+    ("permission_view", "Membership"),
+)
+
+
+def board_candidates(site) -> list[dict]:
+    """Members with any club permission, each with whether they're on the board page now."""
+    from django.db.models import Q
+
+    from .models import ClubMember
+
+    any_permission = Q()
+    for flag, _role in PERMISSION_ROLES:
+        any_permission |= Q(**{flag: True})
+    shown = dict(site.officers.filter(member__isnull=False).values_list("member_id", "pk"))
+    rows = []
+    for member in ClubMember.objects.filter(any_permission, club=site.club, is_deleted=False).order_by("name"):
+        role = next((label for flag, label in PERMISSION_ROLES if getattr(member, flag)), "")
+        rows.append({"member": member, "role": role, "officer": shown.get(member.pk)})
+    return rows
+
+
+def holds_a_permission(member) -> bool:
+    """Whether a member is one ``board_candidates`` offers: only they may be put on the board by a click."""
+    return any(getattr(member, flag) for flag, _role in PERMISSION_ROLES)
+
+
+@transaction.atomic
+def show_on_board(site, member, shown: bool):
+    """Add a member with a club permission to the board page, or take them off. Returns the row, or None."""
+    from .models import ClubSite, SiteOfficer
+
+    # One at a time per site, so a double click can't add the same person twice.
+    ClubSite.objects.select_for_update().filter(pk=site.pk).first()
+    existing = site.officers.filter(member=member).first()
+    if not shown:
+        if existing:
+            existing.delete()
+        return None
+    if existing:
+        return existing
+    role = next((label for flag, label in PERMISSION_ROLES if getattr(member, flag)), "")
+    position = (site.officers.order_by("-order").values_list("order", flat=True).first() or 0) + 1
+    return SiteOfficer.objects.create(
+        site=site, member=member, name=(member.name or "Club member")[:100], title=role, order=position
+    )
+
+
 def menu(site, user=None):
     """The site's menu: its pages and its links, in one order, as ``(label, url)``."""
-    items = [(page.menu_order, page.title, page_url(page.path), page.pk) for page in menu_pages(site, user)]
-    items += [(link.menu_order, link.label, safe_link(link.url), None) for link in site.menu_links.all()]
+    items = [
+        (page.menu_order, page.title, page_url(page.path), page.pk, f"page-{page.pk}")
+        for page in menu_pages(site, user)
+    ]
+    items += [
+        (link.menu_order, link.label, safe_link(link.url), None, f"link-{link.pk}") for link in site.menu_links.all()
+    ]
     items = [item for item in items if item[2]]
     items.sort(key=lambda item: (item[0], item[1].lower()))
-    return [{"label": label, "url": url, "page": pk} for _order, label, url, pk in items]
+    return [{"label": label, "url": url, "page": pk, "key": key} for _order, label, url, pk, key in items]
 
 
 def menu_pages(site, user=None):

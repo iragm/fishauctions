@@ -7,17 +7,31 @@
 <meta property="og:site_name" content="{{ club.name }}">
 {% if club.icon %}<link rel="icon" href="{{ club.icon.url }}">{% endif %}
 <link rel="stylesheet" href="{% static 'css/club_site.css' %}">
+{% if can_edit %}<link rel="stylesheet" href="{% static 'summernote/summernote-lite.min.css' %}">{% endif %}
 <style>:root { --site-primary: {{ site.primary_color }}; --site-on-primary: {{ on_primary }}; --site-accent: {{ site.accent_color }}; --site-on-accent: {{ on_accent }}; }</style>
 </head>
-<body class="theme-{{ site.theme }}">
+<body class="theme-{{ site.theme }}"{% if silent_sign_in_url %} data-silent-sign-in="{{ silent_sign_in_url }}"{% endif %}>
 <a class="skip-link" href="#content">Skip to content</a>
+{% if can_edit %}
+{% comment %}Only for the website's editors. Edit turns the page into its own editor (club_site_edit.js): its title and text change in place, and the menu can be dragged into a new order.{% endcomment %}
+<div class="site-tools" id="site-tools">{% csrf_token %}
+  <div class="site-wrap">
+    {% if inline_url %}<button type="button" class="site-tool" data-edit-toggle>Edit</button><button type="button" class="site-tool site-tool-save" data-edit-save hidden>Save</button><button type="button" class="site-tool" data-edit-cancel hidden>Cancel</button><span class="site-tool-status" data-edit-status role="status"></span>{% else %}<button type="button" class="site-tool" data-menu-toggle>Arrange the menu</button>{% endif %}
+    <a class="site-tool" href="{{ add_page_url }}">Add a page</a>
+    <a class="site-tool" href="{{ settings_url }}">Website settings</a>
+  </div>
+</div>
+{% endif %}
 <header class="site-header">
   <div class="site-wrap">
     <a class="site-name" href="/">{% if club.icon %}<img src="{{ club.icon.url }}" alt="" class="site-logo">{% endif %}{{ club.name }}</a>
-    <nav class="site-menu" aria-label="Main">
-      <ul>
-        {% for item in menu %}<li><a href="{{ item.url }}"{% if item.page and item.page == page.pk %} aria-current="page"{% endif %}>{{ item.label }}</a></li>{% endfor %}
-        {% if request.user.is_authenticated %}<li><a href="{% url 'account_logout' %}">Sign out</a></li>{% else %}<li><a href="{% url 'account_login' %}?next={{ request.path|urlencode }}">Sign in</a></li>{% endif %}
+    <button type="button" class="site-menu-toggle" aria-controls="site-menu" aria-expanded="false" data-menu-open><span class="site-menu-bars" aria-hidden="true"></span><span class="site-hidden">Menu</span></button>
+    <nav class="site-menu" id="site-menu" aria-label="Main">
+      <ul{% if can_edit %} data-sortable="{{ menu_order_url }}" data-sort-needs-edit{% endif %}>
+        {% for item in menu %}<li data-key="{{ item.key }}"><a href="{{ item.url }}"{% if item.page and item.page == page.pk %} aria-current="page"{% endif %}>{{ item.label }}</a></li>{% endfor %}
+      </ul>
+      <ul class="site-menu-account">
+        {% if request.user.is_authenticated %}<li><a href="{{ account_url }}">Account</a></li><li><a href="{% url 'account_logout' %}">Sign out</a></li>{% else %}<li><a href="{% url 'account_login' %}?next={{ request.path|urlencode }}">Sign in</a></li>{% endif %}
       </ul>
     </nav>
   </div>
@@ -26,5 +40,12 @@
 {% block content %}{% endblock %}
 </main>
 <footer class="site-footer"><div class="site-wrap">&copy; {% now "Y" %} {{ club.name }}</div></footer>
+<script src="{% static 'js/club_site.js' %}"></script>
+{% if can_edit %}
+<script src="{% static 'js/vendor/jquery.min.js' %}"></script>
+<script src="{% static 'summernote/summernote-lite.min.js' %}"></script>
+<script src="{% static 'js/club_site_sortable.js' %}"></script>
+<script src="{% static 'js/club_site_edit.js' %}"></script>
+{% endif %}
 </body>
 </html>

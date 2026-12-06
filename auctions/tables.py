@@ -697,6 +697,7 @@ _PERMISSION_BADGES = [
     ("permission_manage_bap", "Award points"),
     ("permission_manage_donations", "Manage donations"),
     ("permission_send_announcements", "Send announcements"),
+    ("permission_edit_website", "Edit the website"),
     ("permission_export", "Import/export data"),
     ("permission_add_edit", "Manage membership"),
     ("permission_view", "View members"),
