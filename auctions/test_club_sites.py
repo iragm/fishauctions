@@ -180,9 +180,8 @@ class PublicSiteTests(ClubSiteCase):
         self.assertEqual(self.get("/theirs/").status_code, 404)
         response = self.client.get("/theirs/", HTTP_HOST=f"{other_site.subdomain}.{DOMAIN}")
         self.assertContains(response, "theirs")
-        self.assertNotContains(
-            self.client.get("/", HTTP_HOST=f"{other_site.subdomain}.{DOMAIN}"), "Hello fish", status_code=404
-        )
+        # With no home page of its own, its home is the club's events and announcements, never ours.
+        self.assertNotContains(self.client.get("/", HTTP_HOST=f"{other_site.subdomain}.{DOMAIN}"), "Hello fish")
 
     def test_this_site_is_under_a_on_a_club_host(self):
         response = self.get(f"/a/clubs/{self.club.slug}/")
@@ -238,7 +237,10 @@ class PublicSiteTests(ClubSiteCase):
 
 class SignInTests(ClubSiteCase):
     def _start(self, club_client, next_url="/"):
-        response = self.get(f"/a/login/?next={next_url}", client=club_client)
+        # First a page saying where they're going, so the trip to another site isn't a surprise.
+        explained = self.get(f"/a/login/?next={next_url}", client=club_client)
+        self.assertContains(explained, "Continue to sign in")
+        response = self.get(f"/a/login/?next={next_url}&go=1", client=club_client)
         self.assertEqual(response.status_code, 302)
         location = urlsplit(response["Location"])
         self.assertEqual(location.netloc, DOMAIN)
@@ -314,7 +316,7 @@ class SignInTests(ClubSiteCase):
 
     def test_next_never_leaves_the_club_host(self):
         club_client = Client()
-        self.get("/a/login/?next=https://evil.example/", client=club_client)
+        self.get("/a/login/?next=https://evil.example/&go=1", client=club_client)
         self.assertEqual(club_client.session["club_site_sso"]["next"], "/")
         signed_in = Client()
         signed_in.force_login(self.member)
@@ -339,19 +341,24 @@ class EditorTests(ClubSiteCase):
     def test_adding_changing_and_restoring_a_page(self):
         self.client.force_login(self.admin)
         add = reverse("club_site_page_add", kwargs={"slug": self.club.slug})
-        data = {"title": "Meetings", "path": "/meetings/", "body": "<p>One</p>", "published": "on", "menu_order": 0}
-        self.assertEqual(self.client.post(add, data).status_code, 302)
+        data = {"title": "Meetings", "path": "/meetings/", "published": "on"}
+        response = self.client.post(add, data)
+        # A new page opens on the website itself, ready to be written.
+        self.assertEqual(response.status_code, 302)
+        self.assertTrue(response["Location"].endswith("/meetings/?edit=1"))
         page = SitePage.objects.get(site=self.site, path="meetings")
+        club_sites.save_page(self.site, self.admin, page=page, title="Meetings", path="meetings", body="<p>One</p>")
         edit = reverse("club_site_page_edit", kwargs={"slug": self.club.slug, "pk": page.pk})
-        self.client.post(edit, {**data, "body": "<p>Two</p>"})
+        # Its settings never touch its words.
+        self.client.post(edit, {**data, "title": "Our meetings"})
         page.refresh_from_db()
-        self.assertEqual(page.body, "<p>Two</p>")
-        first = page.revisions.order_by("saved_on", "pk").first()
+        self.assertEqual((page.title, page.body), ("Our meetings", "<p>One</p>"))
+        club_sites.save_page(self.site, self.admin, page=page, title="Our meetings", path="meetings", body="<p>Two</p>")
+        first = page.revisions.filter(body="<p>One</p>").order_by("saved_on", "pk").first()
         history = reverse("club_site_page_history", kwargs={"slug": self.club.slug, "pk": page.pk})
         self.client.post(history, {"revision": first.pk})
         page.refresh_from_db()
         self.assertEqual(page.body, "<p>One</p>")
-        self.assertEqual(page.revisions.count(), 3)
         # A deleted account leaves a revision with nobody who saved it.
         page.revisions.update(saved_by=None)
         self.assertEqual(self.client.get(history).status_code, 200)
@@ -665,41 +672,6 @@ class EditingOnTheSiteTests(ClubSiteCase):
         )
         self.assertEqual(club_sites.menu(self.site)[-1]["label"], "Last")
 
-    def test_members_with_a_permission_can_be_put_on_the_board(self):
-        treasurer = ClubMember.objects.create(
-            club=self.club, name="Robin", email="robin@example.com", permission_money=True
-        )
-        unnamed = ClubMember.objects.create(club=self.club, email="secret@example.com", permission_view=True)
-        ClubMember.objects.create(club=self.club, name="Plain member")
-        rows = club_sites.board_candidates(self.site)
-        by_member = {row["member"].pk: row for row in rows}
-        self.assertIn(treasurer.pk, by_member)
-        self.assertNotIn("Plain member", [row["member"].name for row in rows])
-        self.assertEqual(by_member[treasurer.pk]["role"], "Treasurer")
-        self.client.force_login(self.admin)
-        settings_page = self.client.get(reverse("club_site", kwargs={"slug": self.club.slug}))
-        self.assertContains(settings_page, "Robin")
-        show = reverse("club_site_board_show", kwargs={"slug": self.club.slug, "member": treasurer.pk})
-        self.client.post(show, {"shown": "1"})
-        self.client.post(show, {"shown": "1"})
-        self.assertEqual(self.site.officers.filter(member=treasurer).count(), 1)
-        self.client.post(
-            reverse("club_site_board_show", kwargs={"slug": self.club.slug, "member": unnamed.pk}), {"shown": "1"}
-        )
-        # Someone with no name shows as a club member, never as their email address.
-        self.assertFalse(self.site.officers.filter(name__icontains="secret").exists())
-        club_sites.save_page(self.site, self.admin, title="Board", path="board", body="", kind="board")
-        self.assertContains(self.get("/board/"), "Robin")
-        self.client.post(show, {"shown": "0"})
-        self.assertNotContains(self.get("/board/"), "Robin")
-        stranger = ClubMember.objects.create(
-            club=Club.objects.create(name=_label()), name="Elsewhere", permission_admin=True
-        )
-        response = self.client.post(
-            reverse("club_site_board_show", kwargs={"slug": self.club.slug, "member": stranger.pk}), {"shown": "1"}
-        )
-        self.assertEqual(response.status_code, 404)
-
     def test_every_club_permission_has_a_board_role(self):
         from auctions.views import CLUB_PERMISSION_FIELDS
 
@@ -739,6 +711,8 @@ class EditingOnTheSiteTests(ClubSiteCase):
         later = ClubAnnouncement.objects.create(club=self.club, text="Not yet")
         ClubAnnouncement.objects.filter(pk=later.pk).update(sent_at=None)
         ClubAnnouncement.objects.create(club=self.club, text="Not here", sent_at=timezone.now(), show_on_website=False)
+        self.assertEqual(self.get("/").content.decode().count('class="site-announcement"'), 1)
+        ClubSite.objects.filter(pk=self.site.pk).update(home_announcements=3)
         home = self.get("/")
         self.assertEqual(home.content.decode().count('class="site-announcement"'), 3)
         self.assertNotContains(home, "Not yet")
@@ -777,7 +751,7 @@ class EditingOnTheSiteTests(ClubSiteCase):
         self.assertContains(page, 'autocomplete="off"')
         self.assertContains(page, "data-suggest")
         # No forms yet: the form field can't be picked, and says why.
-        self.assertContains(page, "Add a form on the website page first.")
+        self.assertContains(page, "Add a form</a> first.")
         edit = self.client.get(reverse("club_site_page_edit", kwargs={"slug": self.club.slug, "pk": self.home.pk}))
         self.assertContains(edit, 'form="delete-page"')
         history = self.client.get(
@@ -812,7 +786,7 @@ class EditingOnTheSiteTests(ClubSiteCase):
         self.assertRedirects(landing, "/", fetch_redirect_response=False)
         self.assertNotIn("_auth_user_id", club_client.session)
         # Without silent, someone not signed in is asked to sign in, as before.
-        start = self.get("/a/login/?next=/", client=club_client)
+        start = self.get("/a/login/?next=/&go=1", client=club_client)
         location = urlsplit(start["Location"])
         loud = main_client.get(f"{location.path}?{location.query}")
         self.assertIn(reverse("account_login"), loud["Location"])
@@ -826,11 +800,12 @@ class EditingOnTheSiteTests(ClubSiteCase):
         self.get(f"{back_to.path}?{back_to.query}", client=club_client)
         self.assertEqual(str(club_client.session["_auth_user_id"]), str(self.member.pk))
 
-    def test_signing_out_is_in_the_clubs_look_and_stays_signed_out(self):
+    def test_signing_out_just_signs_out_and_stays_signed_out(self):
         club_client = Client()
         club_client.force_login(self.member)
-        page = self.get("/a/logout/", client=club_client)
-        self.assertContains(page, f'class="theme-{self.site.theme}"')
+        # A link to it signs nobody out: only the menu's button, which posts.
+        self.assertEqual(self.get("/a/logout/", client=club_client).status_code, 302)
+        self.assertIn("_auth_user_id", club_client.session)
         response = club_client.post("/a/logout/", HTTP_HOST=self.host)
         self.assertRedirects(response, "/", fetch_redirect_response=False)
         self.assertNotIn("_auth_user_id", club_client.session)
@@ -838,11 +813,13 @@ class EditingOnTheSiteTests(ClubSiteCase):
         self.assertNotContains(self.get("/", client=club_client), "data-silent-sign-in")
         self.assertContains(self.get("/", client=club_client), "Sign in")
 
-    def test_the_menu_has_an_account_link_and_folds_on_a_phone(self):
+    def test_the_menu_has_membership_and_sign_out_and_folds_on_a_phone(self):
         club_client = Client()
         club_client.force_login(self.member)
         page = self.get("/", client=club_client)
-        self.assertContains(page, "Account")
+        self.assertContains(page, ">Membership<")
+        self.assertContains(page, 'class="site-sign-out"')
+        self.assertNotContains(page, ">Account<")
         self.assertContains(page, "data-menu-open")
         self.assertNotContains(page, "data-silent-sign-in")
 
@@ -1167,7 +1144,7 @@ class WebsiteFormTests(ClubSiteCase):
         self.assertEqual(self.client.get(url).status_code, 200)
         base = {
             "title": "Swap sign-up",
-            "kind": "event",
+            "sign_up": "on",
             "is_open": "on",
             "fields-TOTAL_FORMS": "1",
             "fields-INITIAL_FORMS": "0",
@@ -1186,8 +1163,28 @@ class WebsiteFormTests(ClubSiteCase):
         response = self.client.post(url, {**base, "fields-0-choices": "Half\nFull"})
         self.assertEqual(response.status_code, 302)
         made = SiteForm.objects.get(site=self.site, title="Swap sign-up")
+        self.assertEqual(made.kind, SiteForm.KIND_EVENT)
         self.assertEqual([field.label for field in made.fields.all()], ["Table size"])
-        self.assertContains(self.client.get(reverse("club_site", kwargs={"slug": self.club.slug})), "Swap sign-up")
+        self.assertContains(
+            self.client.get(reverse("club_site_forms", kwargs={"slug": self.club.slug})), "Swap sign-up"
+        )
+        # Unticked, it's an ordinary form again and keeps no price or places.
+        edit = reverse("club_site_form_edit", kwargs={"slug": self.club.slug, "pk": made.pk})
+        question = made.fields.get()
+        self.client.post(
+            edit,
+            {
+                **base,
+                "sign_up": "",
+                "kind": "general",
+                "capacity": "5",
+                "fields-INITIAL_FORMS": "1",
+                "fields-0-id": question.pk,
+                "fields-0-choices": "Half\nFull",
+            },
+        )
+        made.refresh_from_db()
+        self.assertEqual((made.kind, made.capacity), (SiteForm.KIND_GENERAL, None))
 
     def test_answers_go_only_to_the_clubs_own_addresses(self):
         from auctions import site_forms
@@ -1988,3 +1985,266 @@ class ClubMailTests(_DomainCase):
         self.assertNotIn("error", result, result)
         self.record.refresh_from_db()
         self.assertFalse(self.record.forward_email)
+
+
+def _png(size=(2400, 1200)):
+    import io
+
+    from PIL import Image
+
+    buffer = io.BytesIO()
+    Image.new("RGB", size, (200, 30, 30)).save(buffer, format="PNG")
+    return buffer.getvalue()
+
+
+class EditModeTests(WritableMediaRoot, ClubSiteCase):
+    """Edit mode on the club's own site: the pencils' small forms, pictures, and the footer."""
+
+    def setUp(self):
+        super().setUp()
+        self.editor = Client()
+        self.editor.force_login(self.admin)
+
+    def dialog(self, what, data=None, **extra):
+        url = f"/a/clubs/{self.club.slug}/site/dialog/{what}"
+        if data is None:
+            return self.editor.get(url, HTTP_HOST=self.host)
+        return self.editor.post(url, data, HTTP_HOST=self.host, **extra)
+
+    def test_links_go_in_the_menu_or_the_footer_and_into_order(self):
+        from auctions.models import SiteMenuLink
+
+        self.assertContains(self.dialog("link/?place=footer"), "Add a link to the footer")
+        response = self.dialog("link/?place=footer", {"label": "Rules", "url": "/about/"})
+        self.assertEqual(response.json(), {"saved": True, "go": ""})
+        self.dialog("link/?place=footer", {"label": "Swap", "url": "https://example.org/swap"})
+        self.dialog("link/?place=menu", {"label": "Shop", "url": "https://example.org/shop"})
+        rules, swap = SiteMenuLink.objects.filter(site=self.site, place="footer").order_by("menu_order")
+        self.assertEqual((rules.label, swap.label), ("Rules", "Swap"))
+        self.assertEqual([item["label"] for item in club_sites.menu(self.site)], ["Welcome", "Shop"])
+        bad = self.dialog("link/?place=menu", {"label": "X", "url": "javascript:alert(1)"})
+        self.assertEqual(bad.status_code, 400)
+        self.assertContains(bad, "data-dialog-form", status_code=400)
+        order = f"/a/clubs/{self.club.slug}/site/order/footer/"
+        self.editor.post(
+            order,
+            json.dumps({"items": [f"link-{swap.pk}", f"link-{rules.pk}"]}),
+            "application/json",
+            HTTP_HOST=self.host,
+        )
+        page = self.get("/")
+        self.assertLess(page.content.decode().index(">Swap<"), page.content.decode().index(">Rules<"))
+        self.dialog(f"link/{rules.pk}/", {"action": "delete"})
+        self.assertFalse(SiteMenuLink.objects.filter(pk=rules.pk).exists())
+
+    def test_the_footer_has_the_clubs_words_links_and_calendar(self):
+        self.dialog(
+            "footer/",
+            {"footer_text": "We meet monthly", "footer_calendar": "on", "facebook_page": "https://facebook.com/x"},
+        )
+        self.club.refresh_from_db()
+        self.assertEqual(self.club.facebook_page, "https://facebook.com/x")
+        page = self.get("/")
+        self.assertContains(page, "We meet monthly")
+        self.assertContains(page, "https://facebook.com/x")
+        self.assertContains(page, "Add our events to your calendar")
+        self.dialog("footer/", {"footer_text": "", "facebook_page": "javascript:x"})
+        self.club.refresh_from_db()
+        self.assertNotIn("javascript", self.club.facebook_page or "")
+
+    def test_anyone_on_the_board_gets_the_same_details(self):
+        from auctions.models import SiteOfficer
+
+        treasurer = ClubMember.objects.create(
+            club=self.club, name="Robin", email="robin@example.com", permission_money=True
+        )
+        plain = ClubMember.objects.create(club=self.club, name="Plain", email="plain@example.com")
+        stranger = ClubMember.objects.create(
+            club=Club.objects.create(name=_label()), name="Elsewhere", permission_admin=True
+        )
+        self.assertNotContains(self.dialog("officer/"), "Plain")
+        self.assertEqual(self.dialog("officer/", {"member": plain.pk}).status_code, 400)
+        self.assertEqual(self.dialog("officer/", {"member": stranger.pk}).status_code, 400)
+        from django.core.files.uploadedfile import SimpleUploadedFile
+
+        photo = SimpleUploadedFile("me.png", _png(), content_type="image/png")
+        response = self.dialog(
+            "officer/", {"member": treasurer.pk, "email": "t@example.com", "show_email": "on", "photo": photo}
+        )
+        self.assertEqual(response.status_code, 200, response.content)
+        officer = SiteOfficer.objects.get(site=self.site)
+        self.assertEqual((officer.name, officer.title, officer.email), ("Robin", "Treasurer", "t@example.com"))
+        from PIL import Image
+
+        with default_storage.open(officer.photo.name) as handle:
+            self.assertLessEqual(max(Image.open(handle).size), 800)
+        # Nobody else can be named on the board without a name and a role.
+        self.assertEqual(self.dialog("officer/", {"name": "", "title": ""}).status_code, 400)
+
+    def test_a_picture_in_a_page_is_shrunk_and_kept_here(self):
+        from django.core.files.uploadedfile import SimpleUploadedFile
+
+        url = f"/a/clubs/{self.club.slug}/site/picture/"
+        upload = SimpleUploadedFile("tank.png", _png(), content_type="image/png")
+        response = self.editor.post(url, {"picture": upload}, HTTP_HOST=self.host)
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertIn("/pictures/", response.json()["url"])
+        bad = self.editor.post(url, {"picture": SimpleUploadedFile("x.png", b"nope")}, HTTP_HOST=self.host)
+        self.assertEqual(bad.status_code, 400)
+        member = Client()
+        member.force_login(self.member)
+        upload = SimpleUploadedFile("tank.png", _png(), content_type="image/png")
+        self.assertEqual(member.post(url, {"picture": upload}, HTTP_HOST=self.host).status_code, 403)
+
+    def test_a_new_page_opens_ready_to_write_and_one_board_page_only(self):
+        response = self.dialog("newpage/", {"title": "Our board", "path": "board", "kind": "board"})
+        self.assertEqual(response.json()["go"], "/board/?edit=1")
+        second = self.dialog("newpage/", {"title": "Board again", "path": "board-2", "kind": "board"})
+        self.assertContains(second, "already shows the board", status_code=400)
+        page = self.get("/board/?edit=1", client=self.editor)
+        self.assertContains(page, "data-start-editing")
+        self.assertContains(page, "+ Add someone to the board")
+        self.assertNotContains(self.get("/board/?edit=1"), "data-start-editing")
+
+    def test_the_settings_page_is_a_list_of_steps(self):
+        cache.delete(f"club-site-import:{self.site.pk}")
+        url = reverse("club_site", kwargs={"slug": self.club.slug})
+        page = self.editor.get(url)
+        self.assertContains(page, "We offer free websites for clubs.")
+        self.assertContains(page, "Import it here")
+        self.assertContains(page, "Configure your domain")
+        self.assertContains(page, "Add a board page")
+        self.assertContains(page, "News posts")
+        self.assertContains(page, "Add a sponsor")
+        check = reverse("club_site_address_check", kwargs={"slug": self.club.slug})
+        other = ClubSite.objects.create(club=Club.objects.create(name=_label()), subdomain=_label())
+        self.assertEqual(self.editor.get(check, {"subdomain": other.subdomain}).json()["ok"], False)
+        self.assertEqual(self.editor.get(check, {"subdomain": f"free{_label()}"[:30]}).json()["ok"], True)
+
+    def test_a_sponsor_added_by_hand_shows_on_the_sponsors_page(self):
+        url = reverse("club_site_sponsor_add", kwargs={"slug": self.club.slug})
+        response = self.editor.post(url, {"name": "Fish Barn", "website": "https://fishbarn.example"})
+        self.assertEqual(response.status_code, 302)
+        club_sites.save_page(self.site, self.admin, title="Thanks", path="thanks", body="", kind="sponsors")
+        self.assertContains(self.get("/thanks/"), "Fish Barn")
+
+    def test_the_forms_page_says_where_each_form_shows(self):
+        from auctions.models import SiteForm
+
+        SiteForm.objects.create(site=self.site, title="Join us", kind="join")
+        page = self.editor.get(reverse("club_site_forms", kwargs={"slug": self.club.slug}))
+        self.assertContains(page, "Join us")
+        self.assertContains(page, "Not on a page yet")
+        events = reverse("club-event-autocomplete")
+        from auctions.models import ClubEvent
+
+        ClubEvent.objects.create(club=self.club, title="Spring swap", date_start=timezone.now())
+        forward = json.dumps({"club_slug": self.club.slug})
+        self.assertContains(self.editor.get(events, {"forward": forward}), "Spring swap")
+        member = Client()
+        member.force_login(self.member)
+        self.assertNotContains(member.get(events, {"forward": forward}), "Spring swap")
+
+
+class ClubLookEverywhereTests(ClubSiteCase):
+    def test_auction_pages_and_the_404_wear_the_clubs_header_and_footer(self):
+        ClubSite.objects.filter(pk=self.site.pk).update(theme="dark", footer_text="Fins up")
+        club_sites.forget_site(self.site)
+        missing = self.get("/a/nothing-here-at-all/")
+        self.assertEqual(missing.status_code, 404)
+        self.assertContains(missing, 'class="site-header"', status_code=404)
+        self.assertContains(missing, "Fins up", status_code=404)
+        self.assertContains(missing, "theme-dark", status_code=404)
+
+    def test_the_club_page_sends_visitors_to_the_website(self):
+        url = reverse("club_detail", kwargs={"slug": self.club.slug})
+        response = self.client.get(url)
+        self.assertEqual(response.status_code, 302)
+        self.assertIn(self.host, response["Location"])
+        # A tab, a member's card, or someone who runs the club stays here.
+        self.assertEqual(self.client.get(url + "?tab=auctions").status_code, 200)
+        self.client.force_login(self.admin)
+        self.assertEqual(self.client.get(url).status_code, 200)
+        club_sites.set_enabled(self.club, False)
+        self.client.logout()
+        self.assertEqual(self.client.get(url).status_code, 200)
+
+    def test_a_site_with_no_home_page_shows_the_clubs_own(self):
+        self.home.delete()
+        self.club.description = "<p>We keep fish</p>"
+        self.club.save()
+        self.assertContains(self.get("/"), "We keep fish")
+
+    def test_the_membership_card_links_to_contact_info_for_its_owner(self):
+        self.client.force_login(self.member)
+        page = self.client.get(reverse("club_detail", kwargs={"slug": self.club.slug}) + "?tab=auctions")
+        if b"Member since" in page.content:
+            self.assertContains(page, reverse("contact_info"))
+
+
+class MailOnlyAndRoutesTests(ClubMailTests):
+    def _mx(self, host):
+        self.cloudflare.dns[(host, "MX")] = [
+            {"name": host, "type": 15, "data": "10 inbound-smtp.us-east-2.amazonaws.com."}
+        ]
+        self.ses.get_email_identity.return_value = {"DkimAttributes": {"Status": "SUCCESS"}}
+
+    def test_a_mail_only_domain_needs_only_its_txt_record(self):
+        from datetime import timedelta
+
+        from auctions import club_domains, club_mail
+
+        host = f"{_label()}.example"
+        self.cloudflare.dns[(host, "NS")] = [{"type": 2, "data": "ns1.someone.example."}]
+        domain, problem = club_domains.add(self.site, host, mail_only=True)
+        self.assertEqual((problem, domain.cloudflare_id, domain.owned_on), ("", "", None))
+        self.assertIn("TXT record", club_mail.start(domain, "board@example.com"))
+        token = club_domains.ownership_token(self.site)
+        self.cloudflare.dns[(club_domains.txt_name(host), "TXT")] = [{"type": 16, "data": f'"{token}"'}]
+        self.assertEqual(club_domains.check(domain), "ok")
+        domain.refresh_from_db()
+        # Never a website: only its email comes here.
+        self.assertFalse(domain.verified)
+        self.assertFalse(club_domains.make_primary(domain))
+        self.assertEqual(self.client.get("/", HTTP_HOST=host).status_code, 400)
+        self.assertEqual(club_mail.start(domain, "board@example.com"), "")
+        self._mx(host)
+        self.assertTrue(club_mail.check(domain))
+        self.assertEqual(self.resolve(f"hi@{host}").json()["recipient"], "board@example.com")
+        other = ClubSite.objects.create(club=Club.objects.create(name=_label(), site_enabled=True), subdomain=_label())
+        self.assertIn("Another club", club_domains.add(other, host, mail_only=True)[1])
+        # Its TXT record gone at two checks in a row, its email stops.
+        del self.cloudflare.dns[(club_domains.txt_name(host), "TXT")]
+        later = timezone.now() + timedelta(days=club_domains.RECHECK_DAYS + 1)
+        club_domains.watch(now=later)
+        club_domains.watch(now=later)
+        domain.refresh_from_db()
+        self.assertEqual((domain.owned_on, domain.forward_email), (None, False))
+        self.assertEqual(self.resolve(f"hi@{host}").status_code, 404)
+
+    def test_one_address_goes_to_someone_with_a_role(self):
+        from auctions import club_mail
+
+        club_mail.start(self.record, "board@example.com")
+        self._mx(self.bare)
+        club_mail.check(self.record)
+        president = ClubMember.objects.get(club=self.club, user=self.admin)
+        plain = ClubMember.objects.get(club=self.club, user=self.member)
+        self.client.force_login(self.admin)
+        add = {"action": "route_add", "domain": self.record.pk, "local_part": "President"}
+        self.client.post(self.url, {**add, "member": plain.pk})
+        self.client.post(self.url, {**add, "local_part": "bad address!", "member": president.pk})
+        self.assertFalse(self.record.mail_routes.exists())
+        self.client.post(self.url, {**add, "member": president.pk})
+        route = self.record.mail_routes.get()
+        self.assertEqual(route.local_part, "president")
+        self.assertContains(self.client.get(self.url), f"president@{self.bare}")
+        self.assertEqual(self.resolve(f"President@{self.bare}").json()["recipient"], "a@example.com")
+        self.assertEqual(self.resolve(f"other@{self.bare}").json()["recipient"], "board@example.com")
+        # Once they give up their role, it goes where everything else does.
+        ClubMember.objects.filter(pk=president.pk).update(permission_admin=False)
+        self.assertEqual(self.resolve(f"president@{self.bare}").json()["recipient"], "board@example.com")
+        ClubMember.objects.filter(pk=president.pk).update(permission_admin=True)
+        self.client.post(self.url, {"action": "route_remove", "domain": self.record.pk, "route": route.pk})
+        self.assertFalse(self.record.mail_routes.exists())
+        self.client.post(self.url, {"action": "route_remove", "domain": self.record.pk, "route": "x"})

@@ -3509,8 +3509,6 @@ class ClubSiteDomain(models.Model):
     #: and owned once its ``_club-site`` TXT record is there (``owned_on``) rather than by pointing here.
     mail_only = models.BooleanField(default=False)
     owned_on = models.DateTimeField(null=True, blank=True)
-    #: The club's mail goes out from this domain once SES can sign for it where this site sends from.
-    send_ready = models.BooleanField(default=False)
 
     def __str__(self):
         return self.hostname

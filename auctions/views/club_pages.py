@@ -86,7 +86,26 @@ class ClubDetailView(ClubViewMixin, TemplateView):
 
     def dispatch(self, request, *args, **kwargs):
         self.get_club(kwargs.get("slug", ""))
+        moved = self._website_instead(request, kwargs)
+        if moved:
+            return redirect(moved)
         return super().dispatch(request, *args, **kwargs)
+
+    def _website_instead(self, request, kwargs):
+        """A club with its own website shows that instead of this page, to everyone but those who run it
+        (they come here for the club's tools). A link to a tab or a member's card goes on working."""
+        from auctions import club_sites
+
+        if (
+            not self.club.site_enabled
+            or getattr(request, "club_site", None)
+            or getattr(request, "is_mobile_app", False)
+        ):
+            return ""
+        if kwargs.get("tab") or request.GET or self.club_sidebar_can_view:
+            return ""
+        site = club_sites.site_for_club(self.club, create=False)
+        return club_sites.site_url(site) if site else ""
 
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)

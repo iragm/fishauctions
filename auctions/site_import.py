@@ -675,7 +675,9 @@ def failed_files(site) -> list[dict]:
 
     return [
         {"name": _file_name(url), "url": url}
-        for url in SiteMedia.objects.filter(site=site, failed=True).order_by("pk").values_list("source_url", flat=True)[:50]
+        for url in SiteMedia.objects.filter(site=site, failed=True)
+        .order_by("pk")
+        .values_list("source_url", flat=True)[:50]
     ]
 
 

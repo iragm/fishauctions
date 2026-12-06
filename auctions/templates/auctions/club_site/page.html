@@ -4,9 +4,9 @@
 {% if not page.published %}<p class="site-draft">This is a draft. Only you and the website's other editors can see it.</p>{% endif %}
 {% if page.path %}<h1 data-edit-title>{{ page.title }}</h1>{% elif can_edit %}<h1 data-edit-title class="site-edit-only">{{ page.title }}</h1>{% endif %}
 <div class="site-body" data-edit-body{% if inline_url %} data-save-url="{{ inline_url }}"{% endif %}>{{ body|safe }}</div>
-{% if current_auction or coming_up %}
+{% if current_auction or coming_up or join_url %}
 <section class="site-coming-up" aria-label="Coming up">
-  {% if current_auction %}<p><a class="site-button" href="{{ current_auction.get_absolute_url }}">{{ current_auction.title }}</a></p>{% endif %}
+  {% if current_auction or join_url %}<p>{% if current_auction %}<a class="site-button" href="{{ current_auction.get_absolute_url }}">{{ current_auction.title }}</a> {% endif %}{% if join_url %}<a class="site-button site-button-plain" href="{{ join_url }}">Join the club</a>{% endif %}</p>{% endif %}
   {% if coming_up %}<h2>Coming up</h2>
   <ul class="site-list">
     {% for event, url in coming_up %}<li>{% if url %}<a href="{{ url }}">{{ event.title }}</a>{% else %}{{ event.title }}{% endif %} <span class="site-muted">{{ event.date_start|date:"l, F j, g:i A" }}{% if event.location %} &middot; {{ event.location }}{% endif %}</span>{% if event.cancelled %} <strong>Cancelled</strong>{% endif %}</li>{% endfor %}

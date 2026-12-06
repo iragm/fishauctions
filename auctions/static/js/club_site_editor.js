@@ -3,6 +3,7 @@
  *
  * - A new page's address is suggested from its title when the address is still blank.
  * - The theme picker's little pages take the colours as they're picked.
+ * - The website's address is checked against other clubs' as it's typed (ClubSiteAddressCheckView).
  */
 (function () {
   function slug(text) {
@@ -48,5 +49,28 @@
     }
     [primary, accent].forEach(function (input) { if (input) { input.addEventListener('input', paint); } });
     paint();
+
+    var address = document.querySelector('[data-address-check]');
+    if (address) {
+      var note = document.createElement('div');
+      note.className = 'small';
+      note.setAttribute('role', 'status');
+      address.insertAdjacentElement('afterend', note);
+      var timer = null;
+      var asked = 0;
+      address.addEventListener('input', function () {
+        clearTimeout(timer);
+        note.textContent = '';
+        timer = setTimeout(function () {
+          var mine = ++asked;
+          var url = address.getAttribute('data-address-check') + '?subdomain=' + encodeURIComponent(address.value);
+          fetch(url, { credentials: 'same-origin' }).then(function (response) { return response.json(); }).then(function (data) {
+            if (mine !== asked) { return; }
+            note.className = 'small ' + (data.ok ? 'text-success' : 'text-danger');
+            note.textContent = data.ok ? data.address + ' is free.' : data.problem;
+          }).catch(function () {});
+        }, 400);
+      });
+    }
   });
 })();

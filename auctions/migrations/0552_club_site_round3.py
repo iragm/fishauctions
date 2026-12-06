@@ -3,7 +3,6 @@
 import django.db.models.deletion
 from django.db import migrations, models
 
-
 # The five looks become three, named for what they look like.
 OLD_THEMES = {"classic": "light", "modern": "light", "bold": "light", "nature": "light", "minimal": "light_plain"}
 
@@ -15,68 +14,95 @@ def three_themes(apps, schema_editor):
 
 
 class Migration(migrations.Migration):
-
     dependencies = [
-        ('auctions', '0551_club_site_editing'),
+        ("auctions", "0551_club_site_editing"),
     ]
 
     operations = [
         migrations.AddField(
-            model_name='clubsite',
-            name='footer_calendar',
+            model_name="clubsite",
+            name="footer_calendar",
             field=models.BooleanField(default=True),
         ),
         migrations.AddField(
-            model_name='clubsite',
-            name='footer_text',
-            field=models.CharField(blank=True, default='', max_length=500),
+            model_name="clubsite",
+            name="footer_text",
+            field=models.CharField(blank=True, default="", max_length=500),
         ),
         migrations.AddField(
-            model_name='clubsitedomain',
-            name='mail_only',
+            model_name="clubsitedomain",
+            name="mail_only",
             field=models.BooleanField(default=False),
         ),
         migrations.AddField(
-            model_name='clubsitedomain',
-            name='owned_on',
+            model_name="clubsitedomain",
+            name="owned_on",
             field=models.DateTimeField(blank=True, null=True),
         ),
         migrations.AddField(
-            model_name='clubsitedomain',
-            name='send_ready',
-            field=models.BooleanField(default=False),
-        ),
-        migrations.AddField(
-            model_name='sitemenulink',
-            name='place',
-            field=models.CharField(choices=[('menu', 'Menu'), ('footer', 'Footer')], default='menu', max_length=10),
+            model_name="sitemenulink",
+            name="place",
+            field=models.CharField(choices=[("menu", "Menu"), ("footer", "Footer")], default="menu", max_length=10),
         ),
         migrations.AlterField(
-            model_name='clubsite',
-            name='home_announcements',
+            model_name="clubsite",
+            name="home_announcements",
             field=models.PositiveSmallIntegerField(default=1),
         ),
         migrations.AlterField(
-            model_name='clubsite',
-            name='theme',
-            field=models.CharField(choices=[('light', 'Light with a coloured header'), ('light_plain', 'Light with a white header'), ('dark', 'Dark')], default='light', max_length=20),
+            model_name="clubsite",
+            name="theme",
+            field=models.CharField(
+                choices=[
+                    ("light", "Light with a coloured header"),
+                    ("light_plain", "Light with a white header"),
+                    ("dark", "Dark"),
+                ],
+                default="light",
+                max_length=20,
+            ),
         ),
         migrations.AlterField(
-            model_name='sitepage',
-            name='kind',
-            field=models.CharField(choices=[('page', 'None'), ('news', 'News posts'), ('events', 'Events'), ('board', 'Board'), ('sponsors', 'Sponsors'), ('bap', 'Breeder awards')], default='page', max_length=20),
+            model_name="sitepage",
+            name="kind",
+            field=models.CharField(
+                choices=[
+                    ("page", "None"),
+                    ("news", "News posts"),
+                    ("events", "Events"),
+                    ("board", "Board"),
+                    ("sponsors", "Sponsors"),
+                    ("bap", "Breeder awards"),
+                ],
+                default="page",
+                max_length=20,
+            ),
         ),
         migrations.CreateModel(
-            name='ClubMailRoute',
+            name="ClubMailRoute",
             fields=[
-                ('id', models.AutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
-                ('local_part', models.CharField(max_length=64)),
-                ('domain', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, related_name='mail_routes', to='auctions.clubsitedomain')),
-                ('member', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, related_name='mail_routes', to='auctions.clubmember')),
+                ("id", models.AutoField(auto_created=True, primary_key=True, serialize=False, verbose_name="ID")),
+                ("local_part", models.CharField(max_length=64)),
+                (
+                    "domain",
+                    models.ForeignKey(
+                        on_delete=django.db.models.deletion.CASCADE,
+                        related_name="mail_routes",
+                        to="auctions.clubsitedomain",
+                    ),
+                ),
+                (
+                    "member",
+                    models.ForeignKey(
+                        on_delete=django.db.models.deletion.CASCADE,
+                        related_name="mail_routes",
+                        to="auctions.clubmember",
+                    ),
+                ),
             ],
             options={
-                'ordering': ('local_part',),
-                'unique_together': {('domain', 'local_part')},
+                "ordering": ("local_part",),
+                "unique_together": {("domain", "local_part")},
             },
         ),
         migrations.RunPython(three_themes, migrations.RunPython.noop),

@@ -268,9 +268,9 @@ def provider_for(servers) -> tuple[str, bool | None]:
     return "", None
 
 
-def steps(site, hostname: str) -> dict:
+def steps(site, hostname: str, mail_only: bool = False) -> dict:
     """What to add at the club's DNS host for ``hostname``: the records, the host, and a line for a bare domain."""
-    key = f"club-domain-steps:{site.pk}:{hostname}"
+    key = f"club-domain-steps:{site.pk}:{hostname}:{int(mail_only)}"
     found = cache.get(key)
     if found:
         return found
@@ -291,6 +291,8 @@ def steps(site, hostname: str) -> dict:
     elif provider == "Cloudflare":
         note = "Set it to DNS only (grey cloud)."
     proof = {"type": "TXT", "name": txt_name(hostname)[: -len(zone) - 1], "value": ownership_token(site)}
+    if mail_only:
+        point, note = None, ""
     records = [point, proof] if point else [proof]
     page = DNS_PAGES.get(provider, "")
     found = {
@@ -305,9 +307,14 @@ def steps(site, hostname: str) -> dict:
     return found
 
 
-def steps_text(hostname: str, found: dict) -> str:
+def steps_text(hostname: str, found: dict, mail_only: bool = False) -> str:
     """The steps as plain text, to send to whoever looks after the club's domain."""
-    lines = [f"Please point {hostname} at our club's new website."]
+    first = (
+        f"Please set up {hostname} for our club's email."
+        if mail_only
+        else f"Please point {hostname} at our club's new website."
+    )
+    lines = [first]
     if found.get("provider"):
         lines.append(f"Its DNS is at {found['provider']}.")
     if found.get("dns_url"):
@@ -322,8 +329,11 @@ def steps_text(hostname: str, found: dict) -> str:
 # ------------------------------------------------------------------------------------------------ the club's domains
 
 
-def add(site, raw: str):
+def add(site, raw: str, mail_only: bool = False):
     """``(domain, problem)``: a new pending domain for the site, registered with Cloudflare.
+
+    A ``mail_only`` domain is only for the club's email: its website stays wherever it is, so it isn't
+    registered with Cloudflare and is owned once its TXT record is there.
 
     A domain another club added but never proved is taken over: proof is a TXT record only the
     domain's owner can set, so an unproven claim holds nothing worth keeping, and keeping it would let
@@ -335,21 +345,24 @@ def add(site, raw: str):
     hostname, problem = club_sites.normalize_hostname(raw)
     if problem:
         return None, problem
-    if not enabled():
+    from . import club_mail
+
+    if mail_only and not club_mail.enabled():
+        return None, "Club email isn't set up on this site yet."
+    if not mail_only and not enabled():
         return None, "Club domains aren't set up on this site yet."
     existing = ClubSiteDomain.objects.filter(hostname=hostname).first()
     if existing and existing.site_id == site.pk:
         return existing, ""
-    if existing and existing.verified:
-        return None, "Another club's website already uses that domain."
+    if existing and (existing.verified or existing.owned_on):
+        return None, "Another club already uses that domain."
     if site.domains.count() >= MAX_DOMAINS:
         return None, f"A website can have {MAX_DOMAINS} domains. Remove one first."
     if existing:
-        from . import club_mail
-
         mail_hostname = existing.mail_hostname
-        claimed = ClubSiteDomain.objects.filter(pk=existing.pk, verified=False).update(
+        claimed = ClubSiteDomain.objects.filter(pk=existing.pk, verified=False, owned_on__isnull=True).update(
             site=site,
+            mail_only=mail_only,
             is_primary=False,
             problem="",
             checked_on=None,
@@ -361,16 +374,20 @@ def add(site, raw: str):
             mail_ready=False,
         )
         if not claimed:
-            return None, "Another club's website already uses that domain."
+            return None, "Another club already uses that domain."
         # The last club's forwarding goes with it, and so does what SES held for it.
+        existing.mail_routes.all().delete()
         club_mail.forget(mail_hostname)
         existing.refresh_from_db()
         return existing, ""
     try:
         with transaction.atomic():
-            domain = ClubSiteDomain.objects.create(site=site, hostname=hostname, is_primary=False)
+            domain = ClubSiteDomain.objects.create(site=site, hostname=hostname, is_primary=False, mail_only=mail_only)
     except IntegrityError:
-        return None, "Another club's website already uses that domain."
+        return None, "Another club already uses that domain."
+    if mail_only:
+        check(domain)
+        return domain, ""
     cloudflare_id, problem = _create(hostname)
     if problem:
         domain.delete()
@@ -422,6 +439,8 @@ def check(domain) -> str:
     """
     from . import club_sites
 
+    if domain.mail_only:
+        return _check_owned(domain)
     if not enabled():
         return "unknown"
     if not domain.cloudflare_id:
@@ -467,6 +486,34 @@ def check(domain) -> str:
         _main_if_none(domain.site)
         domain.refresh_from_db(fields=["is_primary"])
     return "failed" if problem else "ok"
+
+
+def _check_owned(domain) -> str:
+    """A mail-only domain: whether its TXT record still says it's the club's. Saved as ``owned_on``."""
+    proven = owns(domain.site, domain.hostname)
+    if proven is None:
+        return "unknown"
+    now = timezone.now()
+    domain.checked_on = now
+    domain.problem = "" if proven else f"The TXT record at {txt_name(domain.hostname)} is missing."
+    fields = ["checked_on", "problem"]
+    if proven:
+        domain.owned_on = now
+        fields.append("owned_on")
+    domain.save(update_fields=fields)
+    return "ok" if proven else "failed"
+
+
+def disown(domain) -> None:
+    """A mail-only domain whose TXT record is gone: its email stops coming here."""
+    from . import club_mail
+
+    # verified_on is when it last worked, which the watch counts its month from.
+    domain.verified_on = domain.owned_on
+    domain.owned_on = None
+    domain.save(update_fields=["owned_on", "verified_on"])
+    if domain.forward_email:
+        club_mail.stop(domain)
 
 
 def unverify(domain) -> None:
@@ -557,6 +604,22 @@ def _watch_one(domain, now, counts) -> None:
 
     if domain.forward_email:
         club_mail.check(domain)
+    if domain.mail_only and domain.owned_on:
+        due = domain.problem or domain.checked_on is None or now - domain.checked_on > timedelta(days=RECHECK_DAYS)
+        if not due:
+            return
+        had_problem = bool(domain.problem)
+        outcome = check(domain)
+        counts["checked"] += 1
+        if outcome == "failed" and had_problem:
+            disown(domain)
+            counts["unverified"] += 1
+            _email(
+                domain,
+                f"Email to {domain.hostname} no longer comes to your club",
+                [f"{domain.problem} Without it, we can't tell the domain is still the club's, so its email stopped."],
+            )
+        return
     if domain.verified:
         due = domain.problem or domain.checked_on is None or now - domain.checked_on > timedelta(days=RECHECK_DAYS)
         if not due:
@@ -593,10 +656,14 @@ def _watch_one(domain, now, counts) -> None:
         and now - domain.created_on > timedelta(days=NUDGE_AFTER_DAYS)
         and _due_an_email(domain, now)
     ):
-        found = steps(domain.site, domain.hostname)
+        found = steps(domain.site, domain.hostname, domain.mail_only)
         _email(
             domain,
-            f"{domain.hostname} isn't pointing to your club's website yet",
-            [steps_text(domain.hostname, found), "", f"Without it, it's removed after {FORGET_DAYS} days."],
+            f"{domain.hostname} isn't set up for your club yet",
+            [
+                steps_text(domain.hostname, found, domain.mail_only),
+                "",
+                f"Without it, it's removed after {FORGET_DAYS} days.",
+            ],
         )
         counts["nudged"] += 1

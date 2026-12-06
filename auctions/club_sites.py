@@ -580,7 +580,10 @@ def leaderboards(club) -> list[dict]:
         boards += [("Culture awards", "culture_points"), ("Culture awards this year", "culture_points_ytd")]
     found = []
     for title, field in boards:
-        rows = [(rank, member.display_name, getattr(member, field)) for rank, member, _me in _bap_leaderboard(club, field, None)]
+        rows = [
+            (rank, member.display_name, getattr(member, field))
+            for rank, member, _me in _bap_leaderboard(club, field, None)
+        ]
         if rows:
             found.append({"title": title, "rows": rows})
     return found
@@ -588,6 +591,8 @@ def leaderboards(club) -> list[dict]:
 
 def home_extras(site) -> dict:
     """What every club's home page shows under its own text: what's coming up and the current auction."""
+    from django.urls import reverse
+
     from . import club_events
 
     club = site.club
@@ -597,6 +602,8 @@ def home_extras(site) -> dict:
     return {
         "coming_up": [(event, f"{base}{event.pk}/" if base else "") for event in upcoming],
         "current_auction": current_auction(club),
+        # The club page's Join, for a club that takes members here.
+        "join_url": reverse("club_detail", kwargs={"slug": club.slug}) if club.enable_membership else "",
     }
 
 
@@ -607,6 +614,10 @@ def current_auction(club):
 
     from .models import Auction
 
+    pinned = club.current_auction
+    if pinned and not pinned.is_deleted and pinned.promote_this_auction and not pinned.pretty_much_over:
+        # The one the club made current on its club page.
+        return pinned
     auctions = Auction.objects.filter(club=club, is_deleted=False, promote_this_auction=True)
     live = auctions.filter(Q(date_end__isnull=True) | Q(date_end__gte=timezone.now())).order_by("date_start")
     return live.first() or auctions.order_by("-date_start").first()
@@ -748,49 +759,6 @@ PERMISSION_ROLES = (
 )
 
 
-def board_candidates(site) -> list[dict]:
-    """Members with any club permission, each with whether they're on the board page now."""
-    from django.db.models import Q
-
-    from .models import ClubMember
-
-    any_permission = Q()
-    for flag, _role in PERMISSION_ROLES:
-        any_permission |= Q(**{flag: True})
-    shown = dict(site.officers.filter(member__isnull=False).values_list("member_id", "pk"))
-    rows = []
-    for member in ClubMember.objects.filter(any_permission, club=site.club, is_deleted=False).order_by("name"):
-        role = next((label for flag, label in PERMISSION_ROLES if getattr(member, flag)), "")
-        rows.append({"member": member, "role": role, "officer": shown.get(member.pk)})
-    return rows
-
-
-def holds_a_permission(member) -> bool:
-    """Whether a member is one ``board_candidates`` offers: only they may be put on the board by a click."""
-    return any(getattr(member, flag) for flag, _role in PERMISSION_ROLES)
-
-
-@transaction.atomic
-def show_on_board(site, member, shown: bool):
-    """Add a member with a club permission to the board page, or take them off. Returns the row, or None."""
-    from .models import ClubSite, SiteOfficer
-
-    # One at a time per site, so a double click can't add the same person twice.
-    ClubSite.objects.select_for_update().filter(pk=site.pk).first()
-    existing = site.officers.filter(member=member).first()
-    if not shown:
-        if existing:
-            existing.delete()
-        return None
-    if existing:
-        return existing
-    role = next((label for flag, label in PERMISSION_ROLES if getattr(member, flag)), "")
-    position = (site.officers.order_by("-order").values_list("order", flat=True).first() or 0) + 1
-    return SiteOfficer.objects.create(
-        site=site, member=member, name=(member.name or "Club member")[:100], title=role, order=position
-    )
-
-
 def menu(site, user=None):
     """The site's menu: its pages and its links, in one order, as ``(label, url)``."""
     items = [
@@ -918,10 +886,11 @@ def shrink_picture(data: bytes, max_side: int = PICTURE_MAX_SIDE, keep: str = ""
 
 def shrink_upload(upload, max_side: int = PICTURE_MAX_SIDE):
     """An uploaded picture shrunk and re-saved, as a file a model's ImageField can take; else as it was."""
-    from django.core.files.base import ContentFile
-    from django.core.files.uploadedfile import UploadedFile
+    from django.core.files.base import ContentFile, File
+    from django.db.models.fields.files import FieldFile
 
-    if not isinstance(upload, UploadedFile):
+    # A file already saved (the form left unchanged) or nothing at all stays as it is.
+    if not isinstance(upload, File) or isinstance(upload, FieldFile):
         return upload
     upload.seek(0)
     shrunk = shrink_picture(upload.read(), max_side)
@@ -993,9 +962,7 @@ def calendar_links(site) -> dict:
 
     if not site.footer_calendar:
         return {}
-    ical = main_site_url(
-        reverse("club_events_ical", kwargs={"slug": site.club.url_key}, urlconf=settings.ROOT_URLCONF)
-    )
+    ical = main_site_url(reverse("club_events_ical", kwargs={"slug": site.club.url_key}, urlconf=settings.ROOT_URLCONF))
     return {
         "subscribe": re.sub(r"^https?://", "webcal://", ical),
         "google": "https://calendar.google.com/calendar/r?cid=" + quote_plus(ical),
@@ -1030,9 +997,7 @@ def chrome(request, site, can_edit: bool = False) -> dict:
                 "menu_order_url": reverse("club_site_order", kwargs={"slug": slug, "what": "menu"}),
                 "footer_order_url": reverse("club_site_order", kwargs={"slug": slug, "what": "footer"}),
                 "board_order_url": reverse("club_site_order", kwargs={"slug": slug, "what": "board"}),
-                "dialog_url": reverse("club_site_dialog", kwargs={"slug": slug, "what": "WHAT"}).replace(
-                    "WHAT/", ""
-                ),
+                "dialog_url": reverse("club_site_dialog", kwargs={"slug": slug, "what": "WHAT"}).replace("WHAT/", ""),
                 "picture_url": reverse("club_site_picture", kwargs={"slug": slug}),
             }
         )

@@ -12,6 +12,7 @@ import json
 import secrets
 from urllib.parse import urlencode
 
+from dal import autocomplete
 from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth import login, logout
@@ -49,7 +50,7 @@ from auctions.club_site_forms import (
     SponsorLogoForm,
 )
 from auctions.models import (
-    ClubMember,
+    ClubEvent,
     ClubSite,
     ClubSiteDomain,
     DonationVendor,
@@ -64,9 +65,9 @@ from auctions.models import (
 from auctions.services import club_managed_auctions_for, csv_cell, needs_email_reverification
 from auctions.views.base import (
     ClubViewMixin,
-    club_from_url,
     _get_or_create_membership_invoice,
     _membership_renewal_state,
+    club_from_url,
     safe_next_url,
 )
 
@@ -83,11 +84,11 @@ __all__ = [
     "ClubSitePageHistoryView",
     "ClubSitePageView",
     "ClubSiteView",
-    "ClubSiteBoardShowView",
     "ClubSiteInlineSaveView",
     "ClubSiteOrderView",
     "ClubSiteDialogView",
     "ClubSiteFormsView",
+    "ClubEventAutocomplete",
     "ClubSiteSponsorView",
     "ClubSiteImportProgressView",
     "ClubSiteAddressCheckView",
@@ -137,6 +138,9 @@ def club_site_page(request, path=""):
         target = "/a" + request.get_full_path()
         return HttpResponseRedirect(target, status=302 if request.method in ("GET", "HEAD") else 307)
     can_edit = club_sites.can_edit(request.user, site.club)
+    if page is None and not path and moved_to is None:
+        # No home page yet: the club's own one, with its events, auction and announcements and no words.
+        page = SitePage(site=site, path="", title=site.club.name, body=site.club.description or "", published=True)
     if page is None or (not page.published and not can_edit):
         raise Http404
     if page.members_only and not (can_edit or club_sites.is_member(site.club, request.user)):
@@ -163,9 +167,9 @@ def club_site_page(request, path=""):
         # Sanitised again on the way out, so a tighter rule reaches pages saved before it.
         "body": club_sites.clean_body(page.body),
         **club_sites.section(page, request.user),
-        "edit_url": _editor_url("club_site_page_edit", site, page.pk),
+        "edit_url": _editor_url("club_site_page_edit", site, page.pk) if page.pk else "",
         "inline_url": reverse("club_site_page_inline", kwargs={"slug": site.club.slug, "pk": page.pk})
-        if can_edit
+        if can_edit and page.pk
         else "",
         "announcements": club_sites.home_announcements(site) if not page.path else [],
         **(club_sites.home_extras(site) if not page.path else {}),
@@ -501,26 +505,25 @@ class ClubSiteView(_SiteEditorMixin, View):
         return club_sites.can_manage(self.request.user, self.club)
 
     def _page_context(self, form):
+        site_url = club_sites.site_url(self.site).rstrip("/")
+        pages = list(self.site.pages.all())
+        for page in pages:
+            page.edit_url = f"{site_url}{club_sites.page_url(page.path)}?edit=1"
+        board = next((page for page in pages if page.kind == SitePage.KIND_BOARD), None)
+        imported = bool(site_import.last_report(self.site)) or self.site.media.exclude(source_url="").exists()
         return self._context(
             can_manage=self._can_manage(),
             form=form,
-            pages=self.site.pages.all(),
+            pages=pages,
+            board_page=board,
             posts=self.site.posts.all()[:50],
-            officers=self.site.officers.all(),
-            links=self.site.menu_links.all(),
             site_forms=self.site.forms.all(),
             sponsors=club_sites.sponsors(self.club),
-            site_url=club_sites.site_url(self.site),
-            menu=self._menu(),
-            board_candidates=club_sites.board_candidates(self.site),
+            site_url=site_url + "/",
+            site_address=f"{self.site.subdomain}.{club_sites.site_domain()}",
+            own_domain=club_sites.primary_host(self.site),
+            imported=imported,
         )
-
-    def _menu(self):
-        """Everything in the menu, pages and links, in its order, for dragging into a new one."""
-        items = [(page.menu_order, page.title, f"page-{page.pk}") for page in self.site.pages.filter(show_in_menu=True)]
-        items += [(link.menu_order, link.label, f"link-{link.pk}") for link in self.site.menu_links.all()]
-        items.sort(key=lambda item: (item[0], item[1].lower()))
-        return [{"label": label, "key": key} for _order, label, key in items]
 
 
 class ClubSitePageView(_SiteEditorMixin, View):
@@ -531,7 +534,12 @@ class ClubSitePageView(_SiteEditorMixin, View):
 
     def get(self, request, slug, pk=None):
         page = self._page(pk)
-        form = SitePageForm(instance=page, site=self.site)
+        initial = {}
+        if page is None and request.GET.get("kind") in dict(SitePage.KIND_CHOICES):
+            initial = {"kind": request.GET["kind"], "title": dict(SitePage.KIND_CHOICES)[request.GET["kind"]]}
+            if initial["kind"] == SitePage.KIND_PAGE:
+                initial = {}
+        form = SitePageForm(instance=page, site=self.site, initial=initial)
         return render(request, "auctions/club_site/page_form.html", self._context(form=form, page=page))
 
     def post(self, request, slug, pk=None):
@@ -549,6 +557,10 @@ class ClubSitePageView(_SiteEditorMixin, View):
         except club_sites.PathTaken as taken:
             form.add_error("path", str(taken))
             return render(request, "auctions/club_site/page_form.html", self._context(form=form, page=page))
+        if page is None:
+            # A new page is written on the page itself, in the editor there.
+            site_url = club_sites.site_url(self.site).rstrip("/")
+            return redirect(f"{site_url}{club_sites.page_url(saved.path)}?edit=1")
         messages.success(request, f"Saved {saved.title}.")
         return redirect("club_site", slug=self.club.slug)
 
@@ -559,7 +571,7 @@ class ClubSitePageView(_SiteEditorMixin, View):
             page=page,
             title=data["title"],
             path=data["path"],
-            body=data["body"],
+            body=page.body if page else "",
             published=data["published"],
             members_only=data["members_only"],
             show_in_menu=data["show_in_menu"],
@@ -689,20 +701,6 @@ class ClubSiteOrderView(_SiteEditorMixin, View):
         return JsonResponse({"moved": moved})
 
 
-class ClubSiteBoardShowView(_SiteEditorMixin, View):
-    """Put a member who has a club permission on the board page, or take them off."""
-
-    def post(self, request, slug, member):
-        member = get_object_or_404(ClubMember, club=self.club, pk=member, is_deleted=False)
-        shown = request.POST.get("shown") == "1"
-        if shown and not club_sites.holds_a_permission(member):
-            # Only the members the list offers: otherwise any member's name could be put on the public
-            # page by number, by someone who may not see the member list.
-            raise Http404
-        club_sites.show_on_board(self.site, member, shown)
-        return redirect(f"{reverse('club_site', kwargs={'slug': self.club.slug})}#board")
-
-
 class ClubSiteInlineSaveView(_SiteEditorMixin, View):
     """A page's title and text, changed in place on the club's own site: JSON ``{"title", "body"}``."""
 
@@ -763,7 +761,11 @@ class ClubSiteDialogView(_SiteEditorMixin, View):
     def _render(self, request, what, item, form, status=200):
         place = request.GET.get("place") or (item.place if what == "link" and item else "menu")
         headings = {
-            "link": ("Change the link" if item else ("Add a link to the footer" if place == "footer" else "Add a link to the menu")),
+            "link": (
+                "Change the link"
+                if item
+                else ("Add a link to the footer" if place == "footer" else "Add a link to the menu")
+            ),
             "officer": "Change their details" if item else "Add someone to the board",
             "footer": "The footer",
             "page": "Page settings",
@@ -775,7 +777,9 @@ class ClubSiteDialogView(_SiteEditorMixin, View):
             "heading": headings[what],
             "action": request.path + query,
             "can_delete": bool(item),
-            "delete_label": {"link": "Delete the link", "officer": "Take them off", "page": "Delete the page"}.get(what, ""),
+            "delete_label": {"link": "Delete the link", "officer": "Take them off", "page": "Delete the page"}.get(
+                what, ""
+            ),
             "page_addresses": [
                 (page.title, club_sites.page_url(page.path)) for page in self.site.pages.filter(published=True)
             ]
@@ -809,7 +813,9 @@ class ClubSiteDialogView(_SiteEditorMixin, View):
                 place = "footer" if request.GET.get("place") == "footer" else "menu"
                 form.instance.place = place
                 form.instance.menu_order = (
-                    club_sites.next_footer_position(self.site) if place == "footer" else club_sites.next_menu_position(self.site)
+                    club_sites.next_footer_position(self.site)
+                    if place == "footer"
+                    else club_sites.next_menu_position(self.site)
                 )
             form.save()
             return ""
@@ -915,7 +921,7 @@ class ClubSiteFormView(_SiteEditorMixin, View):
         if item and request.POST.get("action") == "delete":
             item.delete()
             messages.success(request, f"Deleted {item.title} and its answers.")
-            return redirect("club_site", slug=self.club.slug)
+            return redirect("club_site_forms", slug=self.club.slug)
         form = SiteFormForm(request.POST, instance=item or SiteForm(site=self.site), site=self.site)
         questions = SiteFormFieldFormSet(request.POST, instance=form.instance)
         if not (form.is_valid() and questions.is_valid()):
@@ -1001,27 +1007,30 @@ class ClubSiteImportView(_SiteEditorMixin, View):
         problem = site_import.start(self.site, request.POST.get("source"), request.user)
         if problem:
             messages.error(request, problem)
-        else:
         return redirect("club_site_import", slug=self.club.slug)
 
 
 class ClubSiteDomainsView(_SiteEditorMixin, View):
-    """The club's own domains: add one, see what to set at its DNS host, check it, make it the main one."""
+    """Domain and email, under Setup: the club's own domains for its website or only its email, what to
+    set at the DNS host, and where email to each address goes."""
 
     club_editors_only = True
+    active_tab = "domain"
 
     def get(self, request, slug):
-        domains = list(self.site.domains.order_by("-is_primary", "pk"))
+        domains = list(self.site.domains.prefetch_related("mail_routes__member").order_by("-is_primary", "pk"))
         for domain in domains:
-            if not domain.verified and club_domains.enabled():
-                domain.steps = club_domains.steps(self.site, domain.hostname)
-                domain.steps_text = club_domains.steps_text(domain.hostname, domain.steps)
+            domain.usable = club_mail.usable(domain)
+            if not domain.usable and (club_domains.enabled() or domain.mail_only):
+                domain.steps = club_domains.steps(self.site, domain.hostname, domain.mail_only)
+                domain.steps_text = club_domains.steps_text(domain.hostname, domain.steps, domain.mail_only)
             if domain.forward_email and not domain.mail_ready:
                 domain.mail_steps = club_mail.steps(domain)
         context = self._context(
             domains=domains,
             ready=club_domains.enabled(),
             mail_ready=club_mail.enabled(),
+            route_members=club_mail.route_members(self.club),
             subdomain_url=f"{self.site.subdomain}.{club_sites.site_domain()}",
         )
         return render(request, "auctions/club_site/domains.html", context)
@@ -1029,7 +1038,9 @@ class ClubSiteDomainsView(_SiteEditorMixin, View):
     def post(self, request, slug):
         action = request.POST.get("action")
         if action == "add":
-            domain, problem = club_domains.add(self.site, request.POST.get("hostname"))
+            domain, problem = club_domains.add(
+                self.site, request.POST.get("hostname"), mail_only=request.POST.get("mail_only") == "1"
+            )
             if problem:
                 messages.error(request, problem)
             elif club_domains.check(domain) == "ok":
@@ -1051,6 +1062,14 @@ class ClubSiteDomainsView(_SiteEditorMixin, View):
                 messages.error(request, problem)
         elif action == "stop_forward":
             club_mail.stop(domain)
+        elif action == "route_add":
+            problem = club_mail.add_route(domain, request.POST.get("local_part"), request.POST.get("member"))
+            if problem:
+                messages.error(request, problem)
+        elif action == "route_remove":
+            route = request.POST.get("route") or ""
+            if route.isdigit():
+                domain.mail_routes.filter(pk=int(route)).delete()
         else:
             if domain.forward_email:
                 club_mail.check(domain)
@@ -1060,6 +1079,19 @@ class ClubSiteDomainsView(_SiteEditorMixin, View):
             elif outcome == "unknown":
                 messages.error(request, "Couldn't check just now. Try again in a minute.")
         return redirect("club_site_domains", slug=self.club.slug)
+
+
+class ClubEventAutocomplete(LoginRequiredMixin, autocomplete.Select2QuerySetView):
+    """The club's events, newest first, for a website form's event picker; its website editors only."""
+
+    def get_queryset(self):
+        club = club_from_url(self.forwarded.get("club_slug", ""))
+        if club is None or not club.site_enabled or not club_sites.can_edit(self.request.user, club):
+            return ClubEvent.objects.none()
+        events = ClubEvent.objects.filter(club=club, is_deleted=False).order_by("-date_start")
+        if self.q:
+            events = events.filter(title__icontains=self.q)
+        return events
 
 
 def club_current_auction(request, slug):
@@ -1087,7 +1119,9 @@ class ClubSiteFormsView(_SiteEditorMixin, View):
                 }
             )
         context = self._context(
-            rows=rows, can_manage=club_sites.can_manage(request.user, self.club), site_url=club_sites.site_url(self.site)
+            rows=rows,
+            can_manage=club_sites.can_manage(request.user, self.club),
+            site_url=club_sites.site_url(self.site),
         )
         return render(request, "auctions/club_site/forms.html", context)
 

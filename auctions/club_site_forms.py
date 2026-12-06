@@ -62,9 +62,19 @@ class ClubSiteForm(forms.ModelForm):
         super().__init__(*args, **kwargs)
         domain = club_sites.site_domain()
         self.fields["subdomain"].help_text = f".{domain}" if domain else ""
+        own = club_sites.primary_host(self.instance) if self.instance.pk else ""
+        if own:
+            self.fields["subdomain"].help_text += f" Most visitors will use {own} instead."
+        if self.instance.pk and can_manage:
+            from django.urls import reverse
+
+            self.fields["subdomain"].widget.attrs["data-address-check"] = reverse(
+                "club_site_address_check", kwargs={"slug": self.instance.club.slug}
+            )
         # Only the club's own editors move the site to a new address.
         self.fields["subdomain"].disabled = not can_manage
         self.fields["home_announcements"].help_text = "The latest ones you sent from Announcements; 0 for none."
+        self.fields["events_upcoming"].help_text = "On a page set to show events."
         self.fields["events_past"].help_text = "0 shows only what's coming up."
         self.helper = FormHelper()
         # The theme picker draws its own little pages; crispy would draw plain radio buttons instead.
@@ -147,7 +157,9 @@ class SitePageForm(forms.ModelForm):
         self.fields["title"].help_text = "The page's heading, and its name in the menu."
         self.fields["path"].required = False
         self.fields["path"].help_text = "The end of the page's web address. Blank for the home page."
-        self.fields["kind"].help_text = "Shown under your text and kept up to date for you, like your events or your board."
+        self.fields[
+            "kind"
+        ].help_text = "Shown under your text and kept up to date for you, like your events or your board."
         self.fields["kind"].required = False
         self.fields["published"].help_text = "Off keeps it a draft that only the website's editors can see."
         self.fields["members_only"].help_text = "Only signed-in club members can see it."
@@ -323,7 +335,9 @@ class SponsorForm(_SiteItemForm):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.fields["last_donated_on"].required = False
-        self.fields["last_donated_on"].help_text = f"They're thanked for {club_sites.SPONSOR_DAYS // 365} year after this."
+        self.fields[
+            "last_donated_on"
+        ].help_text = f"They're thanked for {club_sites.SPONSOR_DAYS // 365} year after this."
 
     def clean_website(self):
         raw = (self.cleaned_data.get("website") or "").strip()
@@ -363,13 +377,22 @@ class FooterForm(forms.Form):
     )
     footer_calendar = forms.BooleanField(label="Links to add our events to a calendar", required=False)
     facebook_page = forms.CharField(
-        label="Facebook", required=False, max_length=255, widget=forms.TextInput(attrs={"placeholder": "https://facebook.com/groups/ourclub"})
+        label="Facebook",
+        required=False,
+        max_length=255,
+        widget=forms.TextInput(attrs={"placeholder": "https://facebook.com/groups/ourclub"}),
     )
     discord_invite_link = forms.CharField(
-        label="Discord invite", required=False, max_length=255, widget=forms.TextInput(attrs={"placeholder": "https://discord.gg/..."})
+        label="Discord invite",
+        required=False,
+        max_length=255,
+        widget=forms.TextInput(attrs={"placeholder": "https://discord.gg/..."}),
     )
     instagram = forms.CharField(
-        label="Instagram", required=False, max_length=255, widget=forms.TextInput(attrs={"placeholder": "https://instagram.com/ourclub"})
+        label="Instagram",
+        required=False,
+        max_length=255,
+        widget=forms.TextInput(attrs={"placeholder": "https://instagram.com/ourclub"}),
     )
 
     def __init__(self, *args, site=None, **kwargs):
@@ -414,33 +437,74 @@ class FooterForm(forms.Form):
 
 
 class SiteFormForm(_SiteItemForm):
+    """A website form's settings. Event sign-up is a checkbox, not a kind to pick: its fields show only once it's ticked."""
+
+    sign_up = forms.BooleanField(required=False, label="This form lets people sign up for an event")
+
     class Meta:
         model = SiteForm
-        fields = ["title", "kind", "intro", "thanks", "notify", "event", "price", "capacity", "is_open"]
+        fields = ["title", "kind", "event", "price", "capacity", "intro", "thanks", "notify", "is_open"]
         labels = {
-            "kind": "For",
-            "intro": "Above the questions",
-            "thanks": "After sending",
-            "notify": "Email answers to",
+            "title": "Name",
+            "kind": "What it does",
+            "event": "Event",
+            "intro": "Text above the questions",
+            "thanks": "Message after sending",
+            "notify": "Send each answer to",
             "price": "Price",
             "capacity": "Places",
-            "is_open": "Open",
+            "is_open": "Taking answers",
         }
         widgets = {
             "title": forms.TextInput(attrs={"autocomplete": "off", "placeholder": "Contact us"}),
             "intro": forms.Textarea(attrs={"rows": 3, "placeholder": "Optional"}),
             "thanks": forms.TextInput(attrs={"placeholder": "Thanks, it's sent."}),
+            "notify": forms.TextInput(attrs={"placeholder": "The club's contact address"}),
         }
 
     def __init__(self, *args, **kwargs):
+        from crispy_forms.layout import Div
+        from dal import autocomplete, forward
+
         super().__init__(*args, **kwargs)
         club = self.site.club if self.site else None
-        events = ClubEvent.objects.filter(club=club) if club else ClubEvent.objects.none()
+        events = ClubEvent.objects.filter(club=club, is_deleted=False) if club else ClubEvent.objects.none()
+        if club and self.instance.event_id:
+            from django.db.models import Q
+
+            events = ClubEvent.objects.filter(Q(pk__in=events) | Q(pk=self.instance.event_id), club=club)
         self.fields["event"].queryset = events.order_by("-date_start")
-        self.fields["event"].help_text = "Event sign-ups only."
-        self.fields["notify"].help_text = "Members' addresses; blank for the club's contact address."
-        self.fields["price"].help_text = "Event sign-ups only, in whole dollars, paid by PayPal or Square."
-        self.fields["capacity"].help_text = "Event sign-ups only; blank for no limit."
+        self.fields["event"].widget = autocomplete.ModelSelect2(
+            url="club-event-autocomplete",
+            forward=(forward.Const(club.slug if club else "", "club_slug"),),
+            attrs={"data-placeholder": "Search the club's events", "style": "width: 100%"},
+        )
+        self.fields["event"].widget.choices = self.fields["event"].choices
+        self.fields["kind"].choices = [choice for choice in SiteForm.KIND_CHOICES if choice[0] != SiteForm.KIND_EVENT]
+        self.fields["kind"].required = False
+        self.fields["kind"].help_text = (
+            "Contact and Other email each answer and keep it under Answers. Join the club signs them up as a member. "
+            "Mailing list asks them to confirm by email, then adds them to your Mailchimp or Brevo list."
+        )
+        self.fields["sign_up"].initial = self.instance.kind == SiteForm.KIND_EVENT
+        self.fields[
+            "sign_up"
+        ].help_text = "Answers are kept under Answers and emailed, and it closes once the places are taken."
+        self.fields["event"].help_text = "Shown with the form."
+        self.fields["notify"].help_text = "Up to five addresses of the club or its members, separated by commas."
+        self.fields["price"].help_text = "In whole dollars, paid by PayPal or Square. Blank for free."
+        self.fields["capacity"].help_text = "Blank for no limit."
+        self.fields["is_open"].help_text = "Off keeps the form on the page but stops new answers."
+        self.helper.layout = Layout(
+            "title",
+            "sign_up",
+            Div("event", "price", "capacity", css_id="sign-up-fields"),
+            Div("kind", css_id="kind-field"),
+            "intro",
+            "thanks",
+            "notify",
+            "is_open",
+        )
 
     def clean_notify(self):
         addresses, problem = site_forms.clean_notify(self.cleaned_data.get("notify"), self.site.club)
@@ -450,21 +514,31 @@ class SiteFormForm(_SiteItemForm):
 
     def clean(self):
         cleaned = super().clean()
-        if cleaned.get("kind") != SiteForm.KIND_EVENT:
+        if cleaned.get("sign_up"):
+            cleaned["kind"] = SiteForm.KIND_EVENT
+        else:
+            if not cleaned.get("kind") or cleaned.get("kind") == SiteForm.KIND_EVENT:
+                cleaned["kind"] = SiteForm.KIND_CONTACT
             cleaned["price"] = None
             cleaned["capacity"] = None
             cleaned["event"] = None
-        elif cleaned.get("price") and self.site and not site_forms.takes_payment(self.site.club):
-            self.add_error("price", "Connect PayPal or Square to take payments, or leave this blank.")
+        if cleaned["kind"] == SiteForm.KIND_EVENT and cleaned.get("price") and self.site:
+            if not site_forms.takes_payment(self.site.club):
+                self.add_error("price", "Connect PayPal or Square to take payments, or leave this blank.")
         return cleaned
 
 
 class SiteFormFieldForm(forms.ModelForm):
+    """One question. Its position comes from where it was dragged to (club_site_form_editor.js)."""
+
     class Meta:
         model = SiteFormField
         fields = ["label", "kind", "required", "choices", "help", "order"]
-        labels = {"label": "Question", "kind": "Answer", "choices": "Options", "help": "Hint", "order": "Position"}
-        widgets = {"choices": forms.Textarea(attrs={"rows": 2, "placeholder": "One per line"})}
+        labels = {"label": "Question", "kind": "Answer", "choices": "Options", "help": "Hint"}
+        widgets = {
+            "choices": forms.Textarea(attrs={"rows": 2, "placeholder": "One per line"}),
+            "order": forms.HiddenInput(attrs={"data-question-order": "1"}),
+        }
 
     def clean(self):
         cleaned = super().clean()

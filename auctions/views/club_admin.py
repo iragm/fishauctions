@@ -37,7 +37,7 @@ from rest_framework.authentication import SessionAuthentication, TokenAuthentica
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.views import APIView
 
-from auctions import club_events
+from auctions import club_events, club_sites
 from auctions.form_friction import FormFrictionMixin
 from auctions.forms import (
     ClubEditForm,
@@ -51,6 +51,7 @@ from auctions.history import record_club_history
 from auctions.models import (
     ClubHistory,
     ClubMember,
+    ClubSiteDomain,
     Invoice,
     PayPalSeller,
     SquareSeller,
@@ -737,7 +738,12 @@ class ClubSetupView(LoginRequiredMixin, ClubViewMixin, TemplateView):
             "brevo": brevo,
             "membership": bool(club.enable_membership or club.paypal_client_id),
             "mailing_address": bool((club.mailing_address or "").strip()),
+            "domain": club.site_enabled
+            and ClubSiteDomain.objects.filter(site__club=club)
+            .filter(Q(verified=True) | Q(owned_on__isnull=False))
+            .exists(),
         }
+        context["can_manage_site"] = club.site_enabled and club_sites.can_manage(self.request.user, club)
         context["show_mailchimp"] = mailchimp or not brevo
         context["show_brevo"] = brevo or not mailchimp
         return context

@@ -9,17 +9,29 @@ Mail goes to the bare domain (``mail_hostname``) even when the site is on ``www`
 can't have an MX. Only a domain with no mail of its own: changing MX replaces whatever mailbox it had,
 so ``start`` refuses while another server takes its mail, or while DNS can't say. The forward goes only to an address the club
 already has (``site_forms.club_addresses``), checked again at every message.
+
+A domain's website can be elsewhere: a ``mail_only`` domain is the club's once its ``_club-site`` TXT record
+is there (``owned_on``), and is otherwise treated like a working one here. One address can go to one
+member (``ClubMailRoute``, like president@) while they hold a club permission; the rest go to ``forward_to``.
 """
 
 from __future__ import annotations
 
 import logging
+import re
 
 from django.conf import settings
 
 logger = logging.getLogger(__name__)
 
 TYPE_MX = 15
+LOCAL_PART = re.compile(r"^[a-z0-9](?:[a-z0-9._+-]{0,62}[a-z0-9])?$")
+MAX_ROUTES = 20
+
+
+def usable(domain) -> bool:
+    """Whether the club's email can come in at this domain: its website works here, or it's proven the club's."""
+    return bool(domain.verified or (domain.mail_only and domain.owned_on))
 
 
 def region() -> str:
@@ -104,8 +116,12 @@ def start(domain, forward_to: str) -> str:
 
     if not enabled():
         return "Email forwarding isn't set up on this site yet."
-    if not domain.verified:
-        return "The domain has to work first."
+    if not usable(domain):
+        return (
+            "Add the TXT record first, so we know the domain is the club's."
+            if domain.mail_only
+            else "The domain has to work first."
+        )
     address = (forward_to or "").strip()
     if address.lower() not in club_addresses(domain.site.club):
         return "Forward to the club's contact address or a member's."
@@ -176,24 +192,80 @@ def steps(domain) -> list[dict]:
     return [{"type": "MX", "name": "@", "value": f"10 {inbound_host()}"}, *records]
 
 
+def route_address(member) -> str:
+    """Where a routed address delivers: the member's account email, else the one the club has."""
+    return ((member.user.email if member.user_id else "") or member.email or "").strip()
+
+
+def holds_a_permission(member) -> bool:
+    from .club_sites import PERMISSION_ROLES
+
+    return any(getattr(member, flag) for flag, _role in PERMISSION_ROLES)
+
+
+def route_members(club):
+    """Who an address can go to: members holding a club permission."""
+    from django.db.models import Q
+
+    from .club_sites import PERMISSION_ROLES
+    from .models import ClubMember
+
+    any_permission = Q()
+    for flag, _role in PERMISSION_ROLES:
+        any_permission |= Q(**{flag: True})
+    return ClubMember.objects.filter(any_permission, club=club, is_deleted=False).order_by("name")
+
+
+def add_route(domain, local_part: str, member_pk) -> str:
+    """Send one address at the domain to a member with a club permission. A problem, or ""."""
+    from .models import ClubMailRoute
+
+    local = (local_part or "").strip().lower().split("@")[0]
+    if not LOCAL_PART.match(local):
+        return "Use letters, numbers, dots or dashes before the @, like president."
+    try:
+        pk = int(member_pk or 0)
+    except (ValueError, TypeError):
+        pk = 0
+    member = route_members(domain.site.club).filter(pk=pk).first()
+    if member is None:
+        return "Pick someone with a club permission."
+    if not route_address(member):
+        return f"{member.name or 'That member'} has no email address."
+    if domain.mail_routes.count() >= MAX_ROUTES and not domain.mail_routes.filter(local_part=local).exists():
+        return f"A domain can have {MAX_ROUTES} addresses."
+    ClubMailRoute.objects.update_or_create(domain=domain, local_part=local, defaults={"member": member})
+    return ""
+
+
 def resolve(address: str):
     """Where mail to ``address`` at a club's domain goes: ``{"recipient", "display_name"}``, or None."""
+    from django.db.models import Q
+
     from .models import ClubSiteDomain
     from .site_forms import club_addresses
 
-    _, _, hostname = (address or "").strip().lower().rpartition("@")
+    local, _, hostname = (address or "").strip().lower().rpartition("@")
     if not hostname:
         return None
     domain = (
         ClubSiteDomain.objects.select_related("site__club")
-        .filter(
-            mail_hostname=hostname, verified=True, forward_email=True, mail_ready=True, site__club__site_enabled=True
-        )
+        .filter(Q(verified=True) | Q(mail_only=True, owned_on__isnull=False))
+        .filter(mail_hostname=hostname, forward_email=True, mail_ready=True, site__club__site_enabled=True)
         .first()
     )
     if domain is None:
         return None
     club = domain.site.club
+    route = domain.mail_routes.select_related("member__user").filter(local_part=local).first()
+    if route is not None:
+        member = route.member
+        # Checked now: someone who left the club or gave up their role gets nothing more; the rest still arrives.
+        recipient = route_address(member)
+        if member.is_deleted or not holds_a_permission(member) or not recipient or _loops(recipient, hostname):
+            route = None
+        else:
+            return {"recipient": recipient, "display_name": club.name}
     # Checked again now: someone who has since left the club gets nothing more.
     if domain.forward_to.lower() not in club_addresses(club) or _loops(domain.forward_to, hostname):
         return None

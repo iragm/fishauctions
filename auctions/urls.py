@@ -84,6 +84,11 @@ urlpatterns = [
         name="auction-autocomplete",
     ),
     path(
+        "api/club-event-autocomplete/",
+        views.ClubEventAutocomplete.as_view(),
+        name="club-event-autocomplete",
+    ),
+    path(
         "api/club-member-autocomplete/",
         views.ClubMemberAutocomplete.as_view(),
         name="club-member-autocomplete",
@@ -1049,11 +1054,6 @@ urlpatterns = [
         "clubs/<slug:slug>/site/order/<str:what>/",
         views.ClubSiteOrderView.as_view(),
         name="club_site_order",
-    ),
-    path(
-        "clubs/<slug:slug>/site/board/member/<int:member>/",
-        views.ClubSiteBoardShowView.as_view(),
-        name="club_site_board_show",
     ),
     path(
         "clubs/<slug:slug>/site/pages/<int:pk>/inline/",

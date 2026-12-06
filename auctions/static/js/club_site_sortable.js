@@ -1,9 +1,9 @@
 /*
- * Drag to reorder, for the club website's menu and board (auctions/views/club_site.py).
+ * Drag to reorder, for the club website's menu, footer, board and form questions (auctions/views/club_site.py).
  *
  * A list marked data-sortable="<url>" has children with data-key; grab one by its [data-drag] handle,
  * or the item itself when it has none, and drop it where it goes. The new order is POSTed to the URL
- * as JSON {items: [keys...]}. Pointer events, so a finger works as well as a mouse.
+ * as JSON {items: [keys...]}, unless the URL is blank. Pointer events, so a finger works as well as a mouse.
  * Used on both this site and a club's own site, so it needs no jQuery or Bootstrap.
  */
 (function () {
@@ -18,6 +18,11 @@
     var keys = Array.prototype.map.call(list.querySelectorAll(':scope > [data-key]'), function (item) {
       return item.getAttribute('data-key');
     });
+    // No address: the page sends the order itself, with the rest of its form.
+    if (!list.getAttribute('data-sortable')) {
+      list.dispatchEvent(new CustomEvent('sorted', { detail: { ok: true } }));
+      return Promise.resolve();
+    }
     return fetch(list.getAttribute('data-sortable'), {
       method: 'POST',
       credentials: 'same-origin',

@@ -3,6 +3,7 @@
 
 {% block content %}
 {% include "club_ribbon.html" %}
+<div class="help-note"><i class="bi bi-lightbulb-fill"></i><div>Connect your Discord server so members can join from it and get their role.</div></div>
 
 <div class="card mb-4">
   <div class="card-header">Step 1 &mdash; Connect Discord server</div>
@@ -134,5 +135,17 @@
     </form>
   </div>
 </div>
+
+<div class="card mb-4">
+  <div class="card-header">Step 5 (optional) &mdash; Club announcements</div>
+  <div class="card-body">
+    {% if club.announcement_channel_id %}
+      <p class="text-success mb-0"><i class="bi bi-check-circle-fill"></i> Announcements you send go to your Discord too. Run <code>/announcements_here</code> in a different channel to change it.</p>
+    {% else %}
+      <p class="text-muted mb-0"><i class="bi bi-x-circle"></i> Run <code>/announcements_here</code> in the channel where your club's announcements should be posted.</p>
+    {% endif %}
+  </div>
+</div>
+<p class="text-muted small">Members can also use <code>/membership</code>, <code>/bap</code> and <code>/join</code> in your server.</p>
 
 {% endblock %}
