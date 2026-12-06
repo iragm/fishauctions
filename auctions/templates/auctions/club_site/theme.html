@@ -1,0 +1,9 @@
+{% extends "base.html" %}
+{% load static crispy_forms_tags %}
+{% block title %}Theme &mdash; {{ club.name }}{% endblock %}
+{% block extra_css %}<link rel="stylesheet" href="{% static 'css/club_site_editor.css' %}">{% endblock %}
+{% block content %}
+{% comment %}How every page of the website looks, its address here, how much of the club's news and events the pages show, and the club's own Google Analytics.{% endcomment %}
+<div class="card mb-3"><div class="card-body">{% crispy form %}</div></div>
+{% endblock %}
+{% block extra_js %}{{ block.super }}<script src="{% static 'js/club_site_editor.js' %}"></script>{% endblock %}

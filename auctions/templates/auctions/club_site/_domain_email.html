@@ -1,0 +1,47 @@
+{% comment %}Email at the club's own domains, on the club's Emails page: every other address (the catch-all) to one inbox, and addresses like president@ to one member each. The buttons post to club_site_domains with next=emails, which comes back here. With no working domain it shows greyed out, with where to connect one.{% endcomment %}
+<div class="card mb-3" id="domain-email">
+  <div class="card-body">
+    <h5 class="card-title">Email at your domain</h5>
+    {% for domain in mail_domains %}
+    <div class="mb-3">
+      <div class="fw-bold">@{{ domain.mail_hostname }}</div>
+      {% if domain.forward_email %}
+      <form method="post" action="{% url 'club_site_domains' club.slug %}" class="d-flex flex-wrap gap-2 align-items-center">{% csrf_token %}<input type="hidden" name="domain" value="{{ domain.pk }}"><input type="hidden" name="next" value="emails">
+        <span>Everything else to {{ domain.mail_hostname }} goes to {{ domain.forward_to }}</span>
+        {% if domain.mail_ready %}<span class="badge text-bg-success">Working</span>{% endif %}
+        <button type="submit" name="action" value="stop_forward" class="btn btn-sm btn-secondary">Stop</button>
+      </form>
+      {% if domain.mail_steps %}
+      <div class="small text-muted mt-2">Add these where the domain's DNS is kept. The MX record replaces any email the domain gets now.</div>
+      <table class="table table-sm mb-0"><thead><tr><th>Type</th><th>Name</th><th>Value</th></tr></thead>
+        <tbody>{% for record in domain.mail_steps %}<tr><td>{{ record.type }}</td><td><code>{{ record.name }}</code></td><td><code>{{ record.value }}</code></td></tr>{% endfor %}</tbody></table>
+      {% endif %}
+      <ul class="list-unstyled mt-2 mb-2">
+        {% for route in domain.mail_routes.all %}
+        <li><form method="post" action="{% url 'club_site_domains' club.slug %}" class="d-inline">{% csrf_token %}<input type="hidden" name="domain" value="{{ domain.pk }}"><input type="hidden" name="route" value="{{ route.pk }}"><input type="hidden" name="next" value="emails">{{ route.local_part }}@{{ domain.mail_hostname }} goes to {{ route.member.name|default:"a club member" }} <button type="submit" name="action" value="route_remove" class="btn btn-link btn-sm p-0 align-baseline">Remove</button></form></li>
+        {% endfor %}
+      </ul>
+      {% if route_members %}
+      <form method="post" action="{% url 'club_site_domains' club.slug %}" class="row g-2 align-items-center">{% csrf_token %}<input type="hidden" name="domain" value="{{ domain.pk }}"><input type="hidden" name="next" value="emails">
+        <div class="col-auto"><div class="input-group input-group-sm"><input type="text" name="local_part" class="form-control" placeholder="president" aria-label="Address" required><span class="input-group-text">@{{ domain.mail_hostname }}</span></div></div>
+        <div class="col-auto"><select name="member" class="form-select form-select-sm" aria-label="Goes to" required><option value="">Goes to...</option>{% for member in route_members %}<option value="{{ member.pk }}">{{ member.name|default:"Unnamed member" }}</option>{% endfor %}</select></div>
+        <div class="col-auto"><button type="submit" name="action" value="route_add" class="btn btn-sm btn-primary">Add an address</button></div>
+      </form>
+      {% endif %}
+      {% else %}
+      <form method="post" action="{% url 'club_site_domains' club.slug %}" class="input-group input-group-sm">{% csrf_token %}<input type="hidden" name="domain" value="{{ domain.pk }}"><input type="hidden" name="next" value="emails">
+        <input type="email" name="forward_to" class="form-control" placeholder="Send its email to" aria-label="Send its email to" required>
+        <button type="submit" name="action" value="forward" class="btn btn-primary">Get email here</button>
+      </form>
+      <div class="small text-muted mt-1">The club's contact address or a member's. You can send addresses like president@ to someone else after.</div>
+      {% endif %}
+    </div>
+    {% empty %}
+    <fieldset disabled class="opacity-50" aria-describedby="domain-email-none">
+      <div class="input-group input-group-sm mb-2"><input type="text" class="form-control" placeholder="president" aria-label="Address"><span class="input-group-text">@yourclub.org</span><button type="button" class="btn btn-primary">Add an address</button></div>
+      <div class="input-group input-group-sm"><input type="email" class="form-control" placeholder="Everything else goes to" aria-label="Everything else goes to"><button type="button" class="btn btn-primary">Get email here</button></div>
+    </fieldset>
+    <div class="small mt-2" id="domain-email-none">{% if domains_url %}<a href="{{ domains_url }}">Connect your domain</a> first.{% else %}Comes with a club website on a domain you own.{% endif %}</div>
+    {% endfor %}
+  </div>
+</div>

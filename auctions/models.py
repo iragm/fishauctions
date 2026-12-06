@@ -3460,6 +3460,7 @@ class ClubSite(models.Model):
         ("light", "Light with a coloured header"),
         ("light_plain", "Light with a white header"),
         ("dark", "Dark"),
+        ("app", "auction.fish style"),
     )
 
     club = models.OneToOneField(Club, on_delete=models.CASCADE, related_name="site")
@@ -3476,10 +3477,40 @@ class ClubSite(models.Model):
     footer_text = models.CharField(max_length=500, blank=True, default="")
     #: Whether the footer carries the links to subscribe to the club's calendar.
     footer_calendar = models.BooleanField(default=True)
+    # The club's own Facebook, Discord and Instagram (set on the club's General page), each shown or not.
+    footer_facebook = models.BooleanField(default=True)
+    footer_discord = models.BooleanField(default=True)
+    footer_instagram = models.BooleanField(default=True)
+    # The club's logo in the header, in pixels tall; dragged bigger or smaller in edit mode.
+    logo_height = models.PositiveSmallIntegerField(default=40)
+    # The club's own Google Analytics measurement ID (G-...), for its public pages only.
+    google_analytics_id = models.CharField(max_length=20, blank=True, default="")
     created_on = models.DateTimeField(auto_now_add=True)
 
     def __str__(self):
         return f"{self.club} website"
+
+
+class ClubSiteVisit(models.Model):
+    """One day's count for a club's website: visitors, views of one page, or visits from one other site.
+
+    Counted as pages are shown (``club_sites.count_visit``), never from ``PageView``, so the club's
+    numbers cost one small row a day per page.
+    """
+
+    KIND_VISITORS = "visitors"
+    KIND_PAGE = "page"
+    KIND_FROM = "from"
+    KIND_CHOICES = ((KIND_VISITORS, "Visitors"), (KIND_PAGE, "Page"), (KIND_FROM, "Came from"))
+
+    site = models.ForeignKey("ClubSite", on_delete=models.CASCADE, related_name="visits")
+    day = models.DateField()
+    kind = models.CharField(max_length=10, choices=KIND_CHOICES)
+    key = models.CharField(max_length=255, blank=True, default="")
+    count = models.PositiveIntegerField(default=0)
+
+    class Meta:
+        unique_together = (("site", "day", "kind", "key"),)
 
 
 class ClubSiteDomain(models.Model):
@@ -3541,7 +3572,7 @@ class SitePage(models.Model):
     KIND_CHOICES = (
         (KIND_PAGE, "None"),
         ("news", "News posts"),
-        ("events", "Events"),
+        ("events", "Auctions and Events"),
         (KIND_BOARD, "Board"),
         ("sponsors", "Sponsors"),
         ("bap", "Breeder awards"),

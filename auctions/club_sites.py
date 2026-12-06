@@ -126,6 +126,7 @@ _POST_PATH = re.compile(r"^(\d{4})/(\d{2})/(\d{2})/([-\w]+)$")
 _PATH_CHARS = re.compile(r"^[A-Za-z0-9._~\-/]*$")
 _LABEL = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
 _COLOR = re.compile(r"^#[0-9a-fA-F]{6}$")
+_ANALYTICS_ID = re.compile(r"^G-[A-Z0-9]{4,16}$")
 
 
 def site_domain() -> str:
@@ -189,19 +190,57 @@ def valid_color(value: str | None) -> bool:
     return bool(_COLOR.match(value or ""))
 
 
-def text_on(color: str) -> str:
-    """Black or white, whichever reads better on a background colour (WCAG relative luminance)."""
-    if not valid_color(color):
-        return "#ffffff"
+def valid_analytics_id(value: str | None) -> bool:
+    """A Google Analytics 4 measurement ID, safe to write into the page's script."""
+    return bool(_ANALYTICS_ID.match(value or ""))
+
+
+def _luminance(color: str) -> float:
+    """WCAG relative luminance of ``#rrggbb``."""
 
     def channel(hex_pair: str) -> float:
         value = int(hex_pair, 16) / 255
         return value / 12.92 if value <= 0.03928 else ((value + 0.055) / 1.055) ** 2.4
 
     red, green, blue = (channel(color[i : i + 2]) for i in (1, 3, 5))
-    luminance = 0.2126 * red + 0.7152 * green + 0.0722 * blue
+    return 0.2126 * red + 0.7152 * green + 0.0722 * blue
+
+
+def contrast(first: str, second: str) -> float:
+    lighter, darker = sorted((_luminance(first), _luminance(second)), reverse=True)
+    return (lighter + 0.05) / (darker + 0.05)
+
+
+def text_on(color: str) -> str:
+    """Black or white, whichever reads better on a background colour (WCAG relative luminance)."""
+    if not valid_color(color):
+        return "#ffffff"
     # Contrast with white is 1.05 / (L + 0.05); with black, (L + 0.05) / 0.05. They cross at L ~ 0.179.
-    return "#000000" if luminance > 0.179 else "#ffffff"
+    return "#000000" if _luminance(color) > 0.179 else "#ffffff"
+
+
+#: What each theme's text sits on, for working out link colours that read on it.
+THEME_BACKGROUNDS = {"light": "#ffffff", "light_plain": "#ffffff", "dark": "#16181c", "app": "#222222"}
+
+
+def readable_on(color: str, background: str, ratio: float = 4.5) -> str:
+    """``color``, darkened or lightened just enough to read as text on ``background`` (WCAG AA)."""
+    if not valid_color(color):
+        return "#1f5f8b"
+    toward = 0 if _luminance(background) > 0.179 else 255
+    channels = [int(color[i : i + 2], 16) for i in (1, 3, 5)]
+    for step in range(21):
+        mixed = "#" + "".join(f"{round(c + (toward - c) * step / 20):02x}" for c in channels)
+        if contrast(mixed, background) >= ratio:
+            return mixed
+    return "#000000" if toward == 0 else "#ffffff"
+
+
+def link_color(site) -> str:
+    """The colour links take on this site's pages: the club's own, made readable on its theme."""
+    background = THEME_BACKGROUNDS.get(site.theme, "#ffffff")
+    color = site.primary_color if site.theme in ("light", "light_plain") else site.accent_color
+    return readable_on(color, background)
 
 
 def _host_key(host: str) -> str:
@@ -273,8 +312,43 @@ def site_for_club(club, *, create: bool = True):
     while ClubSite.objects.filter(subdomain=candidate).exists():
         n += 1
         candidate = f"{label[:55]}-{n}"
-    site, _ = ClubSite.objects.get_or_create(club=club, defaults={"subdomain": candidate})
+    site, made = ClubSite.objects.get_or_create(club=club, defaults={"subdomain": candidate})
+    if made:
+        add_default_pages(site)
     return site
+
+
+#: The pages a new site starts with: the club's auctions and events, kept up to date for it.
+DEFAULT_PAGES = (("events", "Auctions and Events", "events"),)
+
+
+def add_default_pages(site) -> None:
+    from .models import SitePage
+
+    for position, (kind, title, path) in enumerate(DEFAULT_PAGES, start=1):
+        if not site.pages.filter(kind=kind).exists() and not site.pages.filter(path=path).exists():
+            SitePage.objects.create(site=site, kind=kind, title=title, path=path, menu_order=position)
+
+
+def missing_pages(site) -> list[dict]:
+    """What a site is missing that most club sites want, for its settings page: ``{text, kind}`` each,
+    ``kind`` being what the page to add would show."""
+    from .models import SiteForm, SitePage
+
+    pages = site.pages.filter(published=True)
+    kinds = set(pages.values_list("kind", flat=True))
+    found = []
+    if not pages.filter(path="").exists():
+        found.append({"text": "No home page yet: visitors see your club's description.", "kind": "home"})
+    if "events" not in kinds:
+        found.append({"text": "No page shows your auctions and events.", "kind": "events"})
+    if SitePage.KIND_BOARD not in kinds:
+        found.append({"text": "No page shows your board.", "kind": SitePage.KIND_BOARD})
+    if site.club.enable_breeder_award_program and "bap" not in kinds:
+        found.append({"text": "No page shows your Breeder Award Program.", "kind": "bap"})
+    if not pages.filter(form__kind__in=(SiteForm.KIND_CONTACT, SiteForm.KIND_JOIN)).exists():
+        found.append({"text": "Visitors have no way to contact you or join.", "kind": "contact"})
+    return found
 
 
 def can_edit(user, club) -> bool:
@@ -301,6 +375,47 @@ def set_enabled(club, enabled: bool) -> None:
     site = site_for_club(club, create=enabled)
     if site:
         forget_site(site)
+        sync_homepage(site)
+
+
+def sync_homepage(site, moved_from=()) -> None:
+    """Keep the club's Website (``Club.homepage``, on its General page) at its website here, once it has
+    one: filled in while it is blank, and moved when the website moves. Only a Website on the site's own
+    address, a domain already showing it, or a host it just left (``moved_from``) is moved; one anywhere
+    else, like an old site still live on a domain added for email or not pointed here yet, is left alone."""
+    club = site.club
+    if not club.site_enabled:
+        return
+    ours = (
+        {f"{site.subdomain}.{site_domain()}".lower()}
+        | {
+            hostname.lower()
+            for hostname in site.domains.filter(verified=True, mail_only=False).values_list("hostname", flat=True)
+        }
+        | {host.lower() for host in moved_from if host}
+    )
+    current = (club.homepage or "").strip()
+    host = (urlsplit(current if "//" in current else f"//{current}").hostname or "").lower()
+    if current and host not in ours:
+        return
+    url = site_url(site).rstrip("/")
+    if current != url:
+        club.homepage = url
+        club.save(update_fields=["homepage"])
+
+
+def own_hosts(site) -> set[str]:
+    """Every host this website answers on: its address here and the domains showing it."""
+    return {f"{site.subdomain}.{site_domain()}".lower()} | {
+        hostname.lower() for hostname in site.domains.filter(mail_only=False).values_list("hostname", flat=True)
+    }
+
+
+def history(club, user, action: str) -> None:
+    """A change to the club's website, for the club's history. Page text is never written here."""
+    from .models import ClubHistory
+
+    ClubHistory.objects.create(club=club, user=user, action=action[:800], applies_to="SETTINGS")
 
 
 def site_url(site, request=None) -> str:
@@ -848,6 +963,9 @@ def redeem_code(code: str, host: str, state: str):
 
 #: The longest side a picture is kept at. Bigger is only bytes: a club page is at most this wide.
 PICTURE_MAX_SIDE = 1600
+#: How small and how big the logo in the header can be dragged, in pixels tall.
+LOGO_MIN = 20
+LOGO_MAX = 160
 
 
 def shrink_picture(data: bytes, max_side: int = PICTURE_MAX_SIDE, keep: str = "") -> tuple[bytes, str] | None:
@@ -946,17 +1064,18 @@ def save_picture(site, upload) -> tuple[str, str]:
 # ---------------------------------------------------------------------------------------------- around every page
 
 
-def social_links(club) -> list[tuple[str, str]]:
-    """The club's Facebook, Discord and Instagram, as ``(label, url)``, for the footer."""
+def social_links(site) -> list[dict]:
+    """The club's Facebook, Discord and Instagram that the footer shows, as ``{label, url, icon}``."""
+    club = site.club
     found = []
-    for label, value in (
-        ("Facebook", club.facebook_page),
-        ("Discord", club.discord_invite_link),
-        ("Instagram", club.instagram),
+    for label, value, shown in (
+        ("Facebook", club.facebook_page, site.footer_facebook),
+        ("Discord", club.discord_invite_link, site.footer_discord),
+        ("Instagram", club.instagram, site.footer_instagram),
     ):
-        url = safe_link(value)
+        url = safe_link(value) if shown else ""
         if url:
-            found.append((label, url))
+            found.append({"label": label, "url": url, "icon": label.lower()})
     return found
 
 
@@ -975,6 +1094,20 @@ def calendar_links(site) -> dict:
     }
 
 
+def membership_url(club, user) -> str:
+    """The menu's Membership: a member's own card, or the club's page, where anyone else can join."""
+    from django.urls import reverse
+
+    from .models import ClubMember
+
+    if not user.is_authenticated:
+        return ""
+    member = ClubMember.objects.filter(club=club, user=user, is_deleted=False).only("uuid").first()
+    if member is not None:
+        return reverse("club_member_by_uuid", kwargs={"slug": club.slug, "uuid": member.uuid})
+    return reverse("club_detail", kwargs={"slug": club.slug})
+
+
 def chrome(request, site, can_edit: bool = False) -> dict:
     """What a club's site draws around its content, on its own pages and on this site's pages under ``/a/``."""
     from django.urls import reverse
@@ -988,23 +1121,27 @@ def chrome(request, site, can_edit: bool = False) -> dict:
         "can_edit": can_edit,
         "on_primary": text_on(site.primary_color),
         "on_accent": text_on(site.accent_color),
+        "link": link_color(site),
+        "link_rgb": ", ".join(str(int(link_color(site)[i : i + 2], 16)) for i in (1, 3, 5)),
         "footer_links": footer_links(site),
-        "social_links": social_links(club),
+        "social_links": social_links(site),
         "calendar": calendar_links(site),
-        "membership_url": reverse("club_detail", kwargs={"slug": slug}) if request.user.is_authenticated else "",
+        "analytics_id": site.google_analytics_id if valid_analytics_id(site.google_analytics_id) else "",
+        "membership_url": membership_url(club, request.user),
         "sign_out_url": reverse("account_logout"),
     }
     if can_edit:
-        root = settings.ROOT_URLCONF
         data.update(
             {
-                "settings_url": main_site_url(reverse("club_site", kwargs={"slug": slug}, urlconf=root)),
+                # On this host, through /a/: an editor stays on the club's own address.
+                "settings_url": reverse("club_site", kwargs={"slug": slug}),
                 # Everything the editing tools post to is on this host, through /a/, where the session is.
                 "menu_order_url": reverse("club_site_order", kwargs={"slug": slug, "what": "menu"}),
                 "footer_order_url": reverse("club_site_order", kwargs={"slug": slug, "what": "footer"}),
                 "board_order_url": reverse("club_site_order", kwargs={"slug": slug, "what": "board"}),
                 "dialog_url": reverse("club_site_dialog", kwargs={"slug": slug, "what": "WHAT"}).replace("WHAT/", ""),
                 "picture_url": reverse("club_site_picture", kwargs={"slug": slug}),
+                "logo_url": reverse("club_site_logo", kwargs={"slug": slug}),
             }
         )
     return data
@@ -1018,3 +1155,94 @@ def other_board_page(site, page=None):
     if page is not None and page.pk:
         pages = pages.exclude(pk=page.pk)
     return pages.first()
+
+
+# ---------------------------------------------------------------------------------------------- visits
+
+#: The cookie that says this browser was counted as a visitor today, so it is counted once a day.
+VISITOR_COOKIE = "club_site_seen"
+VISIT_DAYS = 90
+
+
+def count_visit(request, site, path: str) -> bool:
+    """Count a page shown to a visitor: the page, where they came from, and, once a day per browser,
+    the visitor. Editors, crawlers and automated browsers aren't counted. Answers whether this browser
+    should now be marked as counted today (``VISITOR_COOKIE``)."""
+    from django.db.models import F
+    from django.utils import timezone
+
+    from .crawlers import is_automated_browser, is_crawler
+    from .models import ClubSiteVisit
+
+    if request.method != "GET" or can_edit(request.user, site.club):
+        return False
+    agent = request.META.get("HTTP_USER_AGENT", "")
+    if not agent or is_crawler(request) or is_automated_browser(agent):
+        return False
+    today = timezone.localdate()
+    counts = [(ClubSiteVisit.KIND_PAGE, "/" + path.strip("/")[:250])]
+    came_from = urlsplit(request.META.get("HTTP_REFERER", "")).hostname or ""
+    if came_from and came_from.lower() != host_of(request):
+        counts.append((ClubSiteVisit.KIND_FROM, came_from.lower()[:255]))
+    new_visitor = request.COOKIES.get(VISITOR_COOKIE) != today.isoformat()
+    if new_visitor:
+        counts.append((ClubSiteVisit.KIND_VISITORS, ""))
+    try:
+        for kind, key in counts:
+            row = {"site": site, "day": today, "kind": kind, "key": key}
+            if not ClubSiteVisit.objects.filter(**row).update(count=F("count") + 1):
+                try:
+                    with transaction.atomic():
+                        ClubSiteVisit.objects.create(**row, count=1)
+                except IntegrityError:
+                    ClubSiteVisit.objects.filter(**row).update(count=F("count") + 1)
+    except Exception:
+        # A count is never worth a page that doesn't load.
+        import logging
+
+        logging.getLogger(__name__).exception("Couldn't count a club website visit")
+        return False
+    return new_visitor
+
+
+def visit_numbers(site, days: int = VISIT_DAYS) -> dict:
+    """The site's visitors and page views a day, its most-read pages and the sites that send visitors."""
+    from datetime import timedelta
+
+    from django.db.models import Sum
+    from django.utils import timezone
+
+    from .models import ClubSiteVisit
+
+    today = timezone.localdate()
+    since = today - timedelta(days=days - 1)
+    rows = ClubSiteVisit.objects.filter(site=site, day__gte=since)
+    visitors = dict(rows.filter(kind=ClubSiteVisit.KIND_VISITORS).values_list("day", "count"))
+    views = dict(
+        rows.filter(kind=ClubSiteVisit.KIND_PAGE).values("day").annotate(n=Sum("count")).values_list("day", "n")
+    )
+    labels, visitor_counts, view_counts = [], [], []
+    for offset in range(days):
+        day = since + timedelta(days=offset)
+        labels.append(day.strftime("%b %-d"))
+        visitor_counts.append(visitors.get(day, 0))
+        view_counts.append(views.get(day, 0))
+
+    def top(kind):
+        recent = rows.filter(kind=kind, day__gte=today - timedelta(days=29))
+        return list(recent.values("key").annotate(n=Sum("count")).order_by("-n", "key")[:15].values_list("key", "n"))
+
+    return {
+        "chart": {
+            "labels": labels,
+            "datasets": [
+                {"label": "Visitors", "data": visitor_counts, "borderColor": "#36a2eb", "fill": False},
+                {"label": "Page views", "data": view_counts, "borderColor": "#ff9f40", "fill": False},
+            ],
+        },
+        "visitors": sum(visitor_counts),
+        "views": sum(view_counts),
+        "top_pages": top(ClubSiteVisit.KIND_PAGE),
+        "top_from": top(ClubSiteVisit.KIND_FROM),
+        "days": days,
+    }

@@ -1,22 +1,37 @@
 /* A club's own website (auctions/club_sites.py). Colours come from the club, as --site-* on :root. */
 *, *::before, *::after { box-sizing: border-box; }
 body { margin: 0; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; line-height: 1.6; color: #1d1d1d; background: #fff; }
-a { color: var(--site-primary); }
+/* Links are the club's colour, made readable on the theme (club_sites.link_color). */
+a { color: var(--site-link, var(--site-primary)); }
 img { max-width: 100%; height: auto; }
 iframe { max-width: 100%; }
 .site-wrap { max-width: 64rem; margin: 0 auto; padding: 0 1rem; }
 .skip-link { position: absolute; left: -999px; }
 .skip-link:focus { left: 1rem; top: 1rem; background: #fff; padding: .5rem; z-index: 10; }
 .site-header { background: var(--site-primary); color: var(--site-on-primary); }
-.site-header .site-wrap { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .5rem; padding-top: .75rem; padding-bottom: .75rem; }
-.site-name { color: inherit; font-size: 1.4rem; font-weight: 700; text-decoration: none; display: flex; align-items: center; gap: .5rem; }
-.site-logo { height: 2.5rem; width: auto; }
-.site-menu ul { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: .25rem 1rem; }
-.site-menu a { color: inherit; text-decoration: none; padding: .25rem 0; border-bottom: 2px solid transparent; }
-.site-menu a:hover, .site-menu a[aria-current="page"] { border-bottom-color: var(--site-accent); }
+/* The header is one line: the name, then the menu, which club_site.js trims to fit (the rest goes behind the button). */
+.site-header .site-wrap { position: relative; display: flex; flex-wrap: nowrap; align-items: center; gap: .5rem 1.5rem; padding-top: .75rem; padding-bottom: .75rem; }
+.site-name { color: inherit; font-size: 1.4rem; font-weight: 700; line-height: 1.2; text-decoration: none; display: flex; align-items: center; gap: .5rem; flex: 0 0 auto; max-width: 50%; min-width: 0; }
+.site-name-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.site-logo-wrap { position: relative; display: inline-flex; flex: none; }
+.site-logo { height: var(--site-logo-height, 40px); width: auto; max-width: none; }
+.site-menu ul { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: nowrap; align-items: center; gap: .25rem 1rem; }
+.site-menu li { white-space: nowrap; display: flex; align-items: center; }
+.site-sign-out { display: flex; }
+.site-footer-row .site-footer-empty { display: none; }
+.site-editing .site-footer-row .site-footer-empty { display: flex; }
+.site-menu a, .site-sign-out button { color: inherit; text-decoration: none; padding: .25rem 0; border-bottom: 2px solid transparent; }
+.site-menu a:hover, .site-menu a[aria-current="page"], .site-sign-out button:hover { border-bottom-color: var(--site-accent); }
+.site-menu-hidden { display: none !important; }
+/* Pushed right by its margin, not by justify-content, so what doesn't fit overflows where it can be measured. */
+.site-menu-main { margin-left: auto !important; }
 .site-main { padding-top: 1.5rem; padding-bottom: 3rem; min-height: 60vh; }
 .site-edit { font-size: .9rem; }
 .site-footer { border-top: 4px solid var(--site-accent); padding: 1rem 0; font-size: .9rem; color: #555; }
+.site-footer-row { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem 1.25rem; }
+.site-footer-row .site-footer-links { margin: 0; }
+.site-footer-item { white-space: nowrap; }
+.site-footer .bi { margin-right: .2rem; }
 .site-muted { color: #555; font-size: .9rem; }
 .site-list { list-style: none; padding: 0; }
 .site-list li { padding: .5rem 0; border-bottom: 1px solid #e5e5e5; }
@@ -38,11 +53,11 @@ iframe { max-width: 100%; }
 
 /* Themes: the same markup, three looks. Light, with a coloured header, is the plain stylesheet above. */
 .theme-light_plain .site-header { background: #fff; color: #1d1d1d; border-bottom: 1px solid #e5e5e5; }
-.theme-light_plain .site-name { color: var(--site-primary); }
+.theme-light_plain .site-name { color: var(--site-link, var(--site-primary)); }
 .theme-light_plain .site-menu a:hover, .theme-light_plain .site-menu a[aria-current="page"] { border-bottom-color: var(--site-primary); }
 .theme-light_plain .site-footer { border-top-width: 1px; border-top-color: #e5e5e5; }
 .theme-dark { background: #16181c; color: #e8e8e8; }
-.theme-dark a { color: var(--site-accent); }
+.theme-dark a, .theme-dark .site-sign-out button { color: var(--site-link, var(--site-accent)); }
 .theme-dark .site-header { background: #0d0e10; color: #fff; border-bottom: 3px solid var(--site-primary); }
 .theme-dark .site-card { background: #22252b; border-color: #33373f; }
 .theme-dark .site-muted, .theme-dark .site-footer { color: #b5b5b5; }
@@ -50,32 +65,56 @@ iframe { max-width: 100%; }
 .theme-dark .site-form input:not([type="checkbox"]):not([type="radio"]), .theme-dark .site-form select, .theme-dark .site-form textarea { background: #22252b; color: #e8e8e8; border-color: #444; }
 .theme-dark .site-draft { background: #4a3b00; color: #ffe9a8; border-color: #6b5600; }
 
-/* Folded menu on a narrow screen: a button opens it (club_site.js). */
+/* The menu button: what didn't fit on a wide screen, the whole menu on a phone (club_site.js). */
 .site-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
-.site-menu { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem 1rem; }
-.site-menu-toggle { display: none; background: transparent; border: 2px solid currentColor; color: inherit; border-radius: .25rem; padding: .4rem .55rem; cursor: pointer; }
-.site-menu-bars, .site-menu-bars::before, .site-menu-bars::after { display: block; width: 1.25rem; height: 2px; background: currentColor; position: relative; content: ""; }
-.site-menu-bars::before { position: absolute; top: -6px; }
-.site-menu-bars::after { position: absolute; top: 6px; }
+.site-menu { display: flex; flex-wrap: nowrap; align-items: center; justify-content: flex-start; gap: .25rem 1rem; flex: 1 1 auto; min-width: 0; overflow: hidden; padding-bottom: 2px; }
+.site-menu-toggle { display: none; flex: none; background: transparent; border: 0; color: inherit; border-radius: .25rem; padding: .25rem; line-height: 0; cursor: pointer; }
+.site-menu-toggle:hover, .site-menu-toggle:focus-visible { background: rgba(127, 127, 127, .2); }
+.site-menu-overflows .site-menu-toggle { display: block; }
+.site-menu-more { position: absolute; right: 1rem; top: 100%; z-index: 20; list-style: none; margin: 0; padding: .5rem 0; min-width: 12rem; background: #fff; color: #1d1d1d; border-radius: .25rem; box-shadow: 0 6px 24px rgba(0, 0, 0, .25); }
+.site-menu-more[hidden] { display: none; }
+.site-menu-more li { white-space: nowrap; }
+.site-menu-more a, .site-menu-more .site-sign-out button { display: block; width: 100%; text-align: left; padding: .4rem 1rem; color: inherit; text-decoration: none; border: 0; }
+.site-menu-more a:hover, .site-menu-more .site-sign-out button:hover { background: rgba(127, 127, 127, .15); }
+.theme-dark .site-menu-more, .theme-app .site-menu-more { background: #2b2e34; color: #e8e8e8; }
 @media (max-width: 48rem) {
+  .site-header .site-wrap { flex-wrap: wrap; justify-content: space-between; }
   .site-menu-toggle { display: block; }
-  .site-menu { display: none; width: 100%; flex-direction: column; align-items: stretch; }
+  .site-menu { display: none; width: 100%; flex: 1 0 100%; flex-direction: column; align-items: stretch; overflow: visible; order: 3; }
+  .site-menu-main { margin-left: 0 !important; }
   .site-menu.open { display: flex; }
-  .site-menu ul { flex-direction: column; gap: 0; }
-  .site-menu a { display: block; padding: .6rem 0; border-bottom: 1px solid rgba(127, 127, 127, .3); }
+  .site-menu ul { flex-direction: column; align-items: stretch; gap: 0; }
+  .site-menu li { display: flex; align-items: center; gap: .5rem; border-bottom: 1px solid rgba(127, 127, 127, .3); }
+  .site-menu li > a, .site-menu li > .site-sign-out { flex: 1; }
+  .site-menu a, .site-sign-out button { display: block; width: 100%; text-align: left; padding: .6rem 0; border-bottom: 0; }
 }
 
 /* What the club's editors see: a bar of tools, the draft notice, and the page while it's being edited. */
 .site-tools { background: #222; color: #fff; font-size: .9rem; }
 .site-tools .site-wrap { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem 1rem; padding-top: .4rem; padding-bottom: .4rem; }
 .site-tool { color: #fff; background: transparent; border: 1px solid rgba(255, 255, 255, .5); border-radius: .25rem; padding: .2rem .7rem; font: inherit; text-decoration: none; cursor: pointer; }
+.theme-dark a.site-tool, .theme-app a.site-tool { color: #fff; }
 .site-tool-save { background: #2e7d32; border-color: #2e7d32; }
 .site-tool-status { color: #ddd; }
 .site-draft { background: #fff3cd; color: #5c4400; border: 1px solid #f0d58a; border-radius: .25rem; padding: .5rem .75rem; }
 .site-edit-only { display: none; }
 .site-editing .site-edit-only { display: block; }
 .site-editing [contenteditable="true"] { outline: 2px dashed var(--site-accent); outline-offset: 4px; }
-.site-editing .site-menu [data-key] { cursor: grab; outline: 1px dashed currentColor; outline-offset: 2px; }
+.site-editing .site-menu [data-key] { cursor: grab; outline: 1px dashed currentColor; outline-offset: 2px; padding: 0 .25rem; }
+/* In edit mode the whole menu shows, wrapping if it must, so every link can be dragged. */
+.site-editing .site-header .site-wrap { flex-wrap: wrap; }
+.site-editing .site-menu { overflow: visible; flex-wrap: wrap; }
+.site-editing .site-menu ul { flex-wrap: wrap; }
+.site-editing .site-menu li { display: inline-flex; align-items: center; }
+.site-editing .site-menu .site-edit-button { margin-left: .25rem; }
+.site-logo-handle { display: none; position: absolute; right: -6px; bottom: -6px; width: 14px; height: 14px; border-radius: 50%; background: var(--site-accent); border: 2px solid #fff; cursor: nwse-resize; touch-action: none; }
+.site-editing .site-logo-handle { display: block; }
+.site-editing .site-logo { outline: 1px dashed currentColor; outline-offset: 2px; }
+/* The page editor's text keeps the theme's colours, not the editor's own black on white. */
+.site-editing .note-editor.note-frame .note-editing-area .note-editable { color: var(--site-text, #1d1d1d); font-family: inherit; background: transparent; }
+.theme-dark { --site-text: #e8e8e8; }
+.theme-app { --site-text: #dee2e6; }
+.note-editor.note-frame { border-color: rgba(127, 127, 127, .4); }
 .site-menu .sorting { opacity: .5; }
 .site-announcements { margin-top: 2rem; }
 .site-announcement { padding: .75rem 0; border-top: 1px solid #e5e5e5; }
@@ -85,13 +124,11 @@ iframe { max-width: 100%; }
 .site-footer-links { list-style: none; margin: 0 0 .5rem; padding: 0; display: flex; flex-wrap: wrap; gap: .25rem 1rem; }
 .site-footer-calendar, .site-footer-name { margin: 0 0 .25rem; }
 .site-sign-out { margin: 0; display: inline; }
-.site-sign-out button { background: none; border: 0; padding: .25rem 0; color: inherit; font: inherit; cursor: pointer; border-bottom: 2px solid transparent; }
-.site-sign-out button:hover { border-bottom-color: var(--site-accent); }
+.site-sign-out button { background: none; border: 0; border-bottom: 2px solid transparent; border-radius: 0; margin: 0; font: inherit; line-height: inherit; letter-spacing: inherit; text-transform: none; vertical-align: baseline; cursor: pointer; }
 .site-cancel { margin-left: 1rem; }
 .site-coming-up { margin-top: 2rem; }
 .site-leaderboard li { display: flex; gap: .5rem; align-items: baseline; }
 .site-leaderboard li .site-muted:last-child { margin-left: auto; }
-@media (max-width: 48rem) { .site-sign-out button { display: block; width: 100%; text-align: left; padding: .6rem 0; } }
 
 /* Editors only: pencils on what can be changed, shown in edit mode, and the small form they open. */
 .site-edit-button { display: none; background: var(--site-accent); color: var(--site-on-accent); border: 0; border-radius: .25rem; padding: .1rem .45rem; margin-left: .35rem; font: inherit; font-size: .85rem; cursor: pointer; }
@@ -114,12 +151,37 @@ iframe { max-width: 100%; }
 .site-dialog .site-button-plain { background: #e5e5e5; color: #1d1d1d; }
 
 /* This site's own pages under /a/ on a club's website, drawn light for the light themes. */
-.club-site-app:not(.theme-dark) .help-note { color: #3a3f44; }
+:is(.theme-light, .theme-light_plain).club-site-app .help-note { color: #3a3f44; }
 .site-sign-out button { line-height: inherit; }
 /* The vendor theme is dark with its colours compiled in: the light themes put them back to light. */
-.club-site-app:not(.theme-dark) .card { --bs-card-bg: #fff; --bs-card-cap-bg: #f3f3f3; --bs-card-border-color: #dee2e6; color: #1d1d1d; }
-.club-site-app:not(.theme-dark) .list-group { --bs-list-group-bg: #fff; --bs-list-group-color: #1d1d1d; --bs-list-group-border-color: #dee2e6; --bs-list-group-action-hover-bg: #f3f3f3; --bs-list-group-action-hover-color: #1d1d1d; }
-.club-site-app:not(.theme-dark) .modal-content { --bs-modal-bg: #fff; color: #1d1d1d; }
-.club-site-app:not(.theme-dark) .text-muted { color: #5c636a !important; }
-.club-site-app:not(.theme-dark) .form-text { color: #5c636a; }
-.club-site-app:not(.theme-dark) .form-check-input:not(:checked) { background-color: #fff; border-color: #8a8f94; }
+:is(.theme-light, .theme-light_plain).club-site-app .card { --bs-card-bg: #fff; --bs-card-cap-bg: #f3f3f3; --bs-card-border-color: #dee2e6; color: #1d1d1d; }
+:is(.theme-light, .theme-light_plain).club-site-app .list-group { --bs-list-group-bg: #fff; --bs-list-group-color: #1d1d1d; --bs-list-group-border-color: #dee2e6; --bs-list-group-action-hover-bg: #f3f3f3; --bs-list-group-action-hover-color: #1d1d1d; }
+:is(.theme-light, .theme-light_plain).club-site-app .modal-content { --bs-modal-bg: #fff; color: #1d1d1d; }
+:is(.theme-light, .theme-light_plain).club-site-app .text-muted { color: #5c636a !important; }
+:is(.theme-light, .theme-light_plain).club-site-app .form-text { color: #5c636a; }
+:is(.theme-light, .theme-light_plain).club-site-app .form-check-input:not(:checked) { background-color: #fff; border-color: #8a8f94; }
+
+/* auction.fish style: this site's own dark look (the vendor Bootstrap, loaded with it), in the club's colours. */
+.theme-app { background: var(--bs-body-bg, #222); color: var(--bs-body-color, #dee2e6); font-family: var(--bs-body-font-family, system-ui, sans-serif); }
+.theme-app a, .theme-app .site-sign-out button { color: var(--site-link, var(--site-accent)); }
+.theme-app .site-header { background: var(--site-primary) linear-gradient(180deg, rgba(255, 255, 255, .15), rgba(255, 255, 255, 0)); color: var(--site-on-primary); box-shadow: 0 2px 6px rgba(0, 0, 0, .35); }
+.theme-app .site-header a, .theme-app .site-header .site-sign-out button { color: inherit; }
+.theme-app .site-menu-more a, .theme-app .site-menu-more .site-sign-out button { color: #e8e8e8; }
+.theme-app .site-card { background: var(--bs-secondary-bg, #303030); border-color: #444; }
+.theme-app .site-muted, .theme-app .site-footer { color: #adb5bd; }
+.theme-app .site-footer { background: var(--bs-tertiary-bg, #292929); }
+.theme-app .site-list li, .theme-app .site-announcement { border-color: #444; }
+.theme-app .site-form input:not([type="checkbox"]):not([type="radio"]), .theme-app .site-form select, .theme-app .site-form textarea { background: #303030; color: #dee2e6; border-color: #555; }
+.theme-app .site-draft { background: #4a3b00; color: #ffe9a8; border-color: #6b5600; }
+.theme-app h1, .theme-app h2, .theme-app h3 { color: inherit; }
+
+/* On this site's pages under /a/, Bootstrap's coloured buttons, badges and links take the club's colours,
+   each with text that reads on it (club_sites.text_on). */
+.club-site-app .btn-primary { --bs-btn-bg: var(--site-primary); --bs-btn-border-color: var(--site-primary); --bs-btn-color: var(--site-on-primary); --bs-btn-hover-bg: var(--site-primary); --bs-btn-hover-border-color: var(--site-primary); --bs-btn-hover-color: var(--site-on-primary); --bs-btn-active-bg: var(--site-primary); --bs-btn-active-border-color: var(--site-primary); --bs-btn-active-color: var(--site-on-primary); --bs-btn-disabled-bg: var(--site-primary); --bs-btn-disabled-border-color: var(--site-primary); --bs-btn-disabled-color: var(--site-on-primary); }
+.club-site-app .btn-primary:hover { filter: brightness(1.1); }
+.club-site-app .text-bg-primary { background-color: var(--site-primary) !important; color: var(--site-on-primary) !important; }
+.club-site-app { --bs-link-color: var(--site-link); --bs-link-hover-color: var(--site-link); --bs-link-color-rgb: var(--site-link-rgb); --bs-link-hover-color-rgb: var(--site-link-rgb); }
+.club-site-app .alert .btn { color: var(--bs-btn-color); text-decoration: none; }
+:is(.theme-light, .theme-light_plain).club-site-app .btn-secondary { --bs-btn-bg: #e9ecef; --bs-btn-border-color: #ced4da; --bs-btn-color: #1d1d1d; --bs-btn-hover-bg: #dee2e6; --bs-btn-hover-border-color: #ced4da; --bs-btn-hover-color: #1d1d1d; --bs-btn-active-bg: #dee2e6; --bs-btn-active-color: #1d1d1d; }
+:is(.theme-light, .theme-light_plain).club-site-app .btn-info { --bs-btn-color: #fff; --bs-btn-hover-color: #fff; --bs-btn-bg: #1a73b5; --bs-btn-border-color: #1a73b5; --bs-btn-hover-bg: #155d93; --bs-btn-hover-border-color: #155d93; }
+:is(.theme-light, .theme-light_plain).club-site-app .btn-outline-secondary { --bs-btn-color: #495057; --bs-btn-border-color: #adb5bd; --bs-btn-hover-bg: #e9ecef; --bs-btn-hover-color: #1d1d1d; }

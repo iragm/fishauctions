@@ -4858,6 +4858,9 @@ class ClubEditForm(forms.ModelForm):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
+        if self.instance.pk and self.instance.site_enabled:
+            # club_sites.sync_homepage keeps it at the club's website here unless it points elsewhere.
+            self.fields["homepage"].help_text = "Filled in with your website here, and its domain once you add one."
         self.helper = FormHelper()
         self.helper.form_method = "post"
         # Required so the icon ImageField actually uploads.
