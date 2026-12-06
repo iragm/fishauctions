@@ -8736,6 +8736,7 @@ def set_club_site(request, params: dict[str, Any]) -> dict[str, Any]:
     """Change a website's address or colours through ``ClubSiteForm``, as its settings page does."""
     from . import club_sites
     from .club_site_forms import ClubSiteForm
+    from .history import record_club_history
 
     club, site, problem = _club_site_or_problem(request, params)
     if problem:
@@ -8757,6 +8758,9 @@ def set_club_site(request, params: dict[str, Any]) -> dict[str, Any]:
         club_sites.forget_site(club_sites.site_for_club(club, create=False))
     form.save()
     club_sites.forget_site(site)
+    club_sites.sync_homepage(site, moved_from={f"{old_subdomain}.{club_sites.site_domain()}"})
+    if form.has_changed():
+        record_club_history(club, "SETTINGS", "Changed the website's", request.user, form)
     return _ok(
         f"Saved {club.name}'s website settings.",
         club=club.name,
@@ -9097,7 +9101,7 @@ def _site_domain_row(domain) -> dict[str, Any]:
 
 def add_site_domain(request, params: dict[str, Any]) -> dict[str, Any]:
     """Put a club's website on its own domain, or check one already added (``auctions/club_domains.py``)."""
-    from . import club_domains
+    from . import club_domains, club_sites
 
     club, site, problem = _club_site_or_problem(request, params, club_editors_only=True)
     if problem:
@@ -9107,8 +9111,11 @@ def add_site_domain(request, params: dict[str, Any]) -> dict[str, Any]:
         return _error(problem)
     club_domains.check(domain)
     domain.refresh_from_db()
+    club_sites.history(club, request.user, f"Added the domain {domain.hostname}")
     if params.get("main") and domain.verified:
         club_domains.make_primary(domain)
+        club_sites.history(club, request.user, f"Made {domain.hostname} the website's main domain")
+    club_sites.sync_homepage(site)
     row = _site_domain_row(domain)
     if domain.verified:
         summary = f"{domain.hostname} shows {club.name}'s website."
@@ -9142,10 +9149,12 @@ def forward_site_email(request, params: dict[str, Any]) -> dict[str, Any]:
     to = _str(params, "forward_to")
     if not to or to.lower() in ("off", "none", "stop"):
         club_mail.stop(domain)
+        club_sites.history(club, request.user, f"Turned off email for {domain.hostname}")
         return _ok(f"Stopped forwarding email for {domain.hostname}.", club=club.name)
     problem = club_mail.start(domain, to)
     if problem:
         return _error(problem)
+    club_sites.history(club, request.user, f"Turned on email for {domain.hostname}, to {to}")
     domain.refresh_from_db()
     row = _site_domain_row(domain)
     if not domain.mail_ready:
@@ -9169,6 +9178,8 @@ def remove_site_domain(request, params: dict[str, Any]) -> dict[str, Any]:
     if domain is None:
         return _error(f"{club.name}'s website has no domain {_str(params, 'domain') or ''}".strip() + ".")
     club_domains.remove(domain)
+    club_sites.history(club, request.user, f"Removed the domain {domain.hostname}")
+    club_sites.sync_homepage(site, moved_from={domain.hostname})
     return _ok(f"Removed {domain.hostname} from {club.name}'s website.", club=club.name)
 
 
@@ -17971,7 +17982,7 @@ SKILLS: dict[str, str] = {
     "ClubEditView": "update_club_setting",
     "ClubEventCreateView": "add_club_event",
     "ClubEventUpdateView": "update_club_event",
-    "ClubSiteView": "set_club_site",
+    "ClubSiteThemeView": "set_club_site",
     "ClubSitePageView": "save_site_page",
     "ClubSitePageHistoryView": "restore_site_page",
     "ClubSitePostView": "save_site_post",
@@ -18115,6 +18126,7 @@ NOT_A_SKILL: dict[str, str] = {
     "ClubSiteInlineSaveView": (
         "Saves a page edited in place on the club's own site; save_site_page changes the same page for an agent."
     ),
+    "ClubSiteLogoView": ("Drags the logo's height on the website itself, a size seen only by looking at the header."),
     "ClubSiteOrderView": (
         "Takes the menu or board as dragged into a new order; menu_position and position do it for an agent."
     ),

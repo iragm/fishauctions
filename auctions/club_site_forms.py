@@ -409,7 +409,8 @@ class FooterForm(forms.Form):
         from django.utils.html import format_html
 
         self.site = site
-        if site is not None and data is None and "initial" not in kwargs:
+        # Also on a POST, so changed_data (and the history line) compares against what is stored.
+        if site is not None and "initial" not in kwargs:
             kwargs["initial"] = {name: getattr(site, name) for name in self.FIELDS}
         super().__init__(data, *args, **kwargs)
         if site is None:
@@ -421,7 +422,7 @@ class FooterForm(forms.Form):
             if club_sites.safe_link(getattr(club, setting)):
                 continue
             field.disabled = True
-            field.initial = False
+            self.initial[name] = False
             field.help_text = format_html('Not set yet: add it in <a href="{}">club setup</a>.', setup)
 
     def save(self):

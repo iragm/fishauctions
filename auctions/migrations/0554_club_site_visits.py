@@ -5,24 +5,33 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
-
     dependencies = [
-        ('auctions', '0553_club_site_round4'),
+        ("auctions", "0553_club_site_round4"),
     ]
 
     operations = [
         migrations.CreateModel(
-            name='ClubSiteVisit',
+            name="ClubSiteVisit",
             fields=[
-                ('id', models.AutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
-                ('day', models.DateField()),
-                ('kind', models.CharField(choices=[('visitors', 'Visitors'), ('page', 'Page'), ('from', 'Came from')], max_length=10)),
-                ('key', models.CharField(blank=True, default='', max_length=255)),
-                ('count', models.PositiveIntegerField(default=0)),
-                ('site', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, related_name='visits', to='auctions.clubsite')),
+                ("id", models.AutoField(auto_created=True, primary_key=True, serialize=False, verbose_name="ID")),
+                ("day", models.DateField()),
+                (
+                    "kind",
+                    models.CharField(
+                        choices=[("visitors", "Visitors"), ("page", "Page"), ("from", "Came from")], max_length=10
+                    ),
+                ),
+                ("key", models.CharField(blank=True, default="", max_length=255)),
+                ("count", models.PositiveIntegerField(default=0)),
+                (
+                    "site",
+                    models.ForeignKey(
+                        on_delete=django.db.models.deletion.CASCADE, related_name="visits", to="auctions.clubsite"
+                    ),
+                ),
             ],
             options={
-                'unique_together': {('site', 'day', 'kind', 'key')},
+                "unique_together": {("site", "day", "kind", "key")},
             },
         ),
     ]

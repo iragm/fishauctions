@@ -378,16 +378,22 @@ def set_enabled(club, enabled: bool) -> None:
         sync_homepage(site)
 
 
-def sync_homepage(site) -> None:
+def sync_homepage(site, moved_from=()) -> None:
     """Keep the club's Website (``Club.homepage``, on its General page) at its website here, once it has
-    one: filled in while it is blank, and moved when the website moves to a new domain. A Website that
-    points anywhere else, like an old site still live, is the club's own and left alone."""
+    one: filled in while it is blank, and moved when the website moves. Only a Website on the site's own
+    address, a domain already showing it, or a host it just left (``moved_from``) is moved; one anywhere
+    else, like an old site still live on a domain added for email or not pointed here yet, is left alone."""
     club = site.club
     if not club.site_enabled:
         return
-    ours = {f"{site.subdomain}.{site_domain()}".lower()} | {
-        hostname.lower() for hostname in site.domains.values_list("hostname", flat=True)
-    }
+    ours = (
+        {f"{site.subdomain}.{site_domain()}".lower()}
+        | {
+            hostname.lower()
+            for hostname in site.domains.filter(verified=True, mail_only=False).values_list("hostname", flat=True)
+        }
+        | {host.lower() for host in moved_from if host}
+    )
     current = (club.homepage or "").strip()
     host = (urlsplit(current if "//" in current else f"//{current}").hostname or "").lower()
     if current and host not in ours:
@@ -396,6 +402,20 @@ def sync_homepage(site) -> None:
     if current != url:
         club.homepage = url
         club.save(update_fields=["homepage"])
+
+
+def own_hosts(site) -> set[str]:
+    """Every host this website answers on: its address here and the domains showing it."""
+    return {f"{site.subdomain}.{site_domain()}".lower()} | {
+        hostname.lower() for hostname in site.domains.filter(mail_only=False).values_list("hostname", flat=True)
+    }
+
+
+def history(club, user, action: str) -> None:
+    """A change to the club's website, for the club's history. Page text is never written here."""
+    from .models import ClubHistory
+
+    ClubHistory.objects.create(club=club, user=user, action=action[:800], applies_to="SETTINGS")
 
 
 def site_url(site, request=None) -> str:
@@ -1226,4 +1246,3 @@ def visit_numbers(site, days: int = VISIT_DAYS) -> dict:
         "top_from": top(ClubSiteVisit.KIND_FROM),
         "days": days,
     }
-

@@ -2138,7 +2138,9 @@ class EditModeTests(WritableMediaRoot, ClubSiteCase):
         for name in ("club_site_pages", "club_site_posts", "club_site_sponsors", "club_site_theme"):
             self.assertContains(page, reverse(name, kwargs={"slug": self.club.slug}))
             self.assertEqual(self.editor.get(reverse(name, kwargs={"slug": self.club.slug})).status_code, 200)
-        self.assertContains(self.editor.get(reverse("club_site_sponsors", kwargs={"slug": self.club.slug})), "Add a sponsor")
+        self.assertContains(
+            self.editor.get(reverse("club_site_sponsors", kwargs={"slug": self.club.slug})), "Add a sponsor"
+        )
         check = reverse("club_site_address_check", kwargs={"slug": self.club.slug})
         other = ClubSite.objects.create(club=Club.objects.create(name=_label()), subdomain=_label())
         self.assertEqual(self.editor.get(check, {"subdomain": other.subdomain}).json()["ok"], False)
@@ -2420,9 +2422,13 @@ class RoundFourTests(ClubSiteCase):
 
     def test_the_logo_is_dragged_bigger_or_smaller(self):
         url = f"/a/clubs/{self.club.slug}/site/logo/"
-        response = self.editor.post(url, json.dumps({"height": 999}), content_type="application/json", HTTP_HOST=self.host)
+        response = self.editor.post(
+            url, json.dumps({"height": 999}), content_type="application/json", HTTP_HOST=self.host
+        )
         self.assertEqual(response.json(), {"height": club_sites.LOGO_MAX})
-        self.assertEqual(self.editor.post(url, "x", content_type="application/json", HTTP_HOST=self.host).status_code, 400)
+        self.assertEqual(
+            self.editor.post(url, "x", content_type="application/json", HTTP_HOST=self.host).status_code, 400
+        )
         self.client.force_login(self.member)
         self.client.post(url, json.dumps({"height": 30}), content_type="application/json", HTTP_HOST=self.host)
         self.site.refresh_from_db()
@@ -2451,6 +2457,57 @@ class RoundFourTests(ClubSiteCase):
         club_sites.sync_homepage(self.site)
         self.club.refresh_from_db()
         self.assertEqual(self.club.homepage, "https://ourclub.org")
+
+    def test_a_homepage_elsewhere_survives_a_domain_for_email_or_not_yet_pointed(self):
+        from auctions.models import ClubSiteDomain
+
+        self.club.homepage = "https://ourclub.org"
+        self.club.save()
+        for mail_only, verified in ((True, False), (False, False)):
+            ClubSiteDomain.objects.filter(site=self.site).delete()
+            ClubSiteDomain.objects.create(
+                site=self.site, hostname="ourclub.org", mail_only=mail_only, verified=verified
+            )
+            club_sites.sync_homepage(self.site)
+            self.club.refresh_from_db()
+            self.assertEqual(self.club.homepage, "https://ourclub.org")
+
+    def test_the_homepage_moves_with_a_new_address(self):
+        club_sites.sync_homepage(self.site)
+        theme = reverse("club_site_theme", kwargs={"slug": self.club.slug})
+        form = self.editor.get(theme).context["form"]
+        data = {name: value for name, value in form.initial.items() if value is not None}
+        data["subdomain"] = "movedclub"
+        self.editor.post(theme, data)
+        self.club.refresh_from_db()
+        self.assertIn("movedclub.", self.club.homepage)
+
+    def test_website_changes_are_in_the_club_history(self):
+        logo = reverse("club_site_logo", kwargs={"slug": self.club.slug})
+        self.editor.post(logo, '{"height": 1e999}', content_type="application/json")
+        self.editor.post(logo, '{"height": 80}', content_type="application/json")
+        footer = f"/a/clubs/{self.club.slug}/site/dialog/footer/"
+        before = ClubHistory.objects.filter(club=self.club).count()
+        data = {
+            "footer_text": self.site.footer_text,
+            "footer_calendar": "on" if self.site.footer_calendar else "",
+        }
+        self.editor.post(footer, {k: v for k, v in data.items() if v}, HTTP_HOST=self.host)
+        self.assertEqual(ClubHistory.objects.filter(club=self.club).count(), before)
+        page = self.editor.post(
+            f"/a/clubs/{self.club.slug}/site/dialog/page/{self.home.pk}/", {"action": "delete"}, HTTP_HOST=self.host
+        )
+        self.assertEqual(page.status_code, 200)
+        actions = list(ClubHistory.objects.filter(club=self.club).values_list("action", flat=True))
+        self.assertTrue(any("80 pixels" in action for action in actions))
+        self.assertTrue(any(action.startswith("Deleted a website page") for action in actions))
+
+    def test_no_analytics_where_the_address_holds_a_token(self):
+        self.site.google_analytics_id = "G-ABC12345"
+        self.site.save()
+        club_sites.forget_site(self.site)
+        page = Client().get("/sso/confirm/sometoken/", HTTP_HOST=self.host)
+        self.assertNotContains(page, "googletagmanager", status_code=page.status_code)
 
     def test_email_at_the_domain_is_on_the_emails_page(self):
         emails = reverse("club_email_settings", kwargs={"slug": self.club.slug})

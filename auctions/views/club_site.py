@@ -11,7 +11,7 @@ import csv
 import json
 import secrets
 from datetime import timedelta
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 
 from dal import autocomplete
 from django.conf import settings
@@ -50,9 +50,9 @@ from auctions.club_site_forms import (
     SponsorForm,
     SponsorLogoForm,
 )
+from auctions.history import record_club_history
 from auctions.models import (
     ClubEvent,
-    ClubHistory,
     ClubSite,
     ClubSiteDomain,
     DonationVendor,
@@ -64,7 +64,6 @@ from auctions.models import (
     SitePageRevision,
     SitePost,
 )
-from auctions.history import record_club_history
 from auctions.services import club_managed_auctions_for, csv_cell, needs_email_reverification
 from auctions.views.base import (
     ClubViewMixin,
@@ -335,7 +334,8 @@ def club_site_confirm(request, token):
         if submission is None or submission.form.site_id != site.pk:
             raise Http404
         done = True
-    context = {**_chrome(request, site, False), "done": done}
+    # No analytics here: the address holds the token.
+    context = {**_chrome(request, site, False), "done": done, "analytics_id": ""}
     return render(request, "auctions/club_site/confirm.html", context)
 
 
@@ -401,6 +401,7 @@ def club_site_sso_start(request):
             "continue_url": f"{request.path}?{query.urlencode()}",
             "back_url": next_url,
             "accounts_host": club_sites.site_domain(),
+            "analytics_id": "",
         }
         return render(request, "auctions/club_site/sign_in.html", context)
     state = secrets.token_urlsafe(24)
@@ -545,9 +546,11 @@ class ClubSiteThemeView(_SiteEditorMixin, View):
         if not form.is_valid():
             return render(request, "auctions/club_site/theme.html", self._context(form=form))
         old = club_sites.site_for_club(self.club, create=False)
+        old_host = f"{old.subdomain}.{club_sites.site_domain()}" if old else ""
         club_sites.forget_site(old)
         form.save()
         club_sites.forget_site(self.site)
+        club_sites.sync_homepage(self.site, moved_from={old_host})
         if form.has_changed():
             record_club_history(self.club, "SETTINGS", "Changed the website's", request.user, form)
         messages.success(request, "Saved.")
@@ -589,11 +592,12 @@ class ClubSiteLogoView(_SiteEditorMixin, View):
     def post(self, request, slug):
         try:
             height = int(json.loads(request.body or b"{}").get("height"))
-        except (ValueError, TypeError, AttributeError):
+        except (ValueError, TypeError, AttributeError, OverflowError):
             return JsonResponse({"error": "That couldn't be read."}, status=400)
         self.site.logo_height = max(club_sites.LOGO_MIN, min(club_sites.LOGO_MAX, height))
         self.site.save(update_fields=["logo_height"])
         club_sites.forget_site(self.site)
+        _history(self.club, request.user, f"Set the website's logo to {self.site.logo_height} pixels tall")
         return JsonResponse({"height": self.site.logo_height})
 
 
@@ -619,6 +623,7 @@ class ClubSitePageView(_SiteEditorMixin, View):
         page = self._page(pk)
         if page and request.POST.get("action") == "delete":
             page.delete()
+            _history(self.club, request.user, f"Deleted the website page {page.title}")
             messages.success(request, f"Deleted {page.title}.")
             return redirect("club_site_pages", slug=self.club.slug)
         form = SitePageForm(request.POST, instance=page or SitePage(site=self.site), site=self.site)
@@ -630,6 +635,7 @@ class ClubSitePageView(_SiteEditorMixin, View):
         except club_sites.PathTaken as taken:
             form.add_error("path", str(taken))
             return render(request, "auctions/club_site/page_form.html", self._context(form=form, page=page))
+        _history(self.club, request.user, f"{'Changed' if page else 'Added'} the website page {saved.title}")
         if page is None:
             # A new page is written on the page itself, in the editor there.
             site_url = club_sites.site_url(self.site).rstrip("/")
@@ -711,6 +717,7 @@ class _SiteItemView(_SiteEditorMixin, View):
         item = self._item(pk)
         if item and request.POST.get("action") == "delete":
             item.delete()
+            _history(self.club, request.user, f"Deleted a website {self.noun}: {_label(item)}")
             messages.success(request, f"Deleted the {self.noun}.")
             return redirect(self.back, slug=self.club.slug)
         form = self.form_class(request.POST, request.FILES, instance=item or self.model(site=self.site), site=self.site)
@@ -721,6 +728,9 @@ class _SiteItemView(_SiteEditorMixin, View):
         except club_sites.PathTaken as taken:
             form.add_error(None, str(taken))
             return self._render(request, form, item)
+        _history(
+            self.club, request.user, f"{'Changed' if item else 'Added'} a website {self.noun}: {_label(form.instance)}"
+        )
         messages.success(request, "Saved.")
         return redirect(self.back, slug=self.club.slug)
 
@@ -777,6 +787,8 @@ class ClubSiteOrderView(_SiteEditorMixin, View):
             moved = club_sites.reorder_footer(self.site, keys)
         else:
             moved = club_sites.reorder_board(self.site, keys)
+        if moved:
+            _history(self.club, request.user, f"Rearranged the website's {what}")
         return JsonResponse({"moved": moved})
 
 
@@ -806,6 +818,7 @@ class ClubSiteDialogView(_SiteEditorMixin, View):
     form again with its problems."""
 
     kinds = ("link", "officer", "footer", "page", "newpage")
+    nouns = {"link": "link", "officer": "board member", "footer": "footer", "page": "page", "newpage": "page"}
 
     def dispatch(self, request, *args, **kwargs):
         if kwargs.get("what") not in self.kinds:
@@ -875,6 +888,7 @@ class ClubSiteDialogView(_SiteEditorMixin, View):
         item = self._item(what, pk)
         if item is not None and request.POST.get("action") == "delete":
             item.delete()
+            _history(self.club, request.user, f"Deleted a website {self.nouns[what]}: {_label(item)}")
             return JsonResponse({"saved": True, "go": "/" if what == "page" else ""})
         form = self._form(what, item, request.POST, request.FILES)
         if not form.is_valid():
@@ -884,6 +898,9 @@ class ClubSiteDialogView(_SiteEditorMixin, View):
         except club_sites.PathTaken as taken:
             form.add_error("path", str(taken))
             return self._render(request, what, item, form, status=400)
+        if what != "footer":
+            label = form.cleaned_data.get("title") or _label(form.instance)
+            _history(self.club, request.user, f"{'Changed' if item else 'Added'} a website {self.nouns[what]}: {label}")
         return JsonResponse({"saved": True, "go": go})
 
     def _save(self, request, what, item, form):
@@ -972,6 +989,7 @@ class ClubSiteSponsorLogoView(_SiteEditorMixin, View):
         form = SponsorLogoForm(request.POST, request.FILES, instance=vendor)
         if form.is_valid():
             form.save()
+            _history(self.club, request.user, f"Changed {vendor.name}'s logo on the website")
             messages.success(request, f"Saved {vendor.name}'s logo.")
         else:
             messages.error(request, "That logo couldn't be used. Try a PNG or JPEG.")
@@ -1001,6 +1019,7 @@ class ClubSiteFormView(_SiteEditorMixin, View):
         item = self._form(pk)
         if item and request.POST.get("action") == "delete":
             item.delete()
+            _history(self.club, request.user, f"Deleted the website form {item.title} and its answers")
             messages.success(request, f"Deleted {item.title} and its answers.")
             return redirect("club_site_forms", slug=self.club.slug)
         form = SiteFormForm(request.POST, instance=item or SiteForm(site=self.site), site=self.site)
@@ -1011,6 +1030,7 @@ class ClubSiteFormView(_SiteEditorMixin, View):
             saved = form.save()
             questions.instance = saved
             questions.save()
+        _history(self.club, request.user, f"{'Changed' if item else 'Added'} the website form {saved.title}")
         messages.success(request, f"Saved {saved.title}.")
         return redirect("club_site_form_edit", slug=self.club.slug, pk=saved.pk)
 
@@ -1079,7 +1099,11 @@ class ClubSiteImportView(_SiteEditorMixin, View):
         report = site_import.last_report(self.site)
         if not isinstance(report, dict):
             report = None
-        source = request.GET.get("from") or (report or {}).get("source") or self.club.homepage or ""
+        homepage = self.club.homepage or ""
+        host = (urlsplit(homepage if "//" in homepage else f"//{homepage}").hostname or "").lower()
+        if host in club_sites.own_hosts(self.site):
+            homepage = ""
+        source = request.GET.get("from") or (report or {}).get("source") or homepage
         failed = site_import.failed_files(self.site) if report and report.get("state") in ("done", "copying") else []
         context = self._context(report=report, source=source, failed_files=failed)
         return render(request, "auctions/club_site/import.html", context)
@@ -1089,7 +1113,9 @@ class ClubSiteImportView(_SiteEditorMixin, View):
         if problem:
             messages.error(request, problem)
         else:
-            _history(self.club, request.user, f"Started importing a website from {request.POST.get('source', '')[:300]}")
+            _history(
+                self.club, request.user, f"Started importing a website from {request.POST.get('source', '')[:300]}"
+            )
         return redirect("club_site_import", slug=self.club.slug)
 
 
@@ -1129,7 +1155,9 @@ class ClubSiteDomainsView(_SiteEditorMixin, View):
             if problem:
                 messages.error(request, problem)
             else:
-                _history(self.club, user, f"Added the domain {domain.hostname}{' for email' if domain.mail_only else ''}")
+                _history(
+                    self.club, user, f"Added the domain {domain.hostname}{' for email' if domain.mail_only else ''}"
+                )
                 if club_domains.check(domain) == "ok":
                     messages.success(request, f"{domain.hostname} works.")
             return self._back(request)
@@ -1142,6 +1170,7 @@ class ClubSiteDomainsView(_SiteEditorMixin, View):
             club_domains.remove(domain)
             _history(self.club, user, f"Removed the domain {domain.hostname}")
             messages.success(request, f"Removed {domain.hostname}.")
+            return self._back(request, moved_from={domain.hostname})
         elif action == "primary":
             club_domains.make_primary(domain)
             _history(self.club, user, f"Made {domain.hostname} the website's main domain")
@@ -1181,17 +1210,20 @@ class ClubSiteDomainsView(_SiteEditorMixin, View):
                 messages.error(request, "Couldn't check just now. Try again in a minute.")
         return self._back(request)
 
-    def _back(self, request):
+    def _back(self, request, moved_from=()):
         """Back where the button was: this page, or the club's Emails page (``next=emails``)."""
-        club_sites.sync_homepage(self.site)
+        club_sites.sync_homepage(self.site, moved_from=moved_from)
         if request.POST.get("next") == "emails":
             return redirect(f"{reverse('club_email_settings', kwargs={'slug': self.club.slug})}#domain-email")
         return redirect("club_site_domains", slug=self.club.slug)
 
 
-def _history(club, user, action: str) -> None:
-    """A change to the club's website settings, for the club's history."""
-    ClubHistory.objects.create(club=club, user=user, action=action[:800], applies_to="SETTINGS")
+_history = club_sites.history
+
+
+def _label(item) -> str:
+    """What a website item is called, for its history line."""
+    return getattr(item, "label", "") or getattr(item, "title", "") or getattr(item, "name", "") or "untitled"
 
 
 class ClubEventAutocomplete(LoginRequiredMixin, autocomplete.Select2QuerySetView):
@@ -1261,6 +1293,7 @@ class ClubSiteSponsorView(_SiteEditorMixin, View):
         if not form.is_valid():
             return self._render(request, form)
         vendor = form.save()
+        _history(self.club, request.user, f"Added {vendor.name} as a sponsor on the website")
         messages.success(request, f"Added {vendor.name}.")
         return redirect("club_site_sponsors", slug=self.club.slug)
 

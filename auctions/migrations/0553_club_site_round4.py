@@ -4,45 +4,64 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
-
     dependencies = [
-        ('auctions', '0552_club_site_round3'),
+        ("auctions", "0552_club_site_round3"),
     ]
 
     operations = [
         migrations.AddField(
-            model_name='clubsite',
-            name='footer_discord',
+            model_name="clubsite",
+            name="footer_discord",
             field=models.BooleanField(default=True),
         ),
         migrations.AddField(
-            model_name='clubsite',
-            name='footer_facebook',
+            model_name="clubsite",
+            name="footer_facebook",
             field=models.BooleanField(default=True),
         ),
         migrations.AddField(
-            model_name='clubsite',
-            name='footer_instagram',
+            model_name="clubsite",
+            name="footer_instagram",
             field=models.BooleanField(default=True),
         ),
         migrations.AddField(
-            model_name='clubsite',
-            name='google_analytics_id',
-            field=models.CharField(blank=True, default='', max_length=20),
+            model_name="clubsite",
+            name="google_analytics_id",
+            field=models.CharField(blank=True, default="", max_length=20),
         ),
         migrations.AddField(
-            model_name='clubsite',
-            name='logo_height',
+            model_name="clubsite",
+            name="logo_height",
             field=models.PositiveSmallIntegerField(default=40),
         ),
         migrations.AlterField(
-            model_name='clubsite',
-            name='theme',
-            field=models.CharField(choices=[('light', 'Light with a coloured header'), ('light_plain', 'Light with a white header'), ('dark', 'Dark'), ('app', 'auction.fish style')], default='light', max_length=20),
+            model_name="clubsite",
+            name="theme",
+            field=models.CharField(
+                choices=[
+                    ("light", "Light with a coloured header"),
+                    ("light_plain", "Light with a white header"),
+                    ("dark", "Dark"),
+                    ("app", "auction.fish style"),
+                ],
+                default="light",
+                max_length=20,
+            ),
         ),
         migrations.AlterField(
-            model_name='sitepage',
-            name='kind',
-            field=models.CharField(choices=[('page', 'None'), ('news', 'News posts'), ('events', 'Auctions and Events'), ('board', 'Board'), ('sponsors', 'Sponsors'), ('bap', 'Breeder awards')], default='page', max_length=20),
+            model_name="sitepage",
+            name="kind",
+            field=models.CharField(
+                choices=[
+                    ("page", "None"),
+                    ("news", "News posts"),
+                    ("events", "Auctions and Events"),
+                    ("board", "Board"),
+                    ("sponsors", "Sponsors"),
+                    ("bap", "Breeder awards"),
+                ],
+                default="page",
+                max_length=20,
+            ),
         ),
     ]
