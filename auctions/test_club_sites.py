@@ -1,0 +1,1686 @@
+"""Club websites (``auctions/club_sites.py``): routing by host, sign-in across, the editor and its skills."""
+
+import json
+import uuid
+from unittest import mock
+from urllib.parse import urlsplit
+
+from django.conf import settings
+from django.contrib.auth.models import User
+from django.core.cache import cache
+from django.core.files.storage import default_storage
+from django.test import Client, RequestFactory, TestCase, override_settings
+from django.urls import reverse
+from django.utils import timezone
+
+from auctions import club_sites, palette_actions
+from auctions.models import AgentProposal, Club, ClubMember, ClubSite, SitePage, SitePageRedirect, SitePageRevision
+from auctions.test_mcp_admin import AdminEndpointCase
+from auctions.tests import WritableMediaRoot
+
+DOMAIN = "auction.test"
+
+
+def _label():
+    # Parallel workers share one cache, so every test gets hosts nobody else has looked up.
+    return f"c{uuid.uuid4().hex[:12]}"
+
+
+class RulesTests(TestCase):
+    def test_paths(self):
+        for raw, expected in (
+            ("", ""),
+            ("/", ""),
+            ("/About/", "About"),
+            ("events//2027/", "events/2027"),
+            ("notes.html", "notes.html"),
+        ):
+            with self.subTest(raw=raw):
+                self.assertEqual(club_sites.normalize_path(raw), (expected, ""))
+        for raw in ("a/foo", "A", "sso/x", "static/x", "media", ".well-known/x", "robots.txt", "a b", "../x", "x/./y"):
+            with self.subTest(raw=raw):
+                self.assertTrue(club_sites.normalize_path(raw)[1])
+
+    @override_settings(SITE_DOMAIN=DOMAIN)
+    def test_hostnames(self):
+        self.assertEqual(club_sites.normalize_hostname("https://WWW.Example.org:443/x?y"), ("www.example.org", ""))
+        self.assertEqual(club_sites.normalize_hostname("bücher.example")[0], "xn--bcher-kva.example")
+        for raw in ("1.2.3.4", "localhost", f"x.{DOMAIN}", DOMAIN, "-bad.example", "a..b"):
+            with self.subTest(raw=raw):
+                self.assertTrue(club_sites.normalize_hostname(raw)[1])
+
+    def test_page_urls(self):
+        self.assertEqual(club_sites.page_url(""), "/")
+        self.assertEqual(club_sites.page_url("about"), "/about/")
+        self.assertEqual(club_sites.page_url("old/notes.html"), "/old/notes.html")
+
+    def test_text_on_a_colour(self):
+        self.assertEqual(club_sites.text_on("#ffffff"), "#000000")
+        self.assertEqual(club_sites.text_on("#1f5f8b"), "#ffffff")
+        self.assertEqual(club_sites.text_on("nonsense"), "#ffffff")
+
+
+@override_settings(SITE_DOMAIN=DOMAIN)
+class ClubSiteCase(TestCase):
+    def setUp(self):
+        self.club = Club.objects.create(name=f"Tropical {_label()}", site_enabled=True)
+        self.site = ClubSite.objects.create(club=self.club, subdomain=_label())
+        self.host = f"{self.site.subdomain}.{DOMAIN}"
+        self.admin = User.objects.create_user(username=_label(), password="pw", email="a@example.com")
+        ClubMember.objects.create(club=self.club, user=self.admin, permission_admin=True)
+        self.member = User.objects.create_user(username=_label(), password="pw", email="m@example.com")
+        ClubMember.objects.create(club=self.club, user=self.member)
+        self.outsider = User.objects.create_user(username=_label(), password="pw", email="o@example.com")
+        self.home = club_sites.save_page(self.site, self.admin, title="Welcome", path="", body="<p>Hello fish</p>")
+
+    def get(self, path, client=None, **extra):
+        return (client or self.client).get(path, HTTP_HOST=self.host, **extra)
+
+
+class PublicSiteTests(ClubSiteCase):
+    def test_home_page_is_the_clubs_own(self):
+        response = self.get("/")
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "Hello fish")
+        self.assertContains(response, self.club.name)
+        self.assertNotContains(response, settings.NAVBAR_BRAND)
+        self.assertNotContains(response, "auction.fish")
+
+    def test_a_club_whose_site_is_off_is_not_answered(self):
+        club_sites.set_enabled(self.club, False)
+        self.assertEqual(self.get("/").status_code, 400)
+
+    def test_a_page_its_address_and_a_redirect_from_the_old_one(self):
+        page = club_sites.save_page(self.site, self.admin, title="About", path="about", body="<p>We meet</p>")
+        self.assertContains(self.get("/about/"), "We meet")
+        self.assertRedirects(self.get("/about"), "/about/", fetch_redirect_response=False)
+        club_sites.save_page(self.site, self.admin, page=page, title="About", path="about-us", body=page.body)
+        self.assertRedirects(self.get("/about/"), "/about-us/", fetch_redirect_response=False)
+        self.assertEqual(self.get("/nothing-here/").status_code, 404)
+        # Moving back frees the address from its redirect.
+        club_sites.save_page(self.site, self.admin, page=page, title="About", path="about", body=page.body)
+        self.assertContains(self.get("/about/"), "We meet")
+        self.assertFalse(SitePageRedirect.objects.filter(site=self.site, old_path="about").exists())
+
+    def test_body_is_sanitised_on_save_and_again_when_shown(self):
+        page = club_sites.save_page(
+            self.site, self.admin, title="X", path="x", body='<p onclick="steal()">Hi</p><script>steal()</script>'
+        )
+        self.assertNotIn("script", page.body)
+        SitePage.objects.filter(pk=page.pk).update(body="<script>steal()</script><p>Hi</p>")
+        response = self.get("/x/")
+        self.assertNotContains(response, "<script>steal")
+
+    def test_pictures_and_known_embeds_survive_and_others_do_not(self):
+        body = (
+            '<p><img src="/media/django-summernote/fish.jpg" width="300" onerror="x()"></p>'
+            '<img src="javascript:alert(1)"><img src="data:image/png;base64,AAAA">'
+            '<iframe src="https://docs.google.com/forms/d/e/x/viewform?embedded=true" width="640" height="900">Loading</iframe>'
+            '<iframe src="https://www.youtube.com/embed/abc"></iframe>'
+            '<iframe src="https://evil.example/frame"></iframe><iframe src="http://docs.google.com/x"></iframe>'
+        )
+        cleaned = club_sites.clean_body(body)
+        self.assertIn('src="/media/django-summernote/fish.jpg"', cleaned)
+        self.assertIn("width:300px", cleaned)
+        self.assertNotIn("onerror", cleaned)
+        self.assertNotIn("javascript", cleaned)
+        self.assertNotIn("data:", cleaned)
+        self.assertIn("docs.google.com/forms", cleaned)
+        self.assertIn("height:900px", cleaned)
+        self.assertIn("youtube.com/embed", cleaned)
+        self.assertNotIn("evil.example", cleaned)
+        self.assertNotIn("http://docs", cleaned)
+        self.assertNotIn("Loading", cleaned)
+        self.assertEqual(club_sites.clean_body(cleaned), cleaned)
+
+    def test_members_only_means_paid_up_where_the_club_charges_dues(self):
+        club_sites.save_page(self.site, self.admin, title="Secret", path="secret", body="<p>s</p>", members_only=True)
+        self.client.force_login(self.member)
+        with mock.patch.object(Club, "charges_dues", new_callable=mock.PropertyMock, return_value=True):
+            self.assertEqual(self.get("/secret/").status_code, 404)
+            ClubMember.objects.filter(user=self.member).update(membership_last_paid=timezone.localdate())
+            self.assertEqual(self.get("/secret/").status_code, 200)
+
+    def test_an_old_address_does_not_reveal_where_a_hidden_page_went(self):
+        page = club_sites.save_page(self.site, self.admin, title="Board", path="board", body="")
+        club_sites.save_page(
+            self.site, self.admin, page=page, title="Board", path="board-2027", body="", members_only=True
+        )
+        self.assertEqual(self.get("/board/").status_code, 404)
+
+    def test_account_pages_live_on_this_site_only(self):
+        response = self.get("/a/password/reset/?x=1")
+        self.assertEqual(response["Location"], f"https://{DOMAIN}/password/reset/?x=1")
+        self.assertEqual(urlsplit(self.get("/a/admin/")["Location"]).netloc, DOMAIN)
+        self.assertEqual(urlsplit(self.get("/a/login/code/")["Location"]).netloc, DOMAIN)
+        self.assertEqual(
+            self.client.post("/a/password/reset/", {"email": "a@example.com"}, HTTP_HOST=self.host).status_code, 404
+        )
+
+    def test_drafts_and_members_only_pages(self):
+        club_sites.save_page(self.site, self.admin, title="Draft", path="draft", body="<p>d</p>", published=False)
+        club_sites.save_page(self.site, self.admin, title="Secret", path="secret", body="<p>s</p>", members_only=True)
+        self.assertEqual(self.get("/draft/").status_code, 404)
+        response = self.get("/secret/")
+        self.assertEqual(response.status_code, 302)
+        self.assertTrue(response["Location"].startswith("/a/login/"))
+        self.client.force_login(self.outsider)
+        self.assertEqual(self.get("/secret/").status_code, 404)
+        self.assertNotContains(self.get("/"), "Secret")
+        self.client.force_login(self.member)
+        self.assertContains(self.get("/secret/"), "<p>s</p>")
+        self.assertContains(self.get("/"), "Secret")
+        self.client.force_login(self.admin)
+        self.assertContains(self.get("/draft/"), "Not published")
+
+    def test_another_clubs_page_is_not_served_here(self):
+        other = Club.objects.create(name=f"Other {_label()}", site_enabled=True)
+        other_site = ClubSite.objects.create(club=other, subdomain=_label())
+        club_sites.save_page(other_site, self.admin, title="Theirs", path="theirs", body="<p>theirs</p>")
+        self.assertEqual(self.get("/theirs/").status_code, 404)
+        response = self.client.get("/theirs/", HTTP_HOST=f"{other_site.subdomain}.{DOMAIN}")
+        self.assertContains(response, "theirs")
+        self.assertNotContains(
+            self.client.get("/", HTTP_HOST=f"{other_site.subdomain}.{DOMAIN}"), "Hello fish", status_code=404
+        )
+
+    def test_this_site_is_under_a_on_a_club_host(self):
+        response = self.get(f"/a/clubs/{self.club.slug}/")
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, 'href="/a/')
+        self.assertEqual(self.get("/robots.txt")["Content-Type"], "text/plain")
+
+    def test_a_bare_link_to_our_own_machinery_goes_on_to_a(self):
+        self.assertRedirects(
+            self.get("/api/users/lot_notifications/?q=1"),
+            "/a/api/users/lot_notifications/?q=1",
+            fetch_redirect_response=False,
+        )
+        response = self.client.post("/lots/1/", HTTP_HOST=self.host)
+        self.assertEqual((response.status_code, response["Location"]), (307, "/a/lots/1/"))
+        # Words a club would use for a page of its own stay the club's, even where this site has a page.
+        self.assertEqual(self.get("/about/").status_code, 404)
+        self.assertEqual(self.get("/faq/").status_code, 404)
+        club_sites.save_page(self.site, self.admin, title="Our lots", path="lots/1", body="<p>ours</p>")
+        self.assertContains(self.get("/lots/1/"), "ours")
+
+    def test_a_websocket_from_the_club_host_is_let_in_and_a_stranger_is_not(self):
+        from asgiref.sync import async_to_sync, sync_to_async
+
+        from fishauctions.asgi import ClubSiteOriginValidator
+
+        reached = []
+
+        async def app(scope, receive, send):
+            reached.append("app")
+
+        async def refused(scope, receive, send):
+            reached.append("refused")
+
+        def connect(origin, host):
+            validator = ClubSiteOriginValidator(app)
+            validator.fallback = refused
+            scope = {"type": "websocket", "headers": [(b"origin", origin.encode()), (b"host", host.encode())]}
+            async_to_sync(validator)(scope, None, None)
+
+        # database_sync_to_async closes the connection, which a TestCase's transaction can't survive.
+        with mock.patch("channels.db.database_sync_to_async", sync_to_async):
+            connect(f"https://{self.host}", f"{self.host}:443")
+            connect("https://evil.example", self.host)
+            connect(f"https://{self.host}", "evil.example")
+            connect("https://evil.example", "evil.example")
+        self.assertEqual(reached, ["app", "refused", "refused", "refused"])
+
+    def test_our_own_host_is_untouched(self):
+        response = self.client.get("/about/")
+        self.assertNotEqual(getattr(response.wsgi_request, "urlconf", None), "auctions.club_site_urls")
+
+
+class SignInTests(ClubSiteCase):
+    def _start(self, club_client, next_url="/"):
+        response = self.get(f"/a/login/?next={next_url}", client=club_client)
+        self.assertEqual(response.status_code, 302)
+        location = urlsplit(response["Location"])
+        self.assertEqual(location.netloc, DOMAIN)
+        self.assertEqual(location.path, reverse("club_site_authorize"))
+        return location
+
+    def test_signing_in_hands_a_one_time_code_to_the_club_host(self):
+        club_client, main_client = Client(), Client()
+        main_client.force_login(self.member)
+        start = self._start(club_client, "/about/")
+        response = main_client.get(f"{start.path}?{start.query}")
+        self.assertEqual(response.status_code, 302)
+        back = urlsplit(response["Location"])
+        self.assertEqual((back.netloc, back.path), (self.host, "/sso/callback/"))
+        callback = self.get(f"{back.path}?{back.query}", client=club_client)
+        self.assertRedirects(callback, "/about/", fetch_redirect_response=False)
+        self.assertContains(self.get("/", client=club_client), "Sign out")
+        # The code is spent.
+        replay = Client()
+        self.assertEqual(self.get(f"{back.path}?{back.query}", client=replay).status_code, 400)
+
+    def test_a_code_needs_the_state_this_browser_started_with(self):
+        attacker, victim, main_client = Client(), Client(), Client()
+        main_client.force_login(self.outsider)
+        start = self._start(attacker)
+        back = urlsplit(main_client.get(f"{start.path}?{start.query}")["Location"])
+        self._start(victim)
+        self.assertEqual(self.get(f"{back.path}?{back.query}", client=victim).status_code, 400)
+        self.assertNotIn("_auth_user_id", victim.session)
+
+    def test_a_code_is_good_only_on_its_own_host(self):
+        other = ClubSite.objects.create(club=Club.objects.create(name=_label(), site_enabled=True), subdomain=_label())
+        code = club_sites.issue_code(self.member, self.host, "s")
+        self.assertIsNone(club_sites.redeem_code(code, f"{other.subdomain}.{DOMAIN}", "s"))
+        code = club_sites.issue_code(self.member, self.host, "s")
+        self.assertIsNone(club_sites.redeem_code(code, self.host, "t"))
+        code = club_sites.issue_code(self.member, self.host, "s")
+        self.assertEqual(club_sites.redeem_code(code, self.host, "s"), self.member)
+
+    def test_authorize_sends_codes_only_to_club_hosts(self):
+        self.client.force_login(self.member)
+        url = reverse("club_site_authorize")
+        self.assertEqual(self.client.get(url, {"host": "evil.example", "state": "x"}).status_code, 404)
+        # Only the subdomain exactly as stored: the collation's near matches never get a code.
+        for near in (f"{self.site.subdomain} .{DOMAIN}", f"ç{self.site.subdomain[1:]}.{DOMAIN}"):
+            with self.subTest(host=near):
+                self.assertIsNone(club_sites.site_for_host(near))
+                self.assertFalse(club_sites.signs_in_here(near))
+                self.assertEqual(self.client.get(url, {"host": near, "state": "x"}).status_code, 404)
+        club_sites.set_enabled(self.club, False)
+        self.assertEqual(self.client.get(url, {"host": self.host, "state": "x"}).status_code, 404)
+
+    def test_a_clubs_own_domain_gets_codes_only_while_it_points_here(self):
+        from auctions import club_domains
+        from auctions.models import ClubSiteDomain
+
+        host = f"{_label()}.example"
+        ClubSiteDomain.objects.create(site=self.site, hostname=host, verified=True)
+        self.client.force_login(self.member)
+        url = reverse("club_site_authorize")
+        with mock.patch.object(club_domains, "points_here", return_value=False):
+            self.assertEqual(self.client.get("/", HTTP_HOST=host).status_code, 200)
+            self.assertEqual(self.client.get("/a/login/", HTTP_HOST=host).status_code, 404)
+            self.assertEqual(self.client.get(url, {"host": host, "state": "x"}).status_code, 404)
+        with mock.patch.object(club_domains, "points_here", return_value=True):
+            response = self.client.get(url, {"host": host, "state": "x"})
+            self.assertEqual(response.status_code, 302)
+            self.assertEqual(urlsplit(response["Location"]).netloc, host)
+            # Unverifying it stops it answering at once, cache or no cache.
+            self.site.domains.update(verified=False)
+            self.assertEqual(self.client.get("/", HTTP_HOST=host).status_code, 400)
+            self.assertEqual(self.client.get(url, {"host": host, "state": "x"}).status_code, 404)
+
+    def test_next_never_leaves_the_club_host(self):
+        club_client = Client()
+        self.get("/a/login/?next=https://evil.example/", client=club_client)
+        self.assertEqual(club_client.session["club_site_sso"]["next"], "/")
+        signed_in = Client()
+        signed_in.force_login(self.member)
+        for bad in ("https://evil.example/", "//evil.example/", "/\\evil.example/"):
+            with self.subTest(next=bad):
+                response = self.get("/a/login/", client=signed_in, data={"next": bad})
+                self.assertRedirects(response, "/", fetch_redirect_response=False)
+        response = self.get("/a/login/", client=signed_in, data={"next": "/about/"})
+        self.assertRedirects(response, "/about/", fetch_redirect_response=False)
+
+
+class EditorTests(ClubSiteCase):
+    def test_only_settings_editors_reach_the_editor(self):
+        url = reverse("club_site", kwargs={"slug": self.club.slug})
+        self.client.force_login(self.member)
+        self.assertEqual(self.client.get(url).status_code, 403)
+        self.client.force_login(self.admin)
+        self.assertEqual(self.client.get(url).status_code, 200)
+        club_sites.set_enabled(self.club, False)
+        self.assertEqual(self.client.get(url).status_code, 404)
+
+    def test_adding_changing_and_restoring_a_page(self):
+        self.client.force_login(self.admin)
+        add = reverse("club_site_page_add", kwargs={"slug": self.club.slug})
+        data = {"title": "Meetings", "path": "/meetings/", "body": "<p>One</p>", "published": "on", "menu_order": 0}
+        self.assertEqual(self.client.post(add, data).status_code, 302)
+        page = SitePage.objects.get(site=self.site, path="meetings")
+        edit = reverse("club_site_page_edit", kwargs={"slug": self.club.slug, "pk": page.pk})
+        self.client.post(edit, {**data, "body": "<p>Two</p>"})
+        page.refresh_from_db()
+        self.assertEqual(page.body, "<p>Two</p>")
+        first = page.revisions.order_by("saved_on", "pk").first()
+        history = reverse("club_site_page_history", kwargs={"slug": self.club.slug, "pk": page.pk})
+        self.client.post(history, {"revision": first.pk})
+        page.refresh_from_db()
+        self.assertEqual(page.body, "<p>One</p>")
+        self.assertEqual(page.revisions.count(), 3)
+
+    def test_an_address_the_site_uses_or_another_page_has_is_refused(self):
+        self.client.force_login(self.admin)
+        add = reverse("club_site_page_add", kwargs={"slug": self.club.slug})
+        for path in ("a/clubs", ""):
+            with self.subTest(path=path):
+                response = self.client.post(add, {"title": "T", "path": path, "body": "", "menu_order": 0})
+                self.assertEqual(response.status_code, 200)
+        self.assertEqual(SitePage.objects.filter(site=self.site).count(), 1)
+
+    def test_a_page_of_another_club_is_out_of_reach(self):
+        other_site = ClubSite.objects.create(
+            club=Club.objects.create(name=_label(), site_enabled=True), subdomain=_label()
+        )
+        theirs = club_sites.save_page(other_site, self.admin, title="Theirs", path="t", body="")
+        self.client.force_login(self.admin)
+        url = reverse("club_site_page_edit", kwargs={"slug": self.club.slug, "pk": theirs.pk})
+        self.assertEqual(self.client.post(url, {"action": "delete"}).status_code, 404)
+        self.assertTrue(SitePage.objects.filter(pk=theirs.pk).exists())
+
+    def test_revisions_are_capped(self):
+        with mock.patch.object(club_sites, "REVISIONS_KEPT", 3):
+            for n in range(5):
+                club_sites.save_page(
+                    self.site, self.admin, page=self.home, title="Welcome", path="", body=f"<p>{n}</p>"
+                )
+        self.assertEqual(SitePageRevision.objects.filter(page=self.home).count(), 3)
+        self.assertEqual(self.home.revisions.first().body, "<p>4</p>")
+
+    def test_only_a_superuser_turns_a_site_on(self):
+        club = Club.objects.create(name=_label())
+        ClubMember.objects.create(club=club, user=self.admin, permission_admin=True)
+        url = reverse("club_site_enable", kwargs={"slug": club.slug})
+        self.client.force_login(self.admin)
+        self.assertEqual(self.client.post(url, {"enabled": "1"}).status_code, 403)
+        owner = User.objects.create_superuser(_label(), "s@example.com", "pw")
+        self.client.force_login(owner)
+        self.client.post(url, {"enabled": "1"})
+        club.refresh_from_db()
+        self.assertTrue(club.site_enabled)
+        self.assertTrue(ClubSite.objects.filter(club=club).exists())
+
+
+class SkillTests(ClubSiteCase):
+    def run_skill(self, name, params, user=None):
+        request = RequestFactory().post("/")
+        request.user = user or self.admin
+        request.palette_page = {}
+        return palette_actions.run_action(request, name, {"club": self.club.name, **params})
+
+    def test_an_agent_builds_a_page(self):
+        result = self.run_skill(
+            "save_site_page", {"title": "Bylaws", "path": "about/bylaws", "body_html": "<p>Rules</p>"}
+        )
+        self.assertNotIn("error", result, result)
+        page = SitePage.objects.get(site=self.site, path="about/bylaws")
+        result = self.run_skill("read_site_page", {"page": "/about/bylaws/"})
+        self.assertEqual(result["body_html"], "<p>Rules</p>")
+        self.run_skill("save_site_page", {"page": "Bylaws", "body_html": "<p>New rules</p>", "members_only": True})
+        page.refresh_from_db()
+        self.assertTrue(page.members_only)
+        self.assertEqual(page.title, "Bylaws")
+        version = self.run_skill("read_site_page", {"page": "Bylaws"})["versions"][-1]["version"]
+        self.run_skill("restore_site_page", {"page": "Bylaws", "version": version})
+        page.refresh_from_db()
+        self.assertEqual(page.body, "<p>Rules</p>")
+        listed = self.run_skill("club_site", {})
+        self.assertIn("/about/bylaws/", [row["path"] for row in listed["pages"]])
+        self.run_skill("remove_site_page", {"page": "Bylaws"})
+        self.assertFalse(SitePage.objects.filter(pk=page.pk).exists())
+
+    def test_colours_and_address(self):
+        new = _label()
+        result = self.run_skill("set_club_site", {"subdomain": new, "primary_color": "#00AA00"})
+        self.assertNotIn("error", result, result)
+        self.site.refresh_from_db()
+        self.assertEqual((self.site.subdomain, self.site.primary_color), (new, "#00aa00"))
+        # The old address stops answering at once.
+        self.assertEqual(self.get("/").status_code, 400)
+        self.assertEqual(self.client.get("/", HTTP_HOST=f"{new}.{DOMAIN}").status_code, 200)
+        self.assertIn("error", self.run_skill("set_club_site", {"primary_color": "red"}))
+
+    def test_members_and_strangers_cant(self):
+        for user in (self.member, self.outsider):
+            with self.subTest(user=user.username):
+                result = self.run_skill("save_site_page", {"title": "Mine", "path": "mine"}, user=user)
+                self.assertIn("error", result)
+        self.assertFalse(SitePage.objects.filter(path="mine").exists())
+
+    def test_a_site_that_is_off_has_no_skills(self):
+        club_sites.set_enabled(self.club, False)
+        self.assertIn("isn't turned on", self.run_skill("club_site", {})["error"])
+
+
+class EnableThroughProposalTests(AdminEndpointCase):
+    def test_the_owner_approves_turning_a_club_site_on(self):
+        club = Club.objects.create(name=f"Proposed {_label()}")
+        result = self.call(
+            "propose_change",
+            {"summary": "Turn the website on", "steps": [{"tool": "enable_club_site", "arguments": {"club": club.pk}}]},
+        )
+        self.assertFalse(result["isError"], result)
+        club.refresh_from_db()
+        self.assertFalse(club.site_enabled)
+        proposal = AgentProposal.objects.get(status=AgentProposal.STATUS_PENDING)
+        self.client.force_login(self.owner)
+        self.client.post(reverse("agent_proposals"), {"pk": proposal.pk, "decision": "approve"})
+        proposal.refresh_from_db()
+        self.assertEqual(proposal.status, AgentProposal.STATUS_APPLIED, proposal.results)
+        club.refresh_from_db()
+        self.assertTrue(club.site_enabled)
+
+    def test_an_unknown_club_is_refused_when_proposed(self):
+        result = self.call(
+            "propose_change",
+            {"summary": "x", "steps": [{"tool": "enable_club_site", "arguments": {"club": "No Such Club"}}]},
+        )
+        self.assertTrue(result["isError"] or "no one club" in str(result).lower(), result)
+
+
+class SectionTests(ClubSiteCase):
+    def test_each_theme_is_a_class_on_the_page(self):
+        for theme, _label in ClubSite.THEME_CHOICES:
+            ClubSite.objects.filter(pk=self.site.pk).update(theme=theme)
+            self.assertContains(self.get("/"), f'class="theme-{theme}"')
+
+    def test_news_lives_at_wordpress_addresses(self):
+        import datetime
+
+        club_sites.save_page(self.site, self.admin, title="News", path="news", body="", kind="news")
+        post = club_sites.save_post(
+            self.site, title="Fall swap!", body="<p>Swap</p>", published_on=datetime.date(2024, 9, 3)
+        )
+        hidden = club_sites.save_post(
+            self.site,
+            title="Fall swap!",
+            body="<p>Directory</p>",
+            published_on=datetime.date(2024, 9, 3),
+            members_only=True,
+        )
+        self.assertEqual(club_sites.post_url(post), "/2024/09/03/fall-swap/")
+        self.assertEqual(hidden.slug, "fall-swap-2")
+        self.assertContains(self.get("/2024/09/03/fall-swap/"), "Swap")
+        self.assertRedirects(self.get("/2024/09/03/fall-swap"), "/2024/09/03/fall-swap/", fetch_redirect_response=False)
+        self.assertEqual(self.get("/2024/02/31/fall-swap/").status_code, 404)
+        news = self.get("/news/")
+        self.assertContains(news, "/2024/09/03/fall-swap/")
+        self.assertNotContains(news, "fall-swap-2")
+        self.assertEqual(self.get("/2024/09/03/fall-swap-2/").status_code, 302)
+
+    def test_board_shows_an_email_only_when_the_club_says_so(self):
+        from auctions.models import SiteOfficer
+
+        club_sites.save_page(self.site, self.admin, title="Board", path="board", body="", kind="board")
+        SiteOfficer.objects.create(site=self.site, title="President", name="Pat", email="pat@example.com")
+        SiteOfficer.objects.create(
+            site=self.site, title="Treasurer", name="Sam", email="sam@example.com", show_email=True
+        )
+        response = self.get("/board/")
+        self.assertContains(response, "President")
+        self.assertNotContains(response, "pat@example.com")
+        self.assertContains(response, "sam@example.com")
+
+    def test_sponsors_are_thanked_for_a_year_after_their_last_gift(self):
+        import datetime
+
+        from django.utils import timezone
+
+        from auctions.models import DonationVendor
+
+        club_sites.save_page(self.site, self.admin, title="Sponsors", path="sponsors", body="", kind="sponsors")
+        today = timezone.localdate()
+        DonationVendor.objects.create(
+            club=self.club, name="Recent Fish", last_donated_on=today, website="javascript:x()"
+        )
+        DonationVendor.objects.create(
+            club=self.club, name="Old Fish", last_donated_on=today - datetime.timedelta(days=400)
+        )
+        DonationVendor.objects.create(club=self.club, name="Shy Fish", last_donated_on=today, show_on_site=False)
+        received = DonationVendor.objects.create(club=self.club, name="New Fish", status=DonationVendor.STATUS_RECEIVED)
+        self.assertEqual(received.last_donated_on, today)
+        response = self.get("/sponsors/")
+        self.assertContains(response, "Recent Fish")
+        self.assertContains(response, "New Fish")
+        self.assertNotContains(response, "Old Fish")
+        self.assertNotContains(response, "Shy Fish")
+        self.assertNotContains(response, "javascript")
+
+    def test_menu_links_are_web_addresses_only(self):
+        from auctions.models import SiteMenuLink
+
+        SiteMenuLink.objects.create(site=self.site, label="Facebook", url="https://facebook.com/groups/x", menu_order=5)
+        SiteMenuLink.objects.create(site=self.site, label="Bad", url="javascript:alert(1)")
+        response = self.get("/")
+        self.assertContains(response, "https://facebook.com/groups/x")
+        self.assertNotContains(response, "javascript:")
+        self.assertEqual(club_sites.safe_link("example.org/shop"), "https://example.org/shop")
+        self.assertEqual(club_sites.safe_link("//evil.example"), "")
+
+
+class SectionSkillTests(SkillTests):
+    def test_posts_board_and_menu_links_through_skills(self):
+        from auctions.models import SiteMenuLink, SiteOfficer, SitePost
+
+        self.assertNotIn("error", self.run_skill("save_site_post", {"title": "Meeting recap", "date": "2026-11-02"}))
+        self.run_skill("save_site_post", {"post": "recap", "body_html": "<p>Great talk</p>"})
+        self.assertEqual(SitePost.objects.get(site=self.site).body, "<p>Great talk</p>")
+        self.run_skill("save_site_officer", {"name": "Pat", "role": "President", "email": "pat@example.com"})
+        self.run_skill("save_site_officer", {"officer": "Pat", "show_email": True})
+        self.assertTrue(SiteOfficer.objects.get(site=self.site).show_email)
+        self.assertIn("error", self.run_skill("save_site_menu_link", {"label": "X", "link": "javascript:x()"}))
+        self.run_skill("save_site_menu_link", {"label": "Auctions", "link": "/a/auctions/"})
+        self.assertEqual(SiteMenuLink.objects.get(site=self.site).url, "/a/auctions/")
+        self.run_skill("save_site_page", {"title": "Board", "path": "board", "shows": "board"})
+        self.assertEqual(SitePage.objects.get(site=self.site, path="board").kind, "board")
+        for name, params in (
+            ("remove_site_post", {"post": "Meeting recap"}),
+            ("remove_site_officer", {"officer": "Pat"}),
+            ("remove_site_menu_link", {"menu_link": "Auctions"}),
+        ):
+            self.assertNotIn("error", self.run_skill(name, params))
+        self.assertFalse(SitePost.objects.filter(site=self.site).exists())
+        self.assertFalse(SiteOfficer.objects.filter(site=self.site).exists())
+
+    def test_a_sponsor_through_the_donation_desk(self):
+        from auctions.models import DonationVendor
+
+        self.club.enable_donation_tracking = True
+        self.club.save()
+        vendor = DonationVendor.objects.create(club=self.club, name="Fish Store", last_donated_on="2026-10-01")
+        result = self.run_skill(
+            "update_donation_vendor", {"vendor": "Fish Store", "website": "fishstore.example", "show_on_site": False}
+        )
+        self.assertNotIn("error", result, result)
+        vendor.refresh_from_db()
+        self.assertEqual(vendor.website, "https://fishstore.example")
+        self.assertFalse(vendor.show_on_site)
+        self.assertEqual(str(vendor.last_donated_on), "2026-10-01")
+        # A change that names none of them leaves them alone.
+        self.run_skill("update_donation_vendor", {"vendor": "Fish Store", "context": "Sells plants"})
+        vendor.refresh_from_db()
+        self.assertFalse(vendor.show_on_site)
+        self.assertEqual(vendor.website, "https://fishstore.example")
+
+
+class SectionReviewTests(SkillTests):
+    def test_a_post_keeps_its_address_and_an_old_one_follows_it(self):
+        import datetime
+
+        post = club_sites.save_post(self.site, title="Fall swap", body="", published_on=datetime.date(2024, 9, 3))
+        club_sites.save_post(self.site, post=post, title="Fall swap!!", body="", published_on=post.published_on)
+        self.assertEqual(club_sites.post_url(post), "/2024/09/03/fall-swap/")
+        club_sites.save_post(self.site, post=post, title="Fall swap", body="", published_on=datetime.date(2024, 9, 4))
+        self.assertRedirects(
+            self.get("/2024/09/03/fall-swap/"), "/2024/09/04/fall-swap/", fetch_redirect_response=False
+        )
+
+    def test_two_posts_with_one_title_can_each_be_picked(self):
+        import datetime
+
+        from auctions.models import SitePost
+
+        for day in (1, 2):
+            club_sites.save_post(self.site, title="Recap", body="", published_on=datetime.date(2026, 10, day))
+        asked = self.run_skill("remove_site_post", {"post": "Recap"})
+        choice = asked["options"][0]["value"]
+        self.assertNotIn("error", self.run_skill("remove_site_post", {"post": choice}))
+        self.assertEqual(SitePost.objects.filter(site=self.site).count(), 1)
+
+    def test_dated_page_addresses_and_backslash_links_are_refused(self):
+        self.assertTrue(club_sites.normalize_path("2024/09/03/x")[1])
+        self.assertEqual(club_sites.safe_link("/\\\\evil.example"), "")
+
+    def test_an_old_received_vendor_is_not_put_on_the_website_by_an_unrelated_save(self):
+        from auctions.models import DonationVendor
+
+        vendor = DonationVendor.objects.create(club=self.club, name="Old Store")
+        DonationVendor.objects.filter(pk=vendor.pk).update(status=DonationVendor.STATUS_RECEIVED, last_donated_on=None)
+        vendor = DonationVendor.objects.get(pk=vendor.pk)
+        vendor.context = "notes"
+        vendor.save(update_fields=["context"])
+        vendor.refresh_from_db()
+        self.assertIsNone(vendor.last_donated_on)
+
+
+class WebsiteFormTests(ClubSiteCase):
+    """Forms on a club's website (``auctions/site_forms.py``)."""
+
+    def setUp(self):
+        super().setUp()
+        from auctions.models import SiteForm, SiteFormField
+
+        self.club.contact_email = "board@example.com"
+        self.club.save()
+        self.form = SiteForm.objects.create(site=self.site, title="Contact us", notify="board@example.com")
+        self.question = SiteFormField.objects.create(form=self.form, label="Message", kind="long", required=True)
+        self.page = club_sites.save_page(
+            self.site, self.admin, title="Contact", path="contact", body="", form=self.form
+        )
+        # The send limit counts by address in a cache every run shares, and test databases reuse ids.
+        number = uuid.uuid4().int
+        self.address = f"10.{number % 250}.{number // 250 % 250}.{number // 62500 % 250}"
+
+    def send(self, data=None, client=None, path="/contact/"):
+        payload = {"name": "Sam", "email": "sam@example.com", f"q{self.question.pk}": "Hello there"}
+        payload.update(data or {})
+        with self.captureOnCommitCallbacks(execute=True):
+            return (client or self.client).post(path, payload, HTTP_HOST=self.host, REMOTE_ADDR=self.address)
+
+    def answers(self):
+        from auctions.models import SiteFormSubmission
+
+        return SiteFormSubmission.objects.filter(form=self.form)
+
+    def test_a_visitor_sends_the_contact_form_and_the_club_hears(self):
+        from post_office.models import Email
+
+        page = self.get("/contact/")
+        self.assertContains(page, "Contact us")
+        self.assertContains(page, 'name="name"')
+        response = self.send()
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response["Location"], f"/contact/?sent={self.form.pk}")
+        answer = self.answers().get()
+        self.assertEqual(answer.answers, [{"label": "Message", "value": "Hello there"}])
+        email = Email.objects.filter(to=["board@example.com"]).latest("pk")
+        self.assertIn("Hello there", email.message)
+        self.assertEqual(email.headers["Reply-To"], "sam@example.com")
+        self.assertFalse(Email.objects.filter(to=["sam@example.com"]).exists())
+        self.assertContains(self.get(f"/contact/?sent={self.form.pk}"), "Thanks")
+
+    def test_bots_missing_answers_and_closed_forms(self):
+        self.send({"website_address": "http://spam.example"})
+        self.assertFalse(self.answers().exists())
+        response = self.send({f"q{self.question.pk}": ""})
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(self.answers().exists())
+        self.form.is_open = False
+        self.form.save()
+        self.assertContains(self.get("/contact/"), "This form is closed.")
+        self.assertEqual(self.send().status_code, 200)
+        self.assertFalse(self.answers().exists())
+
+    def test_a_page_without_a_form_takes_no_posts(self):
+        response = self.client.post("/", {"name": "x"}, HTTP_HOST=self.host)
+        self.assertEqual(response.status_code, 405)
+
+    def test_too_many_sends_from_one_address(self):
+        with mock.patch.object(site_forms_module(), "SENDS_PER_HOUR", 1):
+            self.send()
+            response = self.send({"email": "other@example.com"})
+        self.assertContains(response, "Try again in an hour")
+        self.assertEqual(self.answers().count(), 1)
+
+    def test_event_sign_up_fills_up(self):
+        self.form.kind = "event"
+        self.form.capacity = 1
+        self.form.save()
+        self.send()
+        self.assertEqual(self.send({"email": "late@example.com"}).status_code, 200)
+        self.assertEqual(self.answers().count(), 1)
+        self.assertContains(self.get("/contact/"), "It&#x27;s full.")
+
+    def test_a_paid_event_sign_up_opens_an_invoice_that_isnt_dues(self):
+        from auctions.models import ClubMember
+        from auctions.views.club_pages import _get_or_create_membership_invoice
+
+        self.form.kind = "event"
+        self.form.price = 15
+        self.form.save()
+        self.client.force_login(self.member)
+        with mock.patch("auctions.site_forms.takes_payment", return_value=True):
+            response = self.send()
+        invoice = self.answers().get().invoice
+        self.assertEqual(response["Location"], f"/a/invoices/{invoice.no_login_link}/")
+        self.assertEqual(invoice.status, "UNPAID")
+        self.assertFalse(invoice.is_club_dues)
+        self.assertEqual(invoice.net, -15)
+        self.assertEqual(invoice.club_payment_description, f"{self.club.name}: Contact us")
+        member = ClubMember.objects.get(club=self.club, user=self.member)
+        self.assertNotEqual(_get_or_create_membership_invoice(self.club, member).pk, invoice.pk)
+        page = self.client.get(response["Location"], HTTP_HOST=self.host)
+        self.assertContains(page, "Contact us")
+        self.assertNotContains(page, "Annual membership fee")
+
+    def test_without_online_payment_a_price_is_paid_there(self):
+        self.form.kind = "event"
+        self.form.price = 15
+        self.form.save()
+        response = self.send()
+        self.assertEqual(response["Location"], f"/contact/?sent={self.form.pk}")
+        self.assertIsNone(self.answers().get().invoice)
+
+    def test_joining_needs_a_signed_in_person_and_an_open_club(self):
+        from auctions.models import ClubMember
+
+        self.form.kind = "join"
+        self.form.save()
+        self.assertContains(self.get("/contact/"), "Sign in to join")
+        self.assertEqual(self.send().status_code, 200)
+        self.assertFalse(self.answers().exists())
+        self.client.force_login(self.outsider)
+        self.assertContains(self.send(), "isn&#x27;t taking new members")
+        self.club.allow_joining = True
+        self.club.save()
+        response = self.send()
+        self.assertEqual(response.status_code, 302)
+        member = ClubMember.objects.get(club=self.club, user=self.outsider)
+        self.assertEqual(member.source, "website")
+        self.assertEqual(self.answers().get().member, member)
+
+    def test_a_mailing_list_sign_up_confirms_before_it_joins_the_list(self):
+        import re
+
+        from post_office.models import Email
+
+        from auctions import site_forms
+
+        self.form.kind = "mailing"
+        self.form.save()
+        self.send()
+        self.send({"email": "SAM@example.com"})
+        self.assertEqual(self.answers().count(), 1)
+        # One email to the typed address, with nothing in it the visitor wrote.
+        email = Email.objects.filter(to=["sam@example.com"]).latest("pk")
+        self.assertNotIn("Hello there", email.message)
+        self.assertNotIn("Sam", email.message.replace(self.club.name, ""))
+        path = urlsplit(re.search(r"https?://\S+", email.message).group(0)).path
+        self.assertTrue(path.startswith("/sso/confirm/"))
+        # Opening the link confirms nothing: a mail scanner opens links too.
+        self.assertContains(self.get(path), "Confirm")
+        self.assertIsNone(self.answers().get().confirmed_on)
+        with (
+            mock.patch("auctions.tasks.add_site_signup_to_list.delay") as queued,
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            self.assertContains(self.client.post(path, HTTP_HOST=self.host), "on the list")
+        answer = self.answers().get()
+        self.assertIsNotNone(answer.confirmed_on)
+        queued.assert_called_once_with(answer.pk)
+        # Only on its own site, and only a link this site signed.
+        other = ClubSite.objects.create(club=Club.objects.create(name=_label(), site_enabled=True), subdomain=_label())
+        self.assertEqual(self.client.post(path, HTTP_HOST=f"{other.subdomain}.{DOMAIN}").status_code, 404)
+        self.assertEqual(self.client.post("/sso/confirm/nonsense/", HTTP_HOST=self.host).status_code, 404)
+        self.assertEqual(site_forms.confirm(site_forms.confirm_token(answer)[:-2] + "xx"), None)
+
+    def test_a_sign_up_can_ask_again_but_a_flood_stops(self):
+        from post_office.models import Email
+
+        from auctions import site_forms
+
+        self.form.kind = "mailing"
+        self.form.save()
+        self.send()
+        self.send()
+        self.send()
+        self.assertEqual(Email.objects.filter(to=["sam@example.com"]).count(), 2)
+        cache.set(site_forms._confirms_key(self.site), site_forms.CONFIRMS_PER_DAY, 600)
+        self.addCleanup(cache.delete, site_forms._confirms_key(self.site))
+        self.assertContains(self.send({"email": "pat@example.com"}), "paused")
+        self.assertFalse(self.answers().filter(email="pat@example.com").exists())
+
+    def test_a_confirmed_sign_up_joins_mailchimp_or_brevo(self):
+        from auctions import site_forms
+        from auctions.models import SiteFormSubmission
+
+        self.form.kind = "mailing"
+        self.form.save()
+        answer = SiteFormSubmission.objects.create(form=self.form, name="Sam Lee", email="sam@example.com")
+        self.assertEqual(site_forms.add_to_list(answer), "")
+        answer.confirmed_on = timezone.now()
+        self.assertEqual(site_forms.add_to_list(answer), "")
+        self.club.mailchimp_access_token = "token"
+        self.club.mailchimp_server_prefix = "us1"
+        self.club.mailchimp_audience_id = "list1"
+        self.club.save()
+        client = mock.MagicMock()
+        with mock.patch("auctions.mailchimp.get_client", return_value=client):
+            self.assertEqual(site_forms.add_to_list(answer), "mailchimp")
+        body = client.lists.set_list_member.call_args.args[2]
+        self.assertEqual(body["status_if_new"], "subscribed")
+        # Someone already there keeps the name the club has for them.
+        self.assertNotIn("merge_fields", body)
+        # Someone on the list already keeps their status there: no "status" to overwrite an unsubscribe.
+        self.assertNotIn("status", body)
+        self.club.mailchimp_access_token = ""
+        self.club.brevo_api_key = "key"
+        self.club.brevo_list_id = "7"
+        self.club.save()
+        client = mock.MagicMock()
+        with mock.patch("auctions.brevo.get_client", return_value=client):
+            self.assertEqual(site_forms.add_to_list(answer), "brevo")
+        self.assertEqual(client.request.call_args.kwargs["json_body"]["listIds"], [7])
+        self.assertFalse(client.request.call_args.kwargs["json_body"]["updateEnabled"])
+        # A member who asked not to be written to stays off the list.
+        ClubMember.objects.create(club=self.club, email="sam@example.com", contact_status="do_not_contact")
+        with mock.patch("auctions.brevo.get_client", return_value=client):
+            self.assertEqual(site_forms.add_to_list(answer), "")
+
+    def test_answers_page_and_spreadsheet(self):
+        self.send({f"q{self.question.pk}": "=HYPERLINK(1)"})
+        url = reverse("club_site_form_answers", kwargs={"slug": self.club.slug, "pk": self.form.pk})
+        self.client.force_login(self.member)
+        self.assertEqual(self.client.get(url).status_code, 403)
+        self.client.force_login(self.admin)
+        self.assertContains(self.client.get(url), "Sam")
+        sheet = self.client.get(url + "?download=1").content.decode()
+        self.assertIn("'=HYPERLINK(1)", sheet)
+        answer = self.answers().get()
+        self.client.post(url, {"action": "delete", "answer": answer.pk})
+        self.assertFalse(self.answers().exists())
+
+    def test_the_editor_builds_a_form_with_questions(self):
+        from auctions.models import SiteForm
+
+        self.client.force_login(self.admin)
+        url = reverse("club_site_form_add", kwargs={"slug": self.club.slug})
+        self.assertEqual(self.client.get(url).status_code, 200)
+        base = {
+            "title": "Swap sign-up",
+            "kind": "event",
+            "is_open": "on",
+            "fields-TOTAL_FORMS": "1",
+            "fields-INITIAL_FORMS": "0",
+            "fields-MIN_NUM_FORMS": "0",
+            "fields-MAX_NUM_FORMS": "1000",
+            "fields-0-label": "Table size",
+            "fields-0-kind": "choice",
+            "fields-0-order": "0",
+        }
+        response = self.client.post(url, base)
+        self.assertContains(response, "Add the options")
+        response = self.client.post(url, {**base, "fields-0-choices": "Half\nFull", "notify": "nope"})
+        self.assertContains(response, "isn&#x27;t an email address")
+        response = self.client.post(url, {**base, "fields-0-choices": "Half\nFull", "price": "10"})
+        self.assertContains(response, "Connect PayPal or Square")
+        response = self.client.post(url, {**base, "fields-0-choices": "Half\nFull"})
+        self.assertEqual(response.status_code, 302)
+        made = SiteForm.objects.get(site=self.site, title="Swap sign-up")
+        self.assertEqual([field.label for field in made.fields.all()], ["Table size"])
+        self.assertContains(self.client.get(reverse("club_site", kwargs={"slug": self.club.slug})), "Swap sign-up")
+
+    def test_answers_go_only_to_the_clubs_own_addresses(self):
+        from auctions import site_forms
+
+        self.form.notify = "stranger@example.com, m@example.com"
+        self.form.save()
+        self.assertEqual(site_forms.notify_addresses(self.form), ["m@example.com"])
+        self.form.notify = "stranger@example.com"
+        self.form.save()
+        fallback = self.club.contact_routing_email or self.club.contact_email
+        self.assertEqual(site_forms.notify_addresses(self.form), [fallback])
+        self.client.force_login(self.admin)
+        url = reverse("club_site_form_edit", kwargs={"slug": self.club.slug, "pk": self.form.pk})
+        response = self.client.post(
+            url,
+            {
+                "title": "Contact us",
+                "kind": "contact",
+                "notify": "stranger@example.com",
+                "fields-TOTAL_FORMS": "0",
+                "fields-INITIAL_FORMS": "0",
+            },
+        )
+        self.assertContains(response, "isn&#x27;t a member&#x27;s address")
+
+    def test_unpaid_places_free_up_and_one_address_signs_up_once(self):
+        from datetime import timedelta
+
+        from auctions import site_forms
+
+        self.form.kind = "event"
+        self.form.capacity = 2
+        self.form.price = 5
+        self.form.save()
+        with mock.patch("auctions.site_forms.takes_payment", return_value=True):
+            self.send()
+            self.assertContains(self.send({"email": "SAM@example.com"}), "already signed up")
+            self.send({"email": "pat@example.com"})
+            self.assertEqual(site_forms.spaces_left(self.form), 0)
+            self.answers().update(created_on=timezone.now() - timedelta(minutes=site_forms.HOLD_MINUTES + 1))
+            self.assertEqual(site_forms.spaces_left(self.form), 2)
+            self.assertEqual(self.send({"email": "next@example.com"}).status_code, 302)
+        self.assertEqual(self.answers().count(), 3)
+
+    def test_a_paid_sign_up_reaches_the_clubs_books(self):
+        from auctions.models import ClubMoney
+
+        self.form.kind = "event"
+        self.form.price = 12
+        self.form.save()
+        with mock.patch("auctions.site_forms.takes_payment", return_value=True):
+            self.send()
+        invoice = self.answers().get().invoice
+        self.assertEqual(invoice.memo, "Sam <sam@example.com>")
+        invoice.status = "PAID"
+        invoice.save()
+        row = ClubMoney.objects.get(invoice=invoice)
+        self.assertEqual(row.amount, 12)
+        self.assertEqual(row.category, ClubMoney.CATEGORY_REGISTRATION_FEE)
+        self.assertIn("Sam <sam@example.com>", row.description)
+
+    def test_two_questions_with_one_name_stay_two_columns(self):
+        from auctions.models import SiteFormField
+
+        second = SiteFormField.objects.create(form=self.form, label="Message", kind="text", order=1)
+        self.send({f"q{second.pk}": "Second"})
+        self.client.force_login(self.admin)
+        url = reverse("club_site_form_answers", kwargs={"slug": self.club.slug, "pk": self.form.pk})
+        sheet = self.client.get(url + "?download=1").content.decode()
+        self.assertIn("Hello there,Second", sheet)
+
+    def test_deleting_an_account_deletes_what_it_sent(self):
+        from auctions.account_deletion import _delete_personal_rows
+
+        self.client.force_login(self.member)
+        self.send()
+        _delete_personal_rows(self.member)
+        self.assertFalse(self.answers().exists())
+
+    def test_old_answers_are_forgotten(self):
+        from datetime import timedelta
+
+        from auctions import site_forms
+
+        self.send()
+        self.answers().update(created_on=timezone.now() - timedelta(days=site_forms.KEEP_DAYS + 1))
+        self.send({"email": "new@example.com"})
+        self.assertEqual(site_forms.purge_old(), 1)
+        self.assertEqual(self.answers().get().email, "new@example.com")
+
+
+def site_forms_module():
+    from auctions import site_forms
+
+    return site_forms
+
+
+class WebsiteFormSkillTests(SkillTests):
+    def test_an_agent_builds_a_form_and_puts_it_on_a_page(self):
+        from auctions.models import SiteForm
+
+        result = self.run_skill(
+            "save_site_form",
+            {
+                "title": "Join us",
+                "kind": "general",
+                "questions": [
+                    {"question": "Tanks you keep", "answer": "number"},
+                    {"question": "Interests", "answer": "choices", "options": ["Cichlids", "Plants"], "required": True},
+                ],
+            },
+        )
+        self.assertNotIn("error", result, result)
+        made = SiteForm.objects.get(site=self.site)
+        self.assertEqual([field.kind for field in made.fields.all()], ["number", "choices"])
+        self.assertIn(
+            "error", self.run_skill("save_site_form", {"form": "Join us", "questions": [{"answer": "choice"}]})
+        )
+        self.assertEqual(made.fields.count(), 2)
+        self.run_skill("save_site_form", {"form": "Join us", "open": False})
+        made.refresh_from_db()
+        self.assertFalse(made.is_open)
+        self.assertNotIn(
+            "error", self.run_skill("save_site_page", {"title": "Join", "path": "join", "form": "Join us"})
+        )
+        self.assertEqual(SitePage.objects.get(site=self.site, path="join").form, made)
+        self.run_skill("save_site_page", {"page": "Join", "body_html": "<p>Hi</p>"})
+        self.assertEqual(SitePage.objects.get(site=self.site, path="join").form, made)
+        read = self.run_skill("read_site_form", {"form": "Join us"})
+        self.assertEqual(read["on_pages"], ["/join/"])
+        self.assertEqual(read["questions"][1]["options"], ["Cichlids", "Plants"])
+        self.assertEqual(self.run_skill("read_site_form_answers", {"form": "Join us"})["total"], 0)
+        self.assertIn("error", self.run_skill("read_site_form", {"form": "Join us"}, user=self.member))
+        self.run_skill("save_site_page", {"page": "Join", "form": "none"})
+        self.assertIsNone(SitePage.objects.get(site=self.site, path="join").form)
+        self.assertNotIn("error", self.run_skill("remove_site_form", {"form": "Join us"}))
+        self.assertFalse(SiteForm.objects.filter(site=self.site).exists())
+
+
+def _png() -> bytes:
+    from io import BytesIO
+
+    from PIL import Image
+
+    out = BytesIO()
+    Image.new("RGB", (2, 2), "red").save(out, "PNG")
+    return out.getvalue()
+
+
+_WPFORM = (
+    '<div class="wpforms-container" id="wpforms-1"><form><div class="wpforms-head-container">'
+    '<div class="wpforms-title">Contact Us</div></div>'
+    '<div class="wpforms-field wpforms-field-name"><legend class="wpforms-field-label">Name '
+    '<span class="wpforms-required-label">*</span></legend></div>'
+    '<div class="wpforms-field wpforms-field-email"><label class="wpforms-field-label">Email</label></div>'
+    '<div class="wpforms-field wpforms-field-textarea"><label class="wpforms-field-label">Message '
+    '<span class="wpforms-required-label">*</span></label><textarea></textarea></div>'
+    '<div class="wpforms-field wpforms-field-select"><label class="wpforms-field-label">Topic</label>'
+    '<select><option value="">Pick</option><option value="a">Fish</option><option value="b">Plants</option></select></div>'
+    '<div class="wpforms-field wpforms-field-payment-single"><label class="wpforms-field-label">Fee</label></div>'
+    "</form></div>"
+)
+
+
+class _OldSite:
+    """A WordPress site's public answers, for the importer, without the network."""
+
+    def __init__(self, host="old.example"):
+        self.host = host
+        self.base = f"https://{host}"
+        self.fetched = []
+        self.pages = [
+            {
+                "slug": "contact-us",
+                "link": f"{self.base}/contact-us/",
+                "title": {"rendered": "Contact &amp; more"},
+                "content": {"rendered": "<p>Write to us</p>" + _WPFORM},
+            },
+            {
+                "slug": "history",
+                "link": f"{self.base}/about/history/",
+                "title": {"rendered": "Our history"},
+                "content": {
+                    "rendered": (
+                        f'<p><img src="{self.base}/wp-content/uploads/2020/01/tank.png" srcset="x 2x">'
+                        f'<a href="{self.base}/contact-us/">Contact</a> '
+                        f'<a href="https://{DOMAIN}/auctions/spring/">Auction</a> '
+                        f'<a href="{self.base}/wp-content/uploads/bylaws.pdf">Bylaws</a> '
+                        f'<img src="{self.base}/wp-content/uploads/broken.png"><script>x()</script></p>'
+                    )
+                },
+            },
+        ]
+        self.posts = [
+            {
+                "slug": "spring-swap",
+                "date": "2024-03-05T10:00:00",
+                "title": {"rendered": "Spring swap"},
+                "content": {"rendered": "<p>See you there</p>"},
+            }
+        ]
+        self.home = (
+            '<html><body class="home blog"><nav><ul>'
+            f'<li><a href="{self.base}/about/history/">History</a></li>'
+            '<li><a href="https://www.facebook.com/club/">Facebook</a></li>'
+            '<li><a href="/#meetings">Meetings</a></li></ul></nav>'
+            "<main><h2>Welcome to the club</h2><p>Meetings monthly.</p></main></body></html>"
+        )
+
+    def __call__(self, url, max_bytes=None):
+        from auctions.site_import import ImportProblem
+
+        self.fetched.append(url)
+        if "/wp-json/wp/v2/pages" in url:
+            return json.dumps(self.pages if "page=1" in url else []).encode(), "application/json", url
+        if "/wp-json/wp/v2/posts" in url:
+            return json.dumps(self.posts if "page=1" in url else []).encode(), "application/json", url
+        if url == self.base + "/":
+            return self.home.encode(), "text/html", url
+        if url.endswith("tank.png"):
+            return _png(), "image/png", url
+        if url.endswith("bylaws.pdf"):
+            return b"%PDF-1.4 fake", "application/pdf", url
+        if url.endswith("broken.png"):
+            return b"<html>not a picture</html>", "image/png", url
+        msg = f"unexpected {url}"
+        raise ImportProblem(msg)
+
+
+class SiteImportTests(WritableMediaRoot, ClubSiteCase):
+    def test_a_wordpress_site_comes_over_as_it_was(self):
+        from auctions import site_import
+        from auctions.models import SiteForm, SiteMedia, SiteMenuLink, SitePost
+
+        old = _OldSite()
+        report = site_import.run(self.site, old.base, self.admin, fetch=old)
+        self.assertEqual(report["state"], "copying", report)
+        self.assertEqual((report["pages"], report["posts"], report["forms"]), (3, 1, 1))
+
+        contact = SitePage.objects.get(site=self.site, path="contact-us")
+        self.assertEqual(contact.title, "Contact & more")
+        self.assertNotIn("wpforms", contact.body)
+        form = contact.form
+        self.assertEqual(form.kind, SiteForm.KIND_CONTACT)
+        self.assertEqual(form.title, "Contact Us")
+        self.assertEqual(
+            [(field.label, field.kind, field.required) for field in form.fields.all()],
+            [("Message", "long", True), ("Topic", "choice", False)],
+        )
+        self.assertEqual(form.fields.get(label="Topic").choices, "Fish\nPlants")
+        self.assertTrue(any("payment" in problem for problem in report["problems"]))
+
+        history = SitePage.objects.get(site=self.site, path="about/history")
+        self.assertNotIn("old.example", history.body)
+        self.assertNotIn("script", history.body)
+        self.assertNotIn("srcset", history.body)
+        self.assertIn('href="/contact-us/"', history.body)
+        self.assertIn('href="/a/auctions/spring/"', history.body)
+        self.assertIn("/media/club_sites/", history.body)
+        self.assertTrue(history.show_in_menu)
+        self.assertFalse(contact.show_in_menu)
+        self.assertEqual(
+            set(SiteMenuLink.objects.filter(site=self.site).values_list("label", "url")),
+            {("Facebook", "https://www.facebook.com/club/"), ("Meetings", "/#meetings")},
+        )
+        home = SitePage.objects.get(site=self.site, path="")
+        self.assertIn("Welcome to the club", home.body)
+        post = SitePost.objects.get(site=self.site)
+        self.assertEqual(club_sites.post_url(post), "/2024/03/05/spring-swap/")
+
+        self.assertEqual(site_import.copy_media(self.site, fetch=old), 0)
+        media = SiteMedia.objects.filter(site=self.site)
+        self.assertEqual(media.filter(copied=True).count(), 2)
+        self.assertEqual(media.filter(failed=True).count(), 1)
+        picture = media.get(source_url__endswith="tank.png")
+        self.assertIn(default_storage.url(picture.name), history.body)
+        self.assertTrue(default_storage.exists(picture.name))
+
+        # Again, after the club made changes: pages update in place keeping what the club decided, posts
+        # and the club's own forms are left alone, and a file that failed is tried again.
+        SitePage.objects.filter(pk=history.pk).update(published=False)
+        SitePost.objects.filter(pk=post.pk).update(body="<p>Edited here</p>")
+        own = SiteForm.objects.create(site=self.site, title="Contact Us")
+        report = site_import.run(self.site, old.base, self.admin, fetch=old)
+        self.assertEqual(SitePage.objects.filter(site=self.site).count(), 3)
+        self.assertFalse(SitePage.objects.get(pk=history.pk).published)
+        self.assertEqual(SitePost.objects.get(site=self.site).body, "<p>Edited here</p>")
+        self.assertEqual(report["posts_kept"], 1)
+        self.assertEqual(SiteForm.objects.filter(site=self.site).count(), 2)
+        self.assertFalse(own.fields.exists())
+        self.assertEqual(SiteMedia.objects.filter(site=self.site).count(), 3)
+        self.assertEqual(report["files"], 1)
+
+    def test_a_static_front_page_becomes_the_home_page(self):
+        from auctions import site_import
+
+        old = _OldSite()
+        old.pages.append(
+            {
+                "slug": "home",
+                "link": f"{old.base}/",
+                "title": {"rendered": "Home"},
+                "content": {"rendered": "<p>Front</p>"},
+            }
+        )
+        old.home = old.home.replace('class="home blog"', 'class="home page-id-9"')
+        site_import.run(self.site, old.base, self.admin, fetch=old)
+        self.assertEqual(SitePage.objects.get(site=self.site, path="").body, "<p>Front</p>")
+
+    def test_one_copy_chain_at_a_time_and_a_dead_one_restarts(self):
+        from auctions import site_import
+
+        old = _OldSite()
+        site_import.run(self.site, old.base, self.admin, fetch=old)
+        with mock.patch("auctions.tasks.copy_club_site_media.delay") as queued:
+            with self.captureOnCommitCallbacks(execute=True):
+                token = site_import.start_copying(self.site)
+                self.assertIsNone(site_import.start_copying(self.site))
+            self.assertEqual(queued.call_count, 1)
+            self.assertEqual(
+                site_import.start(self.site, "old.example", self.admin),
+                "Still copying files from the last import. Try again once it's done.",
+            )
+            self.assertFalse(site_import.copy_batch(self.site, "someone-else", fetch=old))
+            self.assertFalse(site_import.copy_batch(self.site, token, fetch=old))
+            self.assertEqual(site_import.last_report(self.site)["state"], "done")
+            # A report still copying with nobody copying: reading the import page starts a chain.
+            site_import.save_report(self.site, {"state": "copying", "source": old.base})
+            self.client.force_login(self.admin)
+            with self.captureOnCommitCallbacks(execute=True):
+                self.client.get(reverse("club_site_import", kwargs={"slug": self.club.slug}))
+            self.assertEqual(queued.call_count, 2)
+        cache.delete(site_import._copying_key(self.site))
+
+    def test_only_public_addresses_are_fetched(self):
+        from auctions import site_import
+
+        for url in ("http://127.0.0.1/x", "http://localhost/x", "ftp://example.org/", "http://10.1.2.3/"):
+            with self.subTest(url=url), self.assertRaises(site_import.ImportProblem):
+                site_import.fetch(url)
+        with mock.patch("socket.getaddrinfo", return_value=[(2, 1, 6, "", ("192.168.1.5", 0))]):
+            with self.assertRaises(site_import.ImportProblem):
+                site_import.fetch("https://sneaky.example/")
+        for address in ("64:ff9b::a00:1", "::ffff:10.0.0.1", "::10.0.0.1", "fe80::1", "169.254.169.254", "100.64.0.1"):
+            with self.subTest(address=address):
+                self.assertFalse(site_import._is_public(address))
+        self.assertTrue(site_import._is_public("8.8.8.8"))
+        self.assertTrue(site_import._is_public("2606:4700::1111"))
+        self.assertEqual(site_import.wordpress_base("Old.Example/about"), ("https://old.example", ""))
+        self.assertTrue(site_import.wordpress_base("https://user:pw@old.example")[1])
+
+    def test_media_only_from_the_old_sites_uploads(self):
+        from auctions import site_import
+
+        old = _OldSite()
+        old.pages = [
+            {
+                "slug": "x",
+                "link": f"{old.base}/x/",
+                "title": {"rendered": "X"},
+                "content": {
+                    "rendered": (
+                        '<img src="https://elsewhere.example/wp-content/uploads/a.png">'
+                        f'<img src="{old.base}/wp-content/uploads/evil.svg">'
+                    )
+                },
+            }
+        ]
+        site_import.run(self.site, old.base, self.admin, fetch=old)
+        self.assertFalse(self.site.media.exists())
+
+    def test_the_editor_starts_an_import_and_shows_how_it_went(self):
+        from auctions import site_import
+
+        url = reverse("club_site_import", kwargs={"slug": self.club.slug})
+        self.client.force_login(self.member)
+        self.assertEqual(self.client.get(url).status_code, 403)
+        self.client.force_login(self.admin)
+        with mock.patch("auctions.tasks.import_club_site.delay") as queued:
+            with self.captureOnCommitCallbacks(execute=True):
+                self.client.post(url, {"source": "old.example"})
+            self.assertEqual(queued.call_args.args[1], "https://old.example")
+            with self.captureOnCommitCallbacks(execute=True):
+                response = self.client.post(url, {"source": "old.example"}, follow=True)
+            self.assertContains(response, "already running")
+            self.assertEqual(queued.call_count, 1)
+        cache.delete(site_import._lock_key(self.site))
+        site_import.save_report(
+            self.site,
+            {
+                "state": "done",
+                "source": "https://old.example",
+                "pages": 2,
+                "posts": 1,
+                "forms": 0,
+                "menu": 0,
+                "files": 0,
+                "problems": ["One thing"],
+            },
+        )
+        response = self.client.get(url)
+        self.assertContains(response, "2 pages")
+        self.assertContains(response, "One thing")
+
+    def test_through_a_skill(self):
+        from auctions import site_import
+
+        request = RequestFactory().post("/")
+        request.user = self.admin
+        request.palette_page = {}
+        with mock.patch("auctions.tasks.import_club_site.delay"):
+            result = palette_actions.run_action(
+                request, "import_club_site", {"club": self.club.name, "source": "old.example"}
+            )
+        self.assertNotIn("error", result, result)
+        self.assertEqual(site_import.last_report(self.site)["state"], "running")
+        cache.delete(site_import._lock_key(self.site))
+
+
+TARGET = "sites.auction.test"
+CLOUDFLARE = {"CLOUDFLARE_ZONE_ID": "zone", "CLOUDFLARE_SAAS_API_TOKEN": "token", "CLUB_SITE_CNAME_TARGET": TARGET}
+
+
+class _Cloudflare:
+    """Cloudflare's custom hostnames and public DNS, as ``club_domains`` asks them."""
+
+    def __init__(self):
+        self.hostnames = {}
+        self.status = "pending"
+        self.dns = {
+            (TARGET, "A"): [{"type": 1, "data": "104.0.0.1"}, {"type": 1, "data": "172.0.0.1"}],
+            (TARGET, "AAAA"): [{"type": 28, "data": "2606:4700::1"}],
+        }
+        self.deleted = []
+
+    def api(self, method, path="", **kwargs):
+        if method == "POST":
+            hostname = kwargs["json"]["hostname"]
+            self.hostnames[f"cf{len(self.hostnames) + 1}"] = hostname
+            return {"id": f"cf{len(self.hostnames)}"}, "", set(), 200
+        cloudflare_id = path.strip("/")
+        if method == "DELETE":
+            self.deleted.append(self.hostnames.pop(cloudflare_id, None))
+            return {}, "", set(), 200
+        if cloudflare_id not in self.hostnames:
+            return None, "Custom hostname not found", {1436}, 404
+        return {"status": self.status, "ssl": {"status": self.status}}, "", set(), 200
+
+    def lookup(self, name, record_type):
+        return self.dns.get((name, record_type), [])
+
+    def point(self, host, site=None):
+        from auctions import club_domains
+
+        self.dns[(host, "A")] = [{"type": 5, "data": TARGET + "."}, *self.dns[(TARGET, "A")]]
+        if site:
+            token = club_domains.ownership_token(site)
+            self.dns[(club_domains.txt_name(host), "TXT")] = [{"type": 16, "data": f'"{token}"'}]
+
+
+@override_settings(**CLOUDFLARE)
+class _DomainCase(ClubSiteCase):
+    def setUp(self):
+        super().setUp()
+        from auctions import club_domains
+
+        self.cloudflare = _Cloudflare()
+        for name, fake in (("_api", self.cloudflare.api), ("_lookup", self.cloudflare.lookup)):
+            patcher = mock.patch.object(club_domains, name, side_effect=fake)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.domain = f"www.{_label()}.example"
+        self.url = reverse("club_site_domains", kwargs={"slug": self.club.slug})
+
+
+class DomainTests(_DomainCase):
+    def test_a_domain_works_once_dns_and_its_certificate_do(self):
+        self.client.force_login(self.admin)
+        self.client.post(self.url, {"action": "add", "hostname": f"https://{self.domain.upper()}/"})
+        domain = self.site.domains.get()
+        self.assertEqual((domain.hostname, domain.cloudflare_id, domain.verified), (self.domain, "cf1", False))
+        page = self.client.get(self.url)
+        self.assertContains(page, TARGET)
+        self.assertContains(page, "doesn&#x27;t point here yet")
+        self.assertEqual(self.client.get("/", HTTP_HOST=self.domain).status_code, 400)
+
+        self.cloudflare.point(self.domain)
+        self.client.post(self.url, {"action": "check", "domain": domain.pk})
+        domain.refresh_from_db()
+        self.assertFalse(domain.verified)
+        self.assertIn("TXT record", domain.problem)
+
+        self.cloudflare.point(self.domain, self.site)
+        self.client.post(self.url, {"action": "check", "domain": domain.pk})
+        domain.refresh_from_db()
+        self.assertFalse(domain.verified)
+        self.assertIn("certificate", domain.problem)
+
+        self.cloudflare.status = "active"
+        self.client.post(self.url, {"action": "check", "domain": domain.pk})
+        domain.refresh_from_db()
+        self.assertTrue(domain.verified and domain.is_primary)
+        scheme = "http" if settings.DEBUG else "https"
+        self.assertEqual(club_sites.site_url(self.site), f"{scheme}://{self.domain}/")
+        self.assertContains(self.client.get("/", HTTP_HOST=self.domain), "Hello fish")
+        # Its subdomain sends visitors over; sign-in finishes where it started.
+        self.assertRedirects(
+            self.get("/about/?x=1"), f"{scheme}://{self.domain}/about/?x=1", fetch_redirect_response=False
+        )
+        self.assertNotEqual(self.get("/sso/callback/").status_code, 302)
+        self.assertEqual(self.client.post(self.url, {"action": "check", "domain": "abc"}).status_code, 404)
+        # Once the domain points elsewhere, the subdomain stops sending visitors there.
+        from auctions import club_domains
+
+        self.cloudflare.dns[(self.domain, "A")] = [{"type": 1, "data": "203.0.113.9"}]
+        cache.delete(club_domains._points_key(self.domain))
+        self.assertEqual(self.get("/about/").status_code, 404)
+        self.assertEqual(self.get("/").status_code, 200)
+
+        self.client.post(self.url, {"action": "remove", "domain": domain.pk})
+        self.assertFalse(self.site.domains.exists())
+        self.assertEqual(self.cloudflare.deleted, [self.domain])
+        self.assertEqual(self.get("/").status_code, 200)
+
+    def test_a_flattened_bare_domain_shows_only_our_addresses(self):
+        from auctions import club_domains
+
+        bare = self.domain.removeprefix("www.")
+        self.cloudflare.dns[(bare, "A")] = list(self.cloudflare.dns[(TARGET, "A")])
+        self.assertTrue(club_domains.points_here(bare, fresh=True))
+        self.cloudflare.dns[(bare, "A")] = [{"type": 1, "data": "203.0.113.9"}]
+        self.assertFalse(club_domains.points_here(bare, fresh=True))
+        self.cloudflare.dns[(bare, "A")] = []
+        self.assertFalse(club_domains.points_here(bare, fresh=True))
+        # One IPv6 address elsewhere sends IPv6 browsers, and their sign-in codes, elsewhere.
+        self.cloudflare.dns[(bare, "A")] = list(self.cloudflare.dns[(TARGET, "A")])
+        self.cloudflare.dns[(bare, "AAAA")] = [{"type": 28, "data": "2001:db8::9"}]
+        self.assertFalse(club_domains.points_here(bare, fresh=True))
+        with mock.patch.object(club_domains, "_lookup", return_value=None):
+            self.assertIsNone(club_domains.points_here(bare, fresh=True))
+            self.assertIsNone(club_domains.points_here(bare))
+
+    def test_the_steps_fit_the_clubs_dns_host(self):
+        from auctions import club_domains
+
+        bare = self.domain.removeprefix("www.")
+        proof = {"type": "TXT", "name": "_club-site", "value": club_domains.ownership_token(self.site)}
+        self.cloudflare.dns[(bare, "NS")] = [{"type": 2, "data": "ns51.domaincontrol.com."}]
+        found = club_domains.steps(self.site, bare)
+        self.assertEqual((found["provider"], found["records"]), ("GoDaddy", [proof]))
+        self.assertIn(f"www.{bare}", found["note"])
+        found = club_domains.steps(self.site, self.domain)
+        self.assertEqual(
+            found["records"],
+            [{"type": "CNAME", "name": "www", "value": TARGET}, {**proof, "name": "_club-site.www"}],
+        )
+        self.assertIn(TARGET, club_domains.steps_text(self.domain, found))
+        other = f"{_label()}.example"
+        self.cloudflare.dns[(other, "NS")] = [{"type": 2, "data": "ns1.someone.example."}]
+        self.assertEqual(club_domains.steps(self.site, other)["records"][0]["type"], "ALIAS")
+        third = f"{_label()}.example"
+        self.cloudflare.dns[(third, "NS")] = [{"type": 2, "data": "kim.ns.cloudflare.com."}]
+        found = club_domains.steps(self.site, f"www.{third}")
+        self.assertEqual((found["provider"], found["records"][0]["name"]), ("Cloudflare", "www"))
+        self.assertIn("DNS only", found["note"])
+
+    def test_a_domain_is_its_owners(self):
+        from auctions import club_domains
+
+        other = ClubSite.objects.create(club=Club.objects.create(name=_label(), site_enabled=True), subdomain=_label())
+        self.assertNotEqual(club_domains.ownership_token(other), club_domains.ownership_token(self.site))
+        # Another club claimed it first but never proved it: the owner takes it over.
+        squatted, problem = club_domains.add(other, self.domain)
+        self.assertFalse(problem)
+        self.cloudflare.point(self.domain, self.site)
+        self.cloudflare.status = "active"
+        self.assertEqual(club_domains.check(squatted), "failed")
+        domain, problem = club_domains.add(self.site, self.domain)
+        self.assertFalse(problem)
+        self.assertEqual((domain.pk, domain.site_id), (squatted.pk, self.site.pk))
+        self.assertEqual(club_domains.check(domain), "ok")
+        self.assertTrue(domain.is_primary)
+        # Once proved, nobody else can have it.
+        self.assertIn("Another club", club_domains.add(other, self.domain)[1])
+        self.assertFalse(club_domains.make_primary(club_domains.add(self.site, f"{_label()}.example")[0]))
+        with override_settings(CLOUDFLARE_SAAS_API_TOKEN=""):
+            self.assertIn("aren't set up", club_domains.add(self.site, f"{_label()}.example")[1])
+        for n in range(club_domains.MAX_DOMAINS):
+            club_domains.add(self.site, f"{_label()}.example")
+        self.assertIn("Remove one", club_domains.add(self.site, f"{_label()}.example")[1])
+
+    def test_only_settings_editors_reach_domains(self):
+        self.client.force_login(self.member)
+        self.assertEqual(self.client.get(self.url).status_code, 403)
+        self.assertEqual(self.client.post(self.url, {"action": "add", "hostname": self.domain}).status_code, 403)
+        self.assertFalse(self.site.domains.exists())
+
+    def test_the_watch_takes_a_moved_domain_off_after_two_failed_checks(self):
+        from datetime import timedelta
+
+        from post_office.models import Email
+
+        from auctions import club_domains
+        from auctions.models import ClubSiteDomain
+
+        domain, _ = club_domains.add(self.site, self.domain)
+        self.cloudflare.point(self.domain, self.site)
+        self.cloudflare.status = "active"
+        self.assertEqual(club_domains.check(domain), "ok")
+        # It worked for a long time before it moved.
+        ClubSiteDomain.objects.filter(pk=domain.pk).update(created_on=timezone.now() - timedelta(days=400))
+        domain.refresh_from_db()
+        later = timezone.now() + timedelta(days=club_domains.RECHECK_DAYS + 1)
+        self.cloudflare.dns[(self.domain, "A")] = [{"type": 1, "data": "203.0.113.9"}]
+        club_domains.watch(later)
+        domain.refresh_from_db()
+        self.assertTrue(domain.verified)
+        self.assertIn("no longer points here", domain.problem)
+        self.assertFalse(Email.objects.filter(subject__contains=self.domain).exists())
+        club_domains.watch(later + timedelta(days=1))
+        domain.refresh_from_db()
+        self.assertFalse(domain.verified)
+        self.assertEqual(Email.objects.filter(subject__contains=self.domain).get().to, ["a@example.com"])
+        self.assertFalse(club_sites.signs_in_here(self.domain))
+        # A month to fix it, counted from when it last worked, not from when it was added.
+        club_domains.watch(later + timedelta(days=2))
+        self.assertTrue(self.site.domains.exists())
+
+    def test_the_watch_nudges_an_unpointed_domain_then_forgets_it(self):
+        from datetime import timedelta
+
+        from post_office.models import Email
+
+        from auctions import club_domains
+
+        domain, _ = club_domains.add(self.site, self.domain)
+        now = timezone.now()
+        club_domains.watch(now)
+        self.assertFalse(Email.objects.filter(subject__contains=self.domain).exists())
+        for day in (3, 4, 5):
+            club_domains.watch(now + timedelta(days=day))
+        nudge = Email.objects.filter(subject__contains=self.domain).get()
+        self.assertIn(TARGET, nudge.message)
+        club_domains.watch(now + timedelta(days=club_domains.FORGET_DAYS + 1))
+        self.assertFalse(self.site.domains.exists())
+        self.assertEqual(self.cloudflare.deleted, [self.domain])
+        self.assertIsNotNone(domain.pk)
+
+    def test_an_agent_adds_checks_and_removes_a_domain(self):
+        result = SkillTests.run_skill(self, "add_site_domain", {"domain": self.domain})
+        self.assertNotIn("error", result, result)
+        self.assertEqual(result["records_to_add"][0]["value"], TARGET)
+        self.assertFalse(result["working"])
+        self.cloudflare.point(self.domain, self.site)
+        self.cloudflare.status = "active"
+        result = SkillTests.run_skill(self, "add_site_domain", {"domain": self.domain})
+        self.assertTrue(result["working"] and result["main"], result)
+        listed = SkillTests.run_skill(self, "club_site", {})
+        self.assertEqual(listed["domains"][0]["domain"], self.domain)
+        self.assertIn("error", SkillTests.run_skill(self, "add_site_domain", {"domain": self.domain}, user=self.member))
+        result = SkillTests.run_skill(self, "remove_site_domain", {"domain": self.domain})
+        self.assertNotIn("error", result, result)
+        self.assertFalse(self.site.domains.exists())
+
+
+@override_settings(
+    **CLOUDFLARE, CLUB_MAIL_REGION="us-east-2", SES_ROUTE_EMAILS_ENABLED=True, EMAIL_ROUTING_DOMAIN=DOMAIN
+)
+class ClubMailTests(_DomainCase):
+    """Forwarding email sent to a club's own domain (``auctions/club_mail.py``)."""
+
+    def setUp(self):
+        super().setUp()
+        from auctions import club_domains, club_mail
+
+        self.club.contact_email = "board@example.com"
+        self.club.save()
+        domain, _ = club_domains.add(self.site, self.domain)
+        self.cloudflare.point(self.domain, self.site)
+        self.cloudflare.status = "active"
+        club_domains.check(domain)
+        self.record = domain
+        self.bare = self.domain.removeprefix("www.")
+        self.cloudflare.dns[(self.bare, "NS")] = [{"type": 2, "data": "ns1.someone.example."}]
+        self.ses = mock.MagicMock()
+        self.ses.exceptions.NotFoundException = KeyError
+        self.ses.get_email_identity.return_value = {
+            "DkimAttributes": {"Tokens": ["t1", "t2", "t3"], "Status": "PENDING"},
+            "VerifiedForSendingStatus": False,
+        }
+        patcher = mock.patch.object(club_mail, "_ses", return_value=self.ses)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def resolve(self, address):
+        from rest_framework.test import APIClient
+
+        with override_settings(INBOUND_ROUTING_SECRET="s3cret"):
+            return APIClient().get(
+                reverse("inbound_email_routing"),
+                {"address": address},
+                HTTP_X_ROUTING_SECRET="s3cret",
+                HTTP_X_ROUTER_VERSION="2",
+            )
+
+    def test_forwarding_works_once_mx_and_dkim_are_in(self):
+        from auctions import club_mail
+
+        self.assertIn("contact address", club_mail.start(self.record, "stranger@example.net"))
+        self.assertEqual(club_mail.start(self.record, "board@example.com"), "")
+        self.record.refresh_from_db()
+        self.assertTrue(self.record.forward_email)
+        self.assertEqual(self.record.mail_hostname, self.bare)
+        self.assertFalse(self.record.mail_ready)
+        steps = club_mail.steps(self.record)
+        # At the bare domain: www is a CNAME, which can't also have an MX.
+        self.assertEqual(steps[0], {"type": "MX", "name": "@", "value": "10 inbound-smtp.us-east-2.amazonaws.com"})
+        self.assertEqual(steps[1]["name"], "t1._domainkey")
+        self.assertEqual(self.resolve(f"anything@{self.bare}").status_code, 404)
+
+        self.cloudflare.dns[(self.bare, "MX")] = [
+            {"name": self.bare, "type": 15, "data": "10 inbound-smtp.us-east-2.amazonaws.com."}
+        ]
+        self.ses.get_email_identity.return_value = {"DkimAttributes": {"Status": "SUCCESS"}}
+        self.assertTrue(club_mail.check(self.record))
+        response = self.resolve(f"Treasurer@{self.bare.upper()}")
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual(response.json(), {"recipient": "board@example.com", "display_name": self.club.name})
+        self.assertEqual(self.resolve(f"x@{self.domain}").status_code, 404)
+        # This site's own aliases still resolve the old way.
+        self.assertEqual(self.resolve(f"info@{DOMAIN}").status_code, 200)
+        # Once the address leaves the club, mail stops going to it.
+        self.club.contact_email = "new@example.com"
+        self.club.save()
+        self.assertEqual(self.resolve(f"x@{self.bare}").status_code, 404)
+
+        from auctions import club_domains
+
+        club_domains.remove(self.record)
+        self.ses.delete_email_identity.assert_called_once_with(EmailIdentity=self.bare)
+
+    def test_a_domain_with_its_own_mail_keeps_it(self):
+        from auctions import club_mail
+
+        self.cloudflare.dns[(self.bare, "MX")] = [{"name": self.bare, "type": 15, "data": "1 aspmx.l.google.com."}]
+        self.assertIn("aspmx.l.google.com", club_mail.start(self.record, "board@example.com"))
+        # And when DNS can't say, it waits rather than guess.
+        self.cloudflare.dns[(self.bare, "MX")] = []
+        with mock.patch.object(club_mail, "mx_hosts", return_value=None):
+            self.assertIn("Try again", club_mail.start(self.record, "board@example.com"))
+        self.record.refresh_from_db()
+        self.assertFalse(self.record.forward_email)
+        self.ses.create_email_identity.assert_not_called()
+
+    def test_forwarding_never_loops_or_outlives_the_club(self):
+        from auctions import club_domains, club_mail
+
+        self.club.contact_email = f"info@{self.bare}"
+        self.club.save()
+        self.assertIn("isn't at", club_mail.start(self.record, f"info@{self.bare}"))
+        self.club.contact_email = "board@example.com"
+        self.club.save()
+        self.assertEqual(club_mail.start(self.record, "board@example.com"), "")
+        club_mail.stop(self.record)
+        self.ses.delete_email_identity.assert_called_once_with(EmailIdentity=self.bare)
+        # Another club taking over the domain gets none of this club's forwarding.
+        club_mail.start(self.record, "board@example.com")
+        club_domains.unverify(self.record)
+        other = ClubSite.objects.create(club=Club.objects.create(name=_label(), site_enabled=True), subdomain=_label())
+        taken, _ = club_domains.add(other, self.domain)
+        self.assertEqual((taken.forward_email, taken.forward_to, taken.mail_hostname), (False, "", ""))
+
+    def test_the_editor_and_an_agent_turn_it_on_and_off(self):
+        self.client.force_login(self.admin)
+        self.client.post(self.url, {"action": "forward", "domain": self.record.pk, "forward_to": "board@example.com"})
+        self.record.refresh_from_db()
+        self.assertTrue(self.record.forward_email)
+        self.assertContains(self.client.get(self.url), "inbound-smtp.us-east-2.amazonaws.com")
+        self.client.post(self.url, {"action": "stop_forward", "domain": self.record.pk})
+        self.record.refresh_from_db()
+        self.assertFalse(self.record.forward_email)
+        result = SkillTests.run_skill(
+            self, "forward_site_email", {"domain": self.domain, "forward_to": "board@example.com"}
+        )
+        self.assertNotIn("error", result, result)
+        self.assertEqual(result["records_to_add"][0]["type"], "MX")
+        self.assertEqual(result["email_forwarded_to"], "board@example.com")
+        result = SkillTests.run_skill(self, "forward_site_email", {"domain": self.domain, "forward_to": "off"})
+        self.assertNotIn("error", result, result)
+        self.record.refresh_from_db()
+        self.assertFalse(self.record.forward_email)

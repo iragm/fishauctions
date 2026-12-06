@@ -2,6 +2,7 @@
 
 import datetime
 import logging
+import re
 
 from allauth.account.signals import email_confirmed
 from django.contrib.auth.models import User
@@ -730,6 +731,45 @@ def link_unattached_rows_for_user(user):
         member.save()
 
 
+MADE_UP_NAME = re.compile(r"^member\d*$")
+
+
+def usable_typed_name(name, user=None):
+    """*name* as a person's name, or "" for what isn't one: blank, "Unknown", an address, or a username
+    some code path wrote in place of a name."""
+    name = (name or "").strip()
+    if not name or name == "Unknown" or "@" in name or MADE_UP_NAME.match(name):
+        return ""
+    if user is not None and name == user.username:
+        return ""
+    return name
+
+
+def fill_name_from_rows(user):
+    """Give a nameless account the newest name a club typed on one of its rows. True if it now has one.
+
+    Club-added people sign in by a code or Google with no name of their own; the club already wrote
+    it down, so they are never asked for it again.
+    """
+    from auctions.models import AuctionTOS, ClubMember
+
+    if user.first_name or user.last_name:
+        return True
+    rows = [
+        (row.createdon, row.name)
+        for model, extra in ((AuctionTOS, {}), (ClubMember, {"is_deleted": False}))
+        for row in model.objects.filter(user=user, **extra).exclude(name__isnull=True).order_by("-createdon")[:20]
+    ]
+    rows.sort(key=lambda r: r[0], reverse=True)
+    name = next((n for n in (usable_typed_name(name, user) for _when, name in rows) if n), "")
+    if not name:
+        return False
+    first, _, last = name.partition(" ")
+    user.first_name, user.last_name = first[:30], last.strip()[:150]
+    user.save(update_fields=["first_name", "last_name"])
+    return True
+
+
 def on_sign_in(user, request=None):
     """Everything signing in does, by any route: the web's ``user_logged_in`` and the app's token logins."""
     from auctions.account_deletion import cancel_deletion
@@ -744,6 +784,7 @@ def on_sign_in(user, request=None):
             "Welcome back!  Your account was scheduled to be deleted, and signing in has cancelled that.",
         )
     link_unattached_rows_for_user(user)
+    fill_name_from_rows(user)
     ensure_single_club_membership_for_user(user)
 
 
@@ -1104,3 +1145,41 @@ def use_the_signed_in_session_lifetime(sender, user, request, **kwargs):
     session = getattr(request, "session", None) if request is not None else None
     if session is not None:
         session.set_expiry(None)
+
+
+# Club website pictures (``auctions/club_sites.py``): a replaced or deleted one leaves no file behind, so
+# a board member taken off the page is not still served from /media/.
+_SITE_PICTURES = {"auctions.SiteOfficer": "photo", "auctions.DonationVendor": "logo"}
+
+
+def _drop_file_after_commit(field_file):
+    if field_file and field_file.name:
+        storage, name = field_file.storage, field_file.name
+        transaction.on_commit(lambda: storage.delete(name))
+
+
+@receiver(pre_save, sender="auctions.SiteOfficer")
+@receiver(pre_save, sender="auctions.DonationVendor")
+def drop_replaced_site_picture(sender, instance, **kwargs):
+    if not instance.pk:
+        return
+    field = _SITE_PICTURES[sender._meta.label]
+    old = sender.objects.filter(pk=instance.pk).values_list(field, flat=True).first()
+    new = getattr(instance, field)
+    if old and old != (new.name if new else ""):
+        _drop_file_after_commit(getattr(sender.objects.get(pk=instance.pk), field))
+
+
+@receiver(post_delete, sender="auctions.SiteOfficer")
+def drop_deleted_officer_photo(sender, instance, **kwargs):
+    _drop_file_after_commit(instance.photo)
+
+
+@receiver(post_delete, sender="auctions.SiteMedia")
+def drop_deleted_site_media(sender, instance, **kwargs):
+    """A copied file goes with its row, a club's site with it."""
+    if instance.copied and instance.name:
+        from django.core.files.storage import default_storage
+
+        name = instance.name
+        transaction.on_commit(lambda: default_storage.delete(name))

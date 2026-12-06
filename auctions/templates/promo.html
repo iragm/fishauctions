@@ -104,7 +104,7 @@
     <a class="btn btn-success text-dark btn-lg" href="{% if enable_club_finder %}{% url 'club_add' %}{% else %}{% url 'support' %}{% endif %}">Bring your club</a>
     <a class="btn btn-primary btn-lg" href="{% url 'auctions' %}">Find an auction</a>
   </div>
-  {% if site.lots %}<p class="text-muted small mt-3 mb-0">{{ site.lots|floatformat:"0g" }} lots auctioned here in the last three years.</p>{% endif %}
+  {% if site.lots_sold and site.club_share and hobby_guide %}<p class="text-muted small mt-3 mb-0">{{ site.lots_sold|floatformat:"0g" }} lots sold here in the last three years, and <a class="text-reset" href="{{ hobby_guide.url }}">{{ site.club_share }}% of North America's freshwater fish clubs</a> have run an auction here.</p>{% elif site.lots %}<p class="text-muted small mt-3 mb-0">{{ site.lots|floatformat:"0g" }} lots auctioned here in the last three years.</p>{% endif %}
 </section>
 <div hx-get="{% url 'promo_nearby' %}" hx-trigger="load" hx-swap="outerHTML"></div>
 

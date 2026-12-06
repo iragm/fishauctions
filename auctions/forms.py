@@ -1998,6 +1998,47 @@ class AuctionJoin(forms.ModelForm):
             link = self._missing_detail_link(user, auction)
             if link is not None:
                 submit = link
+        from auctions.signals import fill_name_from_rows
+
+        # Nameless, with no club row to take a name from: Join opens a dialog that asks for it, here.
+        # Where a link replaces Join, the contact page asks for the name along with the rest.
+        self.asks_name = bool(
+            user
+            and user.is_authenticated
+            and not joined
+            and isinstance(submit, Submit)
+            and not fill_name_from_rows(user)
+            and not AuctionTOS.objects.filter(user=user, auction=auction).exists()
+        )
+        if self.asks_name:
+            # Hidden, so a refusal becomes a message (form_invalid); the dialog renders the real input.
+            self.fields["name"] = forms.CharField(max_length=150, required=False, widget=HiddenInput())
+            submit = HTML(
+                format_html(
+                    '<button type="button" class="btn btn-success text-dark" id="submit-id-submit">Join auction</button>'
+                    '<div class="modal fade" id="join-name-modal" tabindex="-1" aria-labelledby="join-name-label"'
+                    ' aria-hidden="true"><div class="modal-dialog"><div class="modal-content"><div class="modal-body">'
+                    '<label for="id_name" class="form-label" id="join-name-label">{}</label>'
+                    '<input type="text" name="name" id="id_name" class="form-control" maxlength="150"'
+                    ' placeholder="Mike Smith" autocomplete="name"></div><div class="modal-footer">'
+                    '<button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button>'
+                    '<input type="submit" name="submit" value="Join auction" class="btn btn-success text-dark">'
+                    "</div></div></div></div>"
+                    "<script>(function () {{"
+                    "var form = document.getElementById('rule-form');"
+                    "var modal = document.getElementById('join-name-modal');"
+                    "var input = document.getElementById('id_name');"
+                    "document.getElementById('submit-id-submit').addEventListener('click', function () {{"
+                    "input.required = false;"
+                    "if (!window.bootstrap) {{ form.requestSubmit(); }}"
+                    "else if (form.reportValidity()) {{ bootstrap.Modal.getOrCreateInstance(modal).show(); }}"
+                    "}});"
+                    "modal.addEventListener('shown.bs.modal', function () {{ input.required = true; input.focus(); }});"
+                    "modal.addEventListener('hidden.bs.modal', function () {{ input.required = false; }});"
+                    "}})();</script>",
+                    "Enter your name to join this auction",
+                )
+            )
         # Pressing Join is the agreement to the rules; there is no checkbox.
         self.helper.layout = Layout(
             "time_spent_reading_rules",
@@ -2082,15 +2123,24 @@ class AuctionJoin(forms.ModelForm):
                 self.fields["pickup_location"].initial = auction.locations[0]
 
     def _missing_detail_link(self, user, auction):
-        """A link to the contact page in place of Join when a missing phone or mailing address would refuse it.
+        """A link to the contact page in place of Join when a missing phone or mailing address would refuse it,
+        or a missing name where the auction requires a phone (the contact page asks for both).
 
         Phone wins when both are missing. The server checks in ``services`` remain the guard.
         """
+        from auctions.signals import fill_name_from_rows
+
         userdata = getattr(user, "userdata", None)
         if userdata is None:
             return None
         if auction.require_phone_number and not userdata.phone_number:
             label = "Add your phone number to join"
+        elif (
+            auction.require_phone_number
+            and not fill_name_from_rows(user)
+            and not AuctionTOS.objects.filter(user=user, auction=auction).exists()
+        ):
+            label = "Add your name to join"
         elif auction.all_location_count == 1 and auction.location_qs[0].pickup_by_mail and not userdata.address:
             label = "Add your address to join"
         else:
@@ -2111,6 +2161,21 @@ class AuctionJoin(forms.ModelForm):
             "pickup_location",
             "time_spent_reading_rules",
         ]
+
+    def clean_name(self):
+        name = " ".join(self.cleaned_data.get("name", "").split())
+        if not name:
+            msg = "Enter your name to join this auction"
+            raise forms.ValidationError(msg)
+        return name
+
+    def name_parts(self):
+        """Two words are a first and last name; anything else is all first name."""
+        name = self.cleaned_data["name"]
+        words = name.split(" ")
+        if len(words) == 2:
+            return words[0][:150], words[1][:150]
+        return name[:150], ""
 
 
 class PickupLocationForm(forms.ModelForm):
@@ -4768,6 +4833,7 @@ class ClubEditForm(forms.ModelForm):
             "homepage",
             "facebook_page",
             "discord_invite_link",
+            "instagram",
             "allow_joining",
             "enable_breeder_award_program",
             "description",
@@ -4784,6 +4850,7 @@ class ClubEditForm(forms.ModelForm):
             "homepage": forms.URLInput(attrs={"placeholder": "https://www.yourclub.org"}),
             "facebook_page": forms.URLInput(attrs={"placeholder": "https://www.facebook.com/groups/yourclub"}),
             "discord_invite_link": forms.URLInput(attrs={"placeholder": "https://discord.gg/yourclub"}),
+            "instagram": forms.URLInput(attrs={"placeholder": "https://www.instagram.com/yourclub"}),
             "description": SummernoteWidget(attrs={"summernote": {"width": "100%", "height": "300px"}}),
             "location": forms.TextInput(attrs={"placeholder": "Search for your club's location"}),
             "mailing_address": forms.Textarea(attrs={"rows": 3, "placeholder": "PO Box 123\nCity, State 12345"}),
@@ -4801,6 +4868,7 @@ class ClubEditForm(forms.ModelForm):
             "homepage",
             "facebook_page",
             "discord_invite_link",
+            "instagram",
             Div(
                 Div("allow_joining", css_class="col-6"),
                 Div("enable_breeder_award_program", css_class="col-6"),
@@ -6544,9 +6612,14 @@ class DonationVendorForm(forms.ModelForm):
             "status",
             "followup_due",
             "context",
+            "website",
+            "last_donated_on",
+            "show_on_site",
         ]
         widgets = {
             "name": forms.TextInput(attrs={"placeholder": "Business name"}),
+            "website": forms.TextInput(attrs={"placeholder": "https://example.com"}),
+            "last_donated_on": forms.DateInput(attrs={"type": "date"}),
             "contact_name": forms.TextInput(attrs={"placeholder": "Who you talk to there"}),
             "email": forms.EmailInput(attrs={"placeholder": "email@example.com"}),
             "contact_url": forms.TextInput(attrs={"placeholder": "https://example.com/donation-requests"}),
@@ -6598,7 +6671,24 @@ class DonationVendorForm(forms.ModelForm):
             "status",
             "followup_due",
             "context",
+            "website",
+            "last_donated_on",
+            "show_on_site",
         ]
+        if "show_on_site" in self.fields:
+            # A yes/no menu rather than a checkbox, so a caller that leaves it out changes nothing.
+            self.fields["show_on_site"] = forms.NullBooleanField(
+                required=False,
+                label="Thank them on the club website",
+                help_text="For a year after their last donation.",
+                widget=forms.NullBooleanSelect(attrs={"class": "form-select"}),
+                initial=self.instance.show_on_site if vendor else True,
+            )
+        if not (self._club and self._club.site_enabled):
+            # Only a club with a website thanks its sponsors on one.
+            for name in ("website", "last_donated_on", "show_on_site"):
+                del self.fields[name]
+                base_fields.remove(name)
         if not vendor:
             # New vendors start their clock today via save().
             del self.fields["followup_due"]
@@ -6639,6 +6729,18 @@ class DonationVendorForm(forms.ModelForm):
             raise forms.ValidationError(msg)
         return email
 
+    #: The website's sponsor fields: a caller that doesn't send one leaves it as it was.
+    _KEPT_WHEN_ABSENT = {"website": "", "last_donated_on": None, "show_on_site": True}
+
+    def clean_website(self):
+        from .club_sites import safe_link
+
+        raw = (self.cleaned_data.get("website") or "").strip()
+        if raw and not safe_link(raw):
+            msg = "That isn't a web address."
+            raise forms.ValidationError(msg)
+        return safe_link(raw)
+
     def clean_contact_method(self):
         """Left out means unchanged, and email for a vendor who doesn't exist yet."""
         method = self.cleaned_data.get("contact_method")
@@ -6654,6 +6756,10 @@ class DonationVendorForm(forms.ModelForm):
         method = cleaned_data.get("contact_method")
         if method == DonationVendor.CONTACT_WEBFORM and not (cleaned_data.get("contact_url") or "").strip():
             self.add_error("contact_url", "Which page is their request form on?")
+        for name, default in self._KEPT_WHEN_ABSENT.items():
+            absent = name not in self.data or (name == "show_on_site" and cleaned_data.get(name) is None)
+            if name in self.fields and absent:
+                cleaned_data[name] = getattr(self.instance, name) if self.instance.pk else default
         return cleaned_data
 
     def clean_contact_url(self):

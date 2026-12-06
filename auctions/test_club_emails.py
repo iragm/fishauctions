@@ -1,4 +1,4 @@
-"""The monthly-auction and club-tools emails (``auctions/club_emails.py``), the page that takes a club's
+"""The club emails (``auctions/club_emails.py``), the page that takes a club's
 answer, and ``outreach_queue(lapsed=true)``."""
 
 import datetime
@@ -426,4 +426,94 @@ class IconTemplateTests(Helpers):
         email = Email.objects.filter(to=self.creator.email).latest("id")
         self.assertEqual(email.subject, "An icon for Cichlid society")
         self.assertIn("/edit/", email.message)
+        self.assertNotIn("{%", email.message)
+
+
+@patch(SEND)
+@override_settings(ADMINS=[("Owner", "owner@example.com")])
+class SecondAuctionTests(Helpers):
+    def setUp(self):
+        super().setUp()
+        for kind in ("monthly_invite", "club_tools", "thanks"):
+            ClubEmail.objects.create(club=self.club, kind=kind)
+
+    def test_asks_once_about_75_days_after_the_only_auction(self, send):
+        self.auction("Spring auction", ended_days_ago=80)
+        self.assertEqual(club_emails.send_club_emails(), 1)
+        self.assertEqual(self.sent(send), [(self.creator.email, "club_email_second_auction")])
+        self.assertEqual(send.call_args.kwargs["headers"], {"Reply-To": "owner@example.com"})
+        self.assertTrue(ClubEmail.objects.filter(club=self.club, kind="second_auction").exists())
+        send.reset_mock()
+        FeatureEmail.objects.all().update(sent_on=timezone.now() - 30 * DAY)
+        club_emails.send_club_emails()
+        self.assertEqual(self.sent(send), [])
+
+    def test_too_soon_or_too_long_ago(self, send):
+        auction = self.auction("Spring auction", ended_days_ago=60)
+        club_emails.send_club_emails()
+        self.assertEqual(self.sent(send), [])
+        Auction.objects.filter(pk=auction.pk).update(
+            date_start=timezone.now() - 201 * DAY, date_end=timezone.now() - 200 * DAY
+        )
+        club_emails.send_club_emails()
+        self.assertEqual(self.sent(send), [])
+
+    def test_a_second_auction_stops_it_but_a_test_one_doesnt(self, send):
+        self.auction("Spring auction", ended_days_ago=80)
+        self.auction("Test auction", ended_days_ago=10)
+        club_emails.send_club_emails()
+        self.assertEqual(len(self.sent(send)), 1)
+        ClubEmail.objects.filter(kind="second_auction").delete()
+        FeatureEmail.objects.all().delete()
+        send.reset_mock()
+        self.auction("Fall auction", ended_days_ago=-10)
+        club_emails.send_club_emails()
+        self.assertEqual(self.sent(send), [])
+
+    def test_clubs_that_wont_be_back_arent_asked(self, send):
+        self.auction("Annual auction", ended_days_ago=80)
+        club_emails.send_club_emails()
+        self.assertEqual(self.sent(send), [], "an annual auction comes back next year")
+        Auction.objects.filter(club=self.club).update(title="Spring auction")
+        changes = (
+            {"stall_reason": "folded"},
+            {"stall_reason": "may_be_closed"},
+            {"active": False},
+            {"auction_cadence": "no_monthly"},
+            {"auction_cadence": "not_interested"},
+        )
+        for change in changes:
+            Club.objects.filter(pk=self.club.pk).update(stall_reason="", active=True, auction_cadence="")
+            Club.objects.filter(pk=self.club.pk).update(**change)
+            club_emails.send_club_emails()
+            self.assertEqual(self.sent(send), [], change)
+        Club.objects.filter(pk=self.club.pk).update(stall_reason="", active=True, auction_cadence="")
+        club_emails.send_club_emails()
+        self.assertEqual(len(self.sent(send)), 1, "the same club, with nothing stopping it, is asked")
+
+    def test_a_big_auction_isnt_a_first_try(self, send):
+        with patch.object(Auction, "gross", new=club_emails.BIG_GROSS + 1, create=True):
+            self.auction("Fall swap", ended_days_ago=80)
+            club_emails.send_club_emails()
+        self.assertEqual(self.sent(send), [])
+
+    def test_no_owner_address_means_no_reply_to(self, send):
+        self.auction("Spring auction", ended_days_ago=80)
+        with override_settings(ADMINS=[]):
+            club_emails.send_club_emails()
+        self.assertNotIn("headers", send.call_args.kwargs)
+
+
+@override_settings(ADMINS=[("Owner", "owner@example.com")])
+class SecondAuctionTemplateTests(Helpers):
+    def test_it_renders(self):
+        for kind in ("monthly_invite", "club_tools", "thanks"):
+            ClubEmail.objects.create(club=self.club, kind=kind)
+        self.auction("Bob's Fish & Frags", ended_days_ago=80)
+        club_emails.send_club_emails()
+        email = Email.objects.filter(to=self.creator.email).latest("id")
+        self.assertEqual(email.subject, "How did Cichlid society's auction go?")
+        self.assertIn("Bob's Fish & Frags", email.message)
+        self.assertIn("get in the way", email.message)
+        self.assertEqual(email.headers, {"Reply-To": "owner@example.com"})
         self.assertNotIn("{%", email.message)

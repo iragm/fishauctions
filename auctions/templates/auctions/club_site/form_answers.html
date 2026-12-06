@@ -1,0 +1,27 @@
+{% extends "base.html" %}
+{% block title %}Answers: {{ site_form.title }} &mdash; {{ club.name }}{% endblock %}
+{% block content %}
+<div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+  <h4 class="mb-0">{{ site_form.title }}</h4>
+  <div class="d-flex gap-2">
+    <a href="{% url 'club_site_form_edit' club.slug site_form.pk %}" class="btn btn-sm btn-secondary">Edit form</a>
+    {% if total %}<a href="?download=1" class="btn btn-sm btn-primary"><i class="bi bi-download"></i> Download</a>{% endif %}
+  </div>
+</div>
+<p class="text-muted small">{{ total }} answer{{ total|pluralize }}, each deleted {{ keep_days }} days after it arrives.</p>
+{% for answer, paid in rows %}
+<div class="card mb-2"><div class="card-body">
+  <div class="d-flex justify-content-between flex-wrap gap-2">
+    <div><strong>{{ answer.name }}</strong> <a href="mailto:{{ answer.email }}">{{ answer.email }}</a>{% if paid %} <span class="badge {% if paid == 'Paid' %}bg-success{% else %}bg-warning text-dark{% endif %}">{{ paid }}</span>{% endif %}</div>
+    <span class="text-muted small">{{ answer.created_on }}</span>
+  </div>
+  {% for row in answer.answers %}<div><span class="text-muted">{{ row.label }}:</span> {{ row.value|linebreaksbr }}</div>{% endfor %}
+  <form method="post" class="mt-2" data-confirm="This can't be undone." data-confirm-title="Delete this answer?" data-confirm-ok="Delete" data-confirm-variant="danger">
+    {% csrf_token %}<input type="hidden" name="action" value="delete"><input type="hidden" name="answer" value="{{ answer.pk }}">
+    <button type="submit" class="btn btn-sm btn-outline-danger">Delete</button>
+  </form>
+</div></div>
+{% empty %}
+<p class="text-muted">Nothing yet.</p>
+{% endfor %}
+{% endblock %}

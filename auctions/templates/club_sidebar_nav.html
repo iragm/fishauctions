@@ -82,6 +82,9 @@ below stretches past the sidebar instead of being clipped by text-truncate.{% en
   {% comment %}Setup and Club history are the tail of the nav on purpose: they're occasional errands
   rather than things you come here to do, so they sit below the day-to-day links.{% endcomment %}
 
+  {% if can_edit_settings and club.site_enabled %}
+  <a class="nav-link {% if active_tab == 'site' %}active{% endif %}" href="{% url 'club_site' club.slug %}"><i class="bi bi-window me-1"></i> Website</a>
+  {% endif %}
   {% if can_edit_settings %}
   <a class="nav-link {% if setup_active %}active{% endif %}" href="{% url 'club_setup' club.slug %}"><i class="bi bi-gear me-1"></i> Setup</a>
   {% endif %}

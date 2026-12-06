@@ -2251,6 +2251,14 @@ class DriftTests(PaletteAssistTestCase):
         "record_donation_email": "contact_donation_vendor",
         # A person types a transcription into the document's Edit page, the text box under the scan.
         "save_transcription": "update_document",
+        # A website page's Delete button posts to the same page view its Save does.
+        "remove_site_page": "save_site_page",
+        "remove_site_post": "save_site_post",
+        "remove_site_officer": "save_site_officer",
+        "remove_site_menu_link": "save_site_menu_link",
+        "remove_site_form": "save_site_form",
+        "remove_site_domain": "add_site_domain",
+        "forward_site_email": "add_site_domain",
     }
 
     def test_every_mcp_only_write_is_still_reachable_as_a_page(self):
@@ -2964,6 +2972,8 @@ class JoinAuctionTests(RunActionTestCase):
         self.assertFalse(AuctionTOS.objects.filter(auction=self.in_person_auction, user=self.userB).exists())
 
     def test_with_the_rules_agreed_it_actually_joins(self):
+        self.userB.first_name, self.userB.last_name = "Bea", "Bidder"
+        self.userB.save()
         location = self.in_person_auction.location_qs.first()
         result = self._run(
             "join_auction",

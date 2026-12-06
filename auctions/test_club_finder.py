@@ -89,6 +89,24 @@ class ClubFinderTests(TestCase):
         self.assertNotIn("Prospect Aquarium Society", names)
         self.assertNotIn("Folded Aquarium Society", names)
 
+    def test_a_club_that_may_be_closed_stays_on_the_map_flagged(self):
+        """Request #56: quiet for years with no closing notice, so it stays findable, with one line saying so."""
+        Club.objects.filter(pk=self.plant_club.pk).update(stall_reason=Club.MAY_BE_CLOSED)
+        response = self.client.get(reverse("clubs"))
+        self.assertContains(response, "May be closed")
+        rows = {row["slug"]: row for row in map_payload(response)}
+        self.assertTrue(rows[self.plant_club.slug]["may_be_closed"])
+        self.assertFalse(rows[self.listed.slug]["may_be_closed"])
+        Club.objects.filter(pk=self.listed.pk).update(stall_reason=Club.MAY_BE_CLOSED)
+        both = self.client.get(reverse("clubs")).content.decode()
+        self.assertIn("Taking members", both)
+        Club.objects.filter(pk=self.listed.pk).update(stall_reason="")
+        page = self.client.get(reverse("club_detail", kwargs={"slug": self.plant_club.slug}))
+        self.assertContains(page, "This club may be closed.")
+        self.assertNotContains(
+            self.client.get(reverse("club_detail", kwargs={"slug": self.listed.slug})), "may be closed"
+        )
+
     def test_the_finder_is_public(self):
         """No login: a club finder that needs an account can't find anybody a club."""
         self.assertEqual(self.client.get(reverse("clubs")).status_code, 200)
@@ -136,7 +154,9 @@ class ClubFinderTests(TestCase):
         rows = map_payload(self.client.get(reverse("clubs")))
         self.assertTrue(rows)
         for row in rows:
-            self.assertEqual(set(row), {"slug", "name", "lat", "lng", "homepage", "facebook", "interests"})
+            self.assertEqual(
+                set(row), {"slug", "name", "lat", "lng", "homepage", "facebook", "interests", "may_be_closed"}
+            )
 
     def test_a_pin_lists_the_clubs_links_and_interests(self):
         Club.objects.filter(pk=self.listed.pk).update(facebook_page="https://facebook.com/las")

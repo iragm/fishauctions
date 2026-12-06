@@ -332,6 +332,15 @@
         box.appendChild(list);
       }
 
+      if (record.may_be_closed) {
+        var quiet = document.createElement("div");
+        quiet.textContent = "May be closed";
+        quiet.style.fontSize = "0.875em";
+        quiet.style.fontStyle = "italic";
+        quiet.style.marginBottom = "0.25rem";
+        box.appendChild(quiet);
+      }
+
       if (record.interests && record.interests.length) {
         var interests = document.createElement("div");
         interests.textContent = record.interests.join(", ");

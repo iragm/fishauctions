@@ -6,6 +6,7 @@ import logging
 import time
 
 from django.conf import settings
+from django.http import HttpResponseRedirect
 from django.utils.cache import add_never_cache_headers
 
 from auctions.crawlers import is_crawler
@@ -215,3 +216,40 @@ class SlowRequestMiddleware:
                 agent,
             )
         return response
+
+
+class ClubSiteHostMiddleware:
+    """Answer a club website's host with ``auctions.club_site_urls`` (see ``auctions/club_sites.py``).
+
+    Outermost, because everything below it asks ``request.get_host()``, which checks
+    ``ALLOWED_HOSTS``: a club's host is valid because a verified site answers to it, not because it is
+    in a setting, so for those hosts ``get_host`` is replaced on this request alone. Our own hosts
+    never reach the database.
+    """
+
+    def __init__(self, get_response):
+        self.get_response = get_response
+
+    def __call__(self, request):
+        from auctions import club_sites
+
+        request.club_site = None
+        host = club_sites.host_of(request)
+        if host and host not in settings.ALLOWED_HOSTS and host != club_sites.site_domain():
+            site = club_sites.site_for_host(host)
+            if site:
+                raw = request.META.get("HTTP_X_FORWARDED_HOST") if settings.USE_X_FORWARDED_HOST else None
+                raw = (raw or request.META.get("HTTP_HOST") or host).strip()
+                request.get_host = lambda: raw
+                request.club_site = site
+                request.urlconf = "auctions.club_site_urls"
+                primary = club_sites.primary_host(site)
+                # Its other hosts send a visitor to its own domain while that still points here (checked
+                # live, cached), so a domain that moved never takes the site's visitors with it.
+                if primary and host != primary and request.method in ("GET", "HEAD"):
+                    from auctions import club_domains
+
+                    if not request.path.startswith("/sso/") and club_domains.points_here(primary) is True:
+                        scheme = "http" if settings.DEBUG else "https"
+                        return HttpResponseRedirect(f"{scheme}://{primary}{request.get_full_path()}")
+        return self.get_response(request)

@@ -88,7 +88,7 @@ from .email_routing import (
     email_routing_enabled,
     sender_with_display_name,
 )
-from .friction_models import AbandonedBid, FormFailure  # noqa: F401
+from .friction_models import AbandonedBid, Blocker, FormFailure  # noqa: F401
 from .helper_functions import bin_data, get_currency_symbol, placed_timezone, static_html
 from .html_sanitize import sanitize_summernote_html
 from .model_caching import CachedPropertiesMixin, InvalidatesRelatedCache
@@ -534,6 +534,9 @@ class Club(CloudflareImageMixin, models.Model):
     homepage = models.CharField(max_length=255, blank=True, null=True)
     facebook_page = models.CharField(max_length=255, blank=True, null=True)
     discord_invite_link = models.CharField(max_length=255, blank=True, null=True)
+    instagram = models.CharField(max_length=255, blank=True, default="")
+    # Club websites (``auctions/club_sites.py``) are off for every club until a superuser turns them on.
+    site_enabled = models.BooleanField(default=False)
     contact_email = models.CharField(
         max_length=255,
         blank=True,
@@ -581,7 +584,12 @@ class Club(CloudflareImageMixin, models.Model):
         ("cost", "Cost"),
         ("not_interested", "Not interested"),
         ("folded", "Club has folded"),
+        # No sign of life in years and no closing notice: stays on the map, flagged, never emailed.
+        ("may_be_closed", "May be closed"),
     )
+    MAY_BE_CLOSED = "may_be_closed"
+    #: Stall reasons that mean nobody is there to write to: club_funnel and outreach_queue skip them.
+    GONE_QUIET = ("folded", MAY_BE_CLOSED)
     stall_reason = models.CharField(max_length=20, choices=STALL_REASON_CHOICES, blank=True, default="")
     outreach_replied_on = models.DateTimeField(null=True, blank=True)
     outreach_replied_on.help_text = (
@@ -2620,6 +2628,7 @@ class ClubMember(CachedPropertiesMixin, ContactRecord):
         BapAward.objects.filter(club_member=duplicate).update(club_member=self)
         InvoicePayment.objects.filter(club_member=duplicate).update(club_member=self)
         SquareOffsitePayment.objects.filter(member=duplicate).update(member=self)
+        SiteFormSubmission.objects.filter(member=duplicate).update(member=self)
         # An unpaid dues invoice renews whoever it names.
         Invoice.objects.filter(club_member=duplicate).update(club_member=self)
         for column in ("auction_email_member", "contact_email_member", "donation_email_member"):
@@ -2866,6 +2875,13 @@ class DonationVendor(models.Model):
     createdon = models.DateTimeField(auto_now_add=True)
     createdby = models.ForeignKey(User, null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
     is_deleted = models.BooleanField(default=False, db_index=True)
+    # The club website's sponsors list (``club_sites.sponsors``): shown for a year after the last donation.
+    logo = models.ImageField(upload_to="donation_vendor_logos/", blank=True, null=True)
+    website = models.CharField(max_length=500, blank=True, default="")
+    show_on_site = models.BooleanField(
+        default=True, verbose_name="Thank them on the club website", help_text="For a year after their last donation."
+    )
+    last_donated_on = models.DateField(null=True, blank=True, verbose_name="Last donation")
 
     class Meta:
         ordering = ["name"]
@@ -2875,6 +2891,12 @@ class DonationVendor(models.Model):
 
     def __str__(self):
         return str(self.name)
+
+    @classmethod
+    def from_db(cls, db, field_names, values):
+        instance = super().from_db(db, field_names, values)
+        instance._loaded_status = instance.__dict__.get("status")
+        return instance
 
     def save(self, *args, **kwargs):
         self.email = normalize_email(self.email)
@@ -2887,7 +2909,14 @@ class DonationVendor(models.Model):
             self.status = self.STATUS_DO_NOT_CONTACT
             if "update_fields" in kwargs and kwargs["update_fields"] is not None:
                 kwargs["update_fields"] = list(kwargs["update_fields"]) + ["status"]
+        if self.status == self.STATUS_RECEIVED and getattr(self, "_loaded_status", None) != self.STATUS_RECEIVED:
+            # Becoming "received" dates the sponsorship; rows that already were, before this field, stay
+            # off the website until the club dates them.
+            self.last_donated_on = timezone.localdate()
+            if "update_fields" in kwargs and kwargs["update_fields"] is not None:
+                kwargs["update_fields"] = list(kwargs["update_fields"]) + ["last_donated_on"]
         super().save(*args, **kwargs)
+        self._loaded_status = self.status
 
     #: Bootstrap icon per contact method. The vendor list used one shop icon for every row, which
     #: said nothing; this is the one fact about a vendor you want before you click.
@@ -3407,6 +3436,291 @@ class ClubAnnouncement(models.Model):
     def sent_by_email(self):
         """Whether a provider accepted an email campaign for it."""
         return bool(self.mailchimp_campaign_id or self.brevo_campaign_id)
+
+
+class ClubSite(models.Model):
+    """A club's own website, served on its own domain or ``<subdomain>.<SITE_DOMAIN>``.
+
+    Everything about how it works is in ``auctions/club_sites.py``; this is only what a club chose.
+    """
+
+    #: One markup, five looks: each is a block of CSS in ``static/css/club_site.css``.
+    THEME_CHOICES = (
+        ("classic", "Classic"),
+        ("modern", "Modern"),
+        ("bold", "Bold"),
+        ("nature", "Nature"),
+        ("minimal", "Minimal"),
+    )
+
+    club = models.OneToOneField(Club, on_delete=models.CASCADE, related_name="site")
+    subdomain = models.CharField(max_length=63, unique=True)
+    theme = models.CharField(max_length=20, choices=THEME_CHOICES, default="classic")
+    primary_color = models.CharField(max_length=7, default="#1f5f8b")
+    accent_color = models.CharField(max_length=7, default="#e07a1f")
+    created_on = models.DateTimeField(auto_now_add=True)
+
+    def __str__(self):
+        return f"{self.club} website"
+
+
+class ClubSiteDomain(models.Model):
+    """A hostname that serves a club's site. Only a verified one is answered (``auctions/club_domains.py``)."""
+
+    site = models.ForeignKey(ClubSite, on_delete=models.CASCADE, related_name="domains")
+    hostname = models.CharField(max_length=253, unique=True)
+    verified = models.BooleanField(default=False)
+    is_primary = models.BooleanField(default=False)
+    created_on = models.DateTimeField(auto_now_add=True)
+    cloudflare_id = models.CharField(max_length=64, blank=True, default="")
+    #: What the last check found wrong, shown to the club; blank when it passed.
+    problem = models.CharField(max_length=300, blank=True, default="")
+    checked_on = models.DateTimeField(null=True, blank=True)
+    #: When a check last passed: a domain that hasn't for ``club_domains.FORGET_DAYS`` is dropped.
+    verified_on = models.DateTimeField(null=True, blank=True)
+    #: The last email about this domain, so the watch writes at most once a week.
+    emailed_on = models.DateTimeField(null=True, blank=True)
+    #: Mail to any address at this domain goes to ``forward_to`` (``auctions/club_mail.py``), once
+    #: ``mail_ready``: SES receives for it and its MX points there.
+    forward_email = models.BooleanField(default=False)
+    #: The domain mail is addressed to: the bare domain (``www`` is a CNAME, which can't have an MX).
+    mail_hostname = models.CharField(max_length=253, blank=True, default="", db_index=True)
+    forward_to = models.CharField(max_length=255, blank=True, default="")
+    mail_ready = models.BooleanField(default=False)
+
+    def __str__(self):
+        return self.hostname
+
+
+class SitePage(models.Model):
+    """One page of a club's site, at a path the club picked. The home page's path is empty.
+
+    A page of a kind other than ``page`` shows its body and then something the site keeps for it: the
+    club's events, its board, its sponsors or its news. Turning one of those off is unpublishing it.
+    """
+
+    KIND_PAGE = "page"
+    KIND_CHOICES = (
+        (KIND_PAGE, "Page"),
+        ("news", "News"),
+        ("events", "Events"),
+        ("board", "Board"),
+        ("sponsors", "Sponsors"),
+    )
+
+    site = models.ForeignKey(ClubSite, on_delete=models.CASCADE, related_name="pages")
+    kind = models.CharField(max_length=20, choices=KIND_CHOICES, default=KIND_PAGE)
+    path = models.CharField(max_length=255, blank=True, default="")
+    title = models.CharField(max_length=255)
+    body = models.TextField(blank=True, default="")
+    published = models.BooleanField(default=True)
+    members_only = models.BooleanField(default=False)
+    show_in_menu = models.BooleanField(default=True)
+    menu_order = models.PositiveIntegerField(default=0)
+    form = models.ForeignKey("SiteForm", null=True, blank=True, on_delete=models.SET_NULL, related_name="pages")
+    updated_on = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        unique_together = (("site", "path"),)
+        ordering = ("menu_order", "title")
+
+    def __str__(self):
+        return f"/{self.path}" if self.path else "/"
+
+
+class SitePageRedirect(models.Model):
+    """An address a page used to have, kept when its path changes so old links keep working."""
+
+    site = models.ForeignKey(ClubSite, on_delete=models.CASCADE, related_name="redirects")
+    old_path = models.CharField(max_length=255)
+    page = models.ForeignKey(SitePage, on_delete=models.CASCADE, related_name="old_paths")
+
+    class Meta:
+        unique_together = (("site", "old_path"),)
+
+
+class SiteMenuLink(models.Model):
+    """A menu entry that isn't one of the site's pages: a Facebook group, a shop, an auction."""
+
+    site = models.ForeignKey(ClubSite, on_delete=models.CASCADE, related_name="menu_links")
+    label = models.CharField(max_length=60)
+    url = models.CharField(max_length=500)
+    menu_order = models.PositiveIntegerField(default=0)
+
+    class Meta:
+        ordering = ("menu_order", "label")
+
+
+class SitePost(models.Model):
+    """A dated news post, at ``/YYYY/MM/DD/<slug>/`` the way WordPress kept them, so old links still work."""
+
+    site = models.ForeignKey(ClubSite, on_delete=models.CASCADE, related_name="posts")
+    title = models.CharField(max_length=255)
+    slug = models.SlugField(max_length=200)
+    published_on = models.DateField()
+    body = models.TextField(blank=True, default="")
+    published = models.BooleanField(default=True)
+    members_only = models.BooleanField(default=False)
+    updated_on = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        unique_together = (("site", "published_on", "slug"),)
+        ordering = ("-published_on", "-pk")
+
+
+class SitePostRedirect(models.Model):
+    """An address a post had before its date or title moved it, so links shared to it keep working."""
+
+    site = models.ForeignKey(ClubSite, on_delete=models.CASCADE, related_name="post_redirects")
+    old_path = models.CharField(max_length=255)
+    post = models.ForeignKey(SitePost, on_delete=models.CASCADE, related_name="old_paths")
+
+    class Meta:
+        unique_together = (("site", "old_path"),)
+
+
+class SiteOfficer(models.Model):
+    """One person on the club's board page. Whether their email shows is the club's choice, per person."""
+
+    site = models.ForeignKey(ClubSite, on_delete=models.CASCADE, related_name="officers")
+    title = models.CharField(max_length=100)
+    name = models.CharField(max_length=100)
+    photo = models.ImageField(upload_to="club_site_officers/", blank=True, null=True)
+    email = models.CharField(max_length=255, blank=True, default="")
+    show_email = models.BooleanField(default=False)
+    about = models.TextField(blank=True, default="")
+    order = models.PositiveIntegerField(default=0)
+
+    class Meta:
+        ordering = ("order", "pk")
+
+
+class SiteForm(models.Model):
+    """A form on a club's website: contact, join, event sign-up, a mailing list, or anything else.
+
+    It shows under the text of each page that names it. How each kind behaves is in ``auctions/site_forms.py``.
+    """
+
+    KIND_CONTACT = "contact"
+    KIND_JOIN = "join"
+    KIND_EVENT = "event"
+    KIND_MAILING = "mailing"
+    KIND_GENERAL = "general"
+    KIND_CHOICES = (
+        (KIND_CONTACT, "Contact"),
+        (KIND_JOIN, "Join the club"),
+        (KIND_EVENT, "Event sign-up"),
+        (KIND_MAILING, "Mailing list"),
+        (KIND_GENERAL, "Other"),
+    )
+
+    site = models.ForeignKey(ClubSite, on_delete=models.CASCADE, related_name="forms")
+    kind = models.CharField(max_length=20, choices=KIND_CHOICES, default=KIND_CONTACT)
+    title = models.CharField(max_length=200)
+    intro = models.TextField(blank=True, default="")
+    thanks = models.CharField(max_length=500, blank=True, default="")
+    notify = models.CharField(max_length=500, blank=True, default="")
+    event = models.ForeignKey(ClubEvent, null=True, blank=True, on_delete=models.SET_NULL, related_name="site_forms")
+    price = models.PositiveIntegerField(null=True, blank=True)
+    capacity = models.PositiveIntegerField(null=True, blank=True)
+    is_open = models.BooleanField(default=True)
+    #: Where an imported form came from, so importing again updates it and never a form the club made.
+    source = models.CharField(max_length=200, blank=True, default="")
+    created_on = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ("title", "pk")
+
+    def __str__(self):
+        return self.title
+
+
+class SiteFormField(models.Model):
+    """One question on a website form, after the name and email every form asks."""
+
+    KIND_CHOICES = (
+        ("text", "Short answer"),
+        ("long", "Paragraph"),
+        ("phone", "Phone"),
+        ("number", "Number"),
+        ("date", "Date"),
+        ("choice", "Pick one"),
+        ("choices", "Pick any"),
+        ("checkbox", "Tick box"),
+    )
+
+    form = models.ForeignKey(SiteForm, on_delete=models.CASCADE, related_name="fields")
+    label = models.CharField(max_length=200)
+    kind = models.CharField(max_length=20, choices=KIND_CHOICES, default="text")
+    required = models.BooleanField(default=False)
+    choices = models.TextField(blank=True, default="")
+    help = models.CharField(max_length=255, blank=True, default="")
+    order = models.PositiveIntegerField(default=0)
+
+    class Meta:
+        ordering = ("order", "pk")
+
+    def __str__(self):
+        return self.label
+
+
+class SiteFormSubmission(models.Model):
+    """What someone sent through a website form. Kept ``site_forms.KEEP_DAYS``, then deleted."""
+
+    form = models.ForeignKey(SiteForm, on_delete=models.CASCADE, related_name="submissions")
+    user = models.ForeignKey(User, null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
+    name = models.CharField(max_length=200, blank=True, default="")
+    email = models.CharField(max_length=255, blank=True, default="")
+    answers = models.JSONField(default=list, blank=True)
+    member = models.ForeignKey(
+        ClubMember, null=True, blank=True, on_delete=models.SET_NULL, related_name="site_form_submissions"
+    )
+    invoice = models.ForeignKey(
+        "Invoice", null=True, blank=True, on_delete=models.SET_NULL, related_name="site_form_submissions"
+    )
+    created_on = models.DateTimeField(auto_now_add=True, db_index=True)
+    #: A mailing-list sign-up joins the club's list only once its address confirms (``site_forms.confirm``).
+    confirmed_on = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ("-created_on", "-pk")
+
+
+class SiteMedia(models.Model):
+    """A file a club's old website served, copied here by ``auctions/site_import.py`` so its pages keep working.
+
+    ``name`` is fixed when the page that uses it is imported, so the page can point at it before the copy is made.
+    """
+
+    site = models.ForeignKey(ClubSite, on_delete=models.CASCADE, related_name="media")
+    source_url = models.CharField(max_length=1000)
+    source_hash = models.CharField(max_length=64)
+    name = models.CharField(max_length=255)
+    copied = models.BooleanField(default=False)
+    failed = models.BooleanField(default=False)
+    size = models.PositiveBigIntegerField(default=0)
+    created_on = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        unique_together = (("site", "source_hash"),)
+
+
+class SitePageRevision(models.Model):
+    """A saved version of a page, kept out of ``ClubHistory`` so page bodies never bloat it.
+
+    Only (page, saved_on) is indexed; ``club_sites.REVISIONS_KEPT`` per page survive.
+    """
+
+    page = models.ForeignKey(SitePage, on_delete=models.CASCADE, related_name="revisions")
+    saved_by = models.ForeignKey(User, null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
+    saved_on = models.DateTimeField(auto_now_add=True)
+    title = models.CharField(max_length=255)
+    path = models.CharField(max_length=255, blank=True, default="")
+    body = models.TextField(blank=True, default="")
+
+    class Meta:
+        indexes = [models.Index(fields=["page", "saved_on"])]
+        ordering = ("-saved_on", "-pk")
 
 
 class HashedAPIKey(models.Model):
@@ -4134,6 +4448,30 @@ class SpeciesNameVote(models.Model):
         indexes = [models.Index(fields=["search_text", "species"])]
 
 
+class SpeciesFlag(models.Model):
+    """A signed-in reader saying a lot's scientific name is wrong. The seller is never told; the lot page
+    shows them one line and two buttons (``auctions/species_flags.py``).
+
+    A flag is about the species the lot carried when it was made, so changing the lot's species settles it
+    without touching the row, and "label correct" settles the ones still open by stamping ``confirmed_on``.
+    """
+
+    lot = models.ForeignKey("Lot", on_delete=models.CASCADE, related_name="species_flags")
+    user = models.ForeignKey(User, on_delete=models.CASCADE, related_name="+")
+    species = models.ForeignKey(Species, on_delete=models.CASCADE, related_name="flags")
+    species.help_text = "The species the lot carried when it was flagged."
+    createdon = models.DateTimeField(auto_now_add=True)
+    confirmed_on = models.DateTimeField(null=True, blank=True)
+    confirmed_on.help_text = "When the seller or an auction admin said the species is right."
+    confirmed_by = models.ForeignKey(User, null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
+
+    def __str__(self):
+        return f"{self.lot_id}: not {self.species}"
+
+    class Meta:
+        unique_together = ("lot", "user", "species")
+
+
 def _slugify_auction_title(value):
     """Slugify an auction title, removing ``-auctions``/``-contact`` suffixes that collide with club email
     routing aliases.
@@ -4471,6 +4809,11 @@ class Auction(CachedPropertiesMixin, models.Model):
     enable_square_payments.help_text = "Allow users to use Square to pay their invoices themselves."
     dismissed_square_banner = models.BooleanField(default=False, blank=True)
     dismissed_promo_banner = models.BooleanField(default=False, blank=True)
+    dismissed_link_club_banner = models.BooleanField(
+        default=False,
+        blank=True,
+        help_text='Set when the creator chose "Don\'t show again" on "This auction isn\'t linked to a club." Not cloned.',
+    )
     dismissed_club_managed_banner = models.BooleanField(
         default=False,
         blank=True,
@@ -6288,13 +6631,24 @@ class Auction(CachedPropertiesMixin, models.Model):
         """Calculate and return referrers chart data"""
         from django.contrib.sites.models import Site
 
-        views = (
-            self.page_views.exclude(referrer__isnull=True)
-            .exclude(referrer__startswith=Site.objects.get_current().domain)
-            .exclude(referrer__exact="")
-            .values("referrer")
-            .annotate(count=Count("referrer"))
-        )
+        domain = Site.objects.get_current().domain
+        counts = {}
+        for part in self.page_view_parts:
+            rows = (
+                part.exclude(referrer__isnull=True)
+                .exclude(referrer__startswith=domain)
+                .exclude(referrer__exact="")
+                .values("referrer")
+                .annotate(count=Count("referrer"))
+                .order_by()
+            )
+            for row in rows:
+                counts[row["referrer"]] = counts.get(row["referrer"], 0) + row["count"]
+        # A view the backfill moves between the two reads counts twice; a chart can carry that.
+        views = [
+            {"referrer": referrer, "count": count}
+            for referrer, count in sorted(counts.items(), key=lambda item: (-item[1], item[0]))
+        ]
         labels = []
         data = []
         other = 0
@@ -6613,25 +6967,44 @@ class Auction(CachedPropertiesMixin, models.Model):
         """
         return PageView.objects.filter(Q(auction=self) | Q(lot_number__auction=self))
 
+    @property
+    def page_view_parts(self):
+        """``page_views`` as disjoint querysets that each have an index, for readers over all of an
+        auction's views (no date bound): the OR in ``page_views`` scanned PageView past the stats task's
+        time limit. Older rows that name only one of its lots come first, so a row the backfill moves
+        between the two reads is seen twice (callers dedupe) rather than missed. Once the backfill has
+        finished there are none, and only rows that name this auction are read.
+        """
+        from auctions.tasks import PAGE_VIEW_BACKFILL_JOB
+
+        direct = PageView.objects.filter(auction=self)
+        if ChunkedJobState.objects.filter(name=PAGE_VIEW_BACKFILL_JOB, finished__isnull=False).exists():
+            return (direct,)
+        return (PageView.objects.filter(auction__isnull=True, lot_number__auction=self), direct)
+
     @cached_property
     def unique_views(self):
         """Distinct visitors to the rules page or lots: distinct users plus anonymous sessions that never appear
         with a user. Removes the structural double count of signing in. Returns total and breakdown.
         """
-        all_views = self.page_views
-        logged_in = all_views.filter(user__isnull=False).values("user").distinct().count()
-        # Not exclude(session_id__in=subquery): MariaDB's NOT IN anti-join full-scanned PageView. Two
-        # DISTINCT sets diffed in Python.
-        user_sessions = set(
-            all_views.filter(user__isnull=False, session_id__isnull=False)
-            .values_list("session_id", flat=True)
-            .distinct()
-        )
-        anonymous_sessions = set(
-            all_views.filter(user__isnull=True, session_id__isnull=False)
-            .values_list("session_id", flat=True)
-            .distinct()
-        )
+        users, user_sessions, anonymous_sessions = set(), set(), set()
+        # Not exclude(session_id__in=subquery): MariaDB's NOT IN anti-join full-scanned PageView. DISTINCT
+        # sets from each part, diffed in Python.
+        for views in self.page_view_parts:
+            users.update(views.filter(user__isnull=False).values_list("user", flat=True).order_by().distinct())
+            user_sessions.update(
+                views.filter(user__isnull=False, session_id__isnull=False)
+                .values_list("session_id", flat=True)
+                .order_by()
+                .distinct()
+            )
+            anonymous_sessions.update(
+                views.filter(user__isnull=True, session_id__isnull=False)
+                .values_list("session_id", flat=True)
+                .order_by()
+                .distinct()
+            )
+        logged_in = len(users)
         anonymous = len(anonymous_sessions - user_sessions)
         return {"total": logged_in + anonymous, "logged_in": logged_in, "anonymous": anonymous}
 
@@ -6814,14 +7187,15 @@ class Auction(CachedPropertiesMixin, models.Model):
                 to_deal.append(lot)
         Lot.objects.bulk_update(to_deal, ["custom_random", "label_needs_reprinting"], batch_size=500)
 
-    def create_history(self, applies_to, action="Edited", user=None, form=None):
+    def create_history(self, applies_to, action="Edited", user=None, form=None, changed_fields=None):
         """Record auction history. ``applies_to``: RULES, USERS, INVOICES, LOTS, STATS; ``user`` is the actor
-        or None; ``form`` supplies changed data.
+        or None; ``form`` supplies changed data, or ``changed_fields`` (``{field: {"from", "to"}}``) when
+        there is no form.
         """
         # Don't create history if the auction hasn't been saved yet
         if not self.pk:
             return
-        changed_fields = history.changed_field_summary(form)
+        changed_fields = history.changed_field_summary(form) if form or not changed_fields else changed_fields
         if form:
             action += " "
             for field_name in form.changed_data:
@@ -10927,6 +11301,19 @@ class Invoice(CachedPropertiesMixin, models.Model):
         club = self.club or (self.auction.club if self.auction else None)
         return club.paypal_credentials if club else None
 
+    @property
+    def is_club_dues(self):
+        """A club's own invoice for dues, not an auction's, and not a website event sign-up's."""
+        return bool(self.club_id and not self.auction_id and self.renewal_needed)
+
+    @property
+    def club_payment_description(self):
+        """What a club-only invoice is for, as PayPal and Square show it."""
+        if self.is_club_dues or not self.club_id:
+            return f"Club membership fee for {self.club.name}" if self.club_id else "Membership fee"
+        first = self.adjustments.order_by("pk").first()
+        return f"{self.club.name}: {first.notes}" if first and first.notes else self.club.name
+
     @cached_property
     def show_payment_button(self):
         """True if we can show the PayPal or Square button"""
@@ -11759,6 +12146,9 @@ class Invoice(CachedPropertiesMixin, models.Model):
             who = self.club_member.display_name
         elif self.buyer:
             who = self.buyer.get_full_name().strip() or self.buyer.username
+        elif self.club_id and not auction and self.memo:
+            # A website sign-up by someone not signed in: the memo names them.
+            who = self.memo
         else:
             who = f"invoice #{self.pk}"
         where = f" in {auction}" if auction else ""
@@ -11804,11 +12194,16 @@ class Invoice(CachedPropertiesMixin, models.Model):
                 ClubMoney.CATEGORY_ROUNDING: f"Invoice rounding for {who} in {auction}",
             }
         elif self.status == "PAID":
-            # Club-only: only the renewal fee, booked and reversed by delta.
+            # Club-only: the renewal fee, or an event sign-up's price, booked and reversed by delta.
             membership = _q(self.membership_fee_amount)
             if membership:
                 desired = {ClubMoney.CATEGORY_MEMBERSHIP: membership}
                 descriptions = {ClubMoney.CATEGORY_MEMBERSHIP: f"Membership dues from {who}"}
+            # A website event sign-up: its price is the invoice's one charge.
+            adjustment = -_q(self.manual_adjustment_amount)
+            if adjustment and not self.is_club_dues:
+                desired[ClubMoney.CATEGORY_REGISTRATION_FEE] = adjustment
+                descriptions[ClubMoney.CATEGORY_REGISTRATION_FEE] = f"{self.club_payment_description} from {who}"
 
         # What the ledger ALREADY shows for this invoice, per category.
         booked = {}
@@ -13725,7 +14120,7 @@ class SquareSeller(models.Model):
             from django.urls import reverse
 
             if invoice.club:
-                payment_note = f"Club membership fee for {invoice.club.name}"[:500]
+                payment_note = invoice.club_payment_description[:500]
             elif invoice.auctiontos_user and invoice.auction:
                 payment_note = f"Bidder {invoice.auctiontos_user.bidder_number} in {invoice.auction.title}"[:500]
             else:
@@ -13781,7 +14176,12 @@ class SquareSeller(models.Model):
                         "address_line_1": invoice.auctiontos_user.address[:500],
                     }
 
-            if invoice.club:
+            if invoice.club and not invoice.is_club_dues:
+                # A website event sign-up: back to the invoice, which says it's paid.
+                redirect_url = request.build_absolute_uri(
+                    reverse("invoice_no_login", kwargs={"uuid": invoice.no_login_link})
+                )
+            elif invoice.club:
                 club_path = None
                 if member_pk:
                     member = ClubMember.objects.filter(pk=member_pk, club=invoice.club, is_deleted=False).first()
@@ -13956,6 +14356,8 @@ class LotHistory(models.Model):
         verbose_name_plural = "Chat history"
         verbose_name = "Chat history"
         ordering = ["timestamp"]
+        # organizer_struggles and buyer_struggles read a window of days.
+        indexes = [models.Index(fields=["timestamp"], name="lothistory_timestamp")]
 
 
 class AuctionHistory(models.Model):
@@ -13981,6 +14383,10 @@ class AuctionHistory(models.Model):
             ("STATS", "Stats"),
         ),
     )
+
+    class Meta:
+        # organizer_struggles reads a window of days across every auction.
+        indexes = [models.Index(fields=["timestamp"], name="auctionhistory_timestamp")]
 
     def __str__(self):
         if self.user:

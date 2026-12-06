@@ -522,6 +522,7 @@ class ClubMembershipPaymentView(LoginRequiredMixin, ClubViewMixin, TemplateView)
         invoice = Invoice.objects.filter(
             club=self.club,
             buyer=self.request.user,
+            renewal_needed=True,
             renewal_processed=False,
             status="UNPAID",
         ).first()

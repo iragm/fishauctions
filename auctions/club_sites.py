@@ -1,0 +1,625 @@
+"""Club websites: a club's own site, served by this app on the club's domain.
+
+A request whose host belongs to a club's site is answered by ``auctions.club_site_urls`` instead of
+the root URLconf (``middleware.ClubSiteHostMiddleware`` picks it). That URLconf serves the club's own
+pages at whatever paths the club chose, and mounts the whole of this site under ``/a/``, so a club
+owns every other path forever and nothing we add later can collide with one of its pages. Django
+prefixes ``/a/`` itself when it builds a link on a club host, because ``reverse`` follows
+``request.urlconf``.
+
+A host is answered only when the club has ``Club.site_enabled`` (off until a superuser, or an
+approved ``enable_club_site`` proposal, turns it on) and the host is either
+``<ClubSite.subdomain>.<SITE_DOMAIN>`` or a verified ``ClubSiteDomain``. Anything else on a club host
+404s; an unknown host is left to Django's ``ALLOWED_HOSTS`` as before.
+
+Sign-in never happens on a club host. ``/a/login/`` there sends the visitor to
+``club_site_authorize`` on this site, which signs them in the usual way and hands back a random,
+single-use code that expires in ``SSO_CODE_SECONDS`` and is only good on the host it was issued for.
+The club host checks the ``state`` it put in its own session and starts a session of its own. No
+third-party cookie, and Google, Apple and passkeys only ever see this site's domain.
+For now only
+``<subdomain>.<SITE_DOMAIN>`` hosts are handed codes (``signs_in_here``).
+
+Page bodies are kept as sanitised HTML and sanitised again when shown, so a tighter rule later
+reaches old pages too. Every save writes a ``SitePageRevision``; only ``REVISIONS_KEPT`` per page
+survive, and nothing about page text goes into ``ClubHistory``.
+"""
+
+from __future__ import annotations
+
+import ipaddress
+import re
+import secrets
+from urllib.parse import urlsplit
+
+from bs4 import BeautifulSoup
+from django.conf import settings
+from django.core.cache import cache
+from django.db import IntegrityError, transaction
+
+from .html_sanitize import ALLOWED_SUMMERNOTE_TAGS, sanitize_summernote_html
+
+#: Tags a club page keeps: ordinary rich text, pictures, and the embeds ``clean_body`` checks.
+SITE_TAGS = ALLOWED_SUMMERNOTE_TAGS | {"img", "iframe"}
+
+#: First path segments a club page can't use: the rest of this site, sign-in, and files.
+RESERVED_SEGMENTS = frozenset({"a", "sso", "static", "media", ".well-known"})
+#: Whole paths a club page can't use, because they are generated per club.
+RESERVED_PATHS = frozenset({"robots.txt", "favicon.ico", "sitemap.xml"})
+#: First path segments of this site's own machinery. A bare link to one of these written somewhere in
+#: our pages or scripts, followed on a club host where the club has no page there, goes on to ``/a/``.
+#: Words a club might use for a page of its own (about, faq, contact) are deliberately not here.
+APP_SEGMENTS = frozenset(
+    {
+        "account",
+        "accounts",
+        "admin",
+        "api",
+        "apple",
+        "auctions",
+        "bids",
+        "facebook",
+        "google",
+        "images",
+        "invoices",
+        "locations",
+        "login",
+        "logout",
+        "lots",
+        "mcp",
+        "notifications",
+        "o",
+        "offline",
+        "panel",
+        "preferences",
+        "signup",
+        "speakers",
+        "summernote",
+        "user",
+        "users",
+    }
+)
+#: First segments under ``/a/`` that a club host sends on to this site: accounts, admin and OAuth.
+MAIN_SITE_ONLY = frozenset(
+    {
+        r"\.well-known",
+        "3rdparty",
+        "admin",
+        "apple",
+        "confirm-email",
+        "email",
+        "facebook",
+        "google",
+        "inactive",
+        "login",
+        "mcp",
+        "o",
+        "password",
+        "reauthenticate",
+        "social",
+    }
+)
+#: Hosts a club page may frame. Anything else in an iframe is dropped when the page is saved and shown.
+EMBED_HOSTS = frozenset(
+    {
+        "docs.google.com",
+        "calendar.google.com",
+        "drive.google.com",
+        "www.google.com",
+        "maps.google.com",
+        "www.youtube.com",
+        "www.youtube-nocookie.com",
+        "player.vimeo.com",
+        "www.facebook.com",
+        "form.jotform.com",
+        "www.instagram.com",
+    }
+)
+#: Versions kept per page.
+REVISIONS_KEPT = 30
+#: How long a sign-in code lives.
+SSO_CODE_SECONDS = 60
+#: How long a host lookup is cached. Every change that matters forgets it at once; this is a backstop.
+HOST_CACHE_SECONDS = 300
+
+_POST_PATH = re.compile(r"^(\d{4})/(\d{2})/(\d{2})/([-\w]+)$")
+_PATH_CHARS = re.compile(r"^[A-Za-z0-9._~\-/]*$")
+_LABEL = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
+_COLOR = re.compile(r"^#[0-9a-fA-F]{6}$")
+
+
+def site_domain() -> str:
+    return (getattr(settings, "SITE_DOMAIN", "") or "").lower().strip(".")
+
+
+def normalize_path(raw: str | None) -> tuple[str, str]:
+    """A page path as stored (no leading or trailing slash), or a problem to show."""
+    path = (raw or "").strip()
+    path = re.sub(r"/{2,}", "/", path).strip("/")
+    if len(path) > 255:
+        return "", "That address is too long."
+    if not _PATH_CHARS.match(path):
+        return "", "Use only letters, numbers, dashes, dots and slashes in an address."
+    segments = path.split("/") if path else []
+    if any(segment in ("", ".", "..") for segment in segments):
+        return "", "That address isn't valid."
+    if _POST_PATH.match(path):
+        return "", "Dated addresses like 2024/09/03/... are for news posts. Pick another address."
+    if segments and (segments[0].lower() in RESERVED_SEGMENTS or path.lower() in RESERVED_PATHS):
+        return "", f"/{segments[0]}/ is used by the site itself. Pick another address."
+    return path, ""
+
+
+def normalize_subdomain(raw: str | None) -> tuple[str, str]:
+    label = (raw or "").strip().lower()
+    if not _LABEL.match(label):
+        return "", "Use 1 to 63 lowercase letters, numbers and dashes, not starting or ending with a dash."
+    if label in {"www", "staging", "api", "mail", "admin", "sites"}:
+        return "", "That name is taken."
+    return label, ""
+
+
+def normalize_hostname(raw: str | None) -> tuple[str, str]:
+    """A domain a club typed, as a bare lowercase hostname, or a problem to show."""
+    host = (raw or "").strip().lower()
+    host = re.sub(r"^[a-z]+://", "", host).split("/")[0].split("?")[0].split("#")[0]
+    host = host.rsplit("@", 1)[-1]
+    if host.count(":") == 1:
+        host = host.split(":")[0]
+    host = host.strip(".")
+    try:
+        host = host.encode("idna").decode("ascii")
+    except UnicodeError:
+        return "", "That isn't a domain name."
+    try:
+        ipaddress.ip_address(host.strip("[]"))
+        return "", "Use a domain name, not an IP address."
+    except ValueError:
+        pass
+    labels = host.split(".")
+    if len(labels) < 2 or len(host) > 253 or not all(_LABEL.match(label) for label in labels):
+        return "", "That isn't a domain name."
+    ours = site_domain()
+    if ours and (host == ours or host.endswith("." + ours)):
+        return "", "That address is this site's own."
+    return host, ""
+
+
+def valid_color(value: str | None) -> bool:
+    return bool(_COLOR.match(value or ""))
+
+
+def text_on(color: str) -> str:
+    """Black or white, whichever reads better on a background colour (WCAG relative luminance)."""
+    if not valid_color(color):
+        return "#ffffff"
+
+    def channel(hex_pair: str) -> float:
+        value = int(hex_pair, 16) / 255
+        return value / 12.92 if value <= 0.03928 else ((value + 0.055) / 1.055) ** 2.4
+
+    red, green, blue = (channel(color[i : i + 2]) for i in (1, 3, 5))
+    luminance = 0.2126 * red + 0.7152 * green + 0.0722 * blue
+    # Contrast with white is 1.05 / (L + 0.05); with black, (L + 0.05) / 0.05. They cross at L ~ 0.179.
+    return "#000000" if luminance > 0.179 else "#ffffff"
+
+
+def _host_key(host: str) -> str:
+    return f"club-site-host:{host}"
+
+
+def forget_site(site) -> None:
+    """Drop every cached lookup for a site's hosts, after anything that changes whether they answer."""
+    ours = site_domain()
+    hosts = [f"{site.subdomain}.{ours}"] if ours else []
+    hosts += list(site.domains.values_list("hostname", flat=True))
+    cache.delete_many([_host_key(host) for host in hosts])
+
+
+def host_of(request) -> str:
+    """The request's host as sent, lowercased and without a port. Not validated: callers decide."""
+    raw = request.META.get("HTTP_X_FORWARDED_HOST") if settings.USE_X_FORWARDED_HOST else None
+    raw = raw or request.META.get("HTTP_HOST") or ""
+    host = raw.strip().lower()
+    if host.startswith("["):
+        return ""
+    return host.rsplit(":", 1)[0] if ":" in host else host
+
+
+def site_for_host(host: str):
+    """The enabled ``ClubSite`` a host serves, or None."""
+    from .models import ClubSite, ClubSiteDomain
+
+    if not host:
+        return None
+    key = _host_key(host)
+    site_pk = cache.get(key)
+    ours = site_domain()
+    if site_pk is None:
+        site_pk = 0
+        if ours and host.endswith("." + ours):
+            label = host[: -len(ours) - 1]
+            # Exactly a label as subdomains are stored: the collation would also match a trailing space or
+            # an accent, and the site would then answer, and take sign-in codes, on that near host too.
+            if _LABEL.fullmatch(label):
+                found = ClubSite.objects.filter(subdomain=label, club__site_enabled=True).values_list("pk", flat=True)
+                site_pk = found.first() or 0
+        else:
+            found = ClubSiteDomain.objects.filter(
+                hostname=host, verified=True, site__club__site_enabled=True
+            ).values_list("site_id", flat=True)
+            site_pk = found.first() or 0
+        cache.set(key, site_pk, HOST_CACHE_SECONDS)
+    if not site_pk:
+        return None
+    sites = ClubSite.objects.select_related("club").filter(pk=site_pk, club__site_enabled=True)
+    if not (ours and host.endswith("." + ours)):
+        # A cached domain is checked again, so one unverified or moved stops answering at once.
+        sites = sites.filter(domains__hostname=host, domains__verified=True)
+    return sites.first()
+
+
+def site_for_club(club, *, create: bool = True):
+    """The club's site, made on first use with a subdomain taken from its slug."""
+    from .models import ClubSite
+
+    site = ClubSite.objects.filter(club=club).first()
+    if site or not create:
+        return site
+    base = re.sub(r"[^a-z0-9-]", "", (club.slug or "").lower())[:50].strip("-") or f"club{club.pk}"
+    label, _ = normalize_subdomain(base)
+    label = label or f"club{club.pk}"
+    candidate, n = label, 1
+    while ClubSite.objects.filter(subdomain=candidate).exists():
+        n += 1
+        candidate = f"{label[:55]}-{n}"
+    site, _ = ClubSite.objects.get_or_create(club=club, defaults={"subdomain": candidate})
+    return site
+
+
+def can_edit(user, club) -> bool:
+    """Who may change a club's site: its settings editors, once the club's site is turned on."""
+    from .views.base import check_club_permission
+
+    if not user.is_authenticated or not club.site_enabled:
+        return False
+    return bool(user.is_superuser or check_club_permission(user, club, "permission_edit_club"))
+
+
+def set_enabled(club, enabled: bool) -> None:
+    club.site_enabled = enabled
+    club.save(update_fields=["site_enabled"])
+    site = site_for_club(club, create=enabled)
+    if site:
+        forget_site(site)
+
+
+def site_url(site, request=None) -> str:
+    """Where the site answers now: its primary verified domain, or its subdomain."""
+    host = primary_host(site) or f"{site.subdomain}.{site_domain()}"
+    scheme = "http" if settings.DEBUG else "https"
+    return f"{scheme}://{host}/"
+
+
+def page_url(path: str) -> str:
+    """Where a page lives on its site: ``/about/``, like WordPress, but ``/notes.html`` as it was typed."""
+    if not path:
+        return "/"
+    return f"/{path}" if "." in path.rsplit("/", 1)[-1] else f"/{path}/"
+
+
+def main_site_url(path: str) -> str:
+    """An address on this site itself, for a club host to send a browser to."""
+    scheme = "http" if settings.DEBUG else "https"
+    return f"{scheme}://{site_domain()}{path}"
+
+
+def _embed_allowed(src: str) -> bool:
+    parts = urlsplit(src or "")
+    return parts.scheme == "https" and (parts.hostname or "") in EMBED_HOSTS
+
+
+def _image_allowed(src: str) -> bool:
+    parts = urlsplit(src or "")
+    if parts.scheme in ("http", "https"):
+        return bool(parts.hostname)
+    return not parts.scheme and not parts.netloc and (src or "").startswith("/")
+
+
+def clean_body(html: str | None) -> str:
+    """A page body as it may be stored and shown: Summernote's rules, plus pictures and the embeds in
+    ``EMBED_HOSTS`` (a Google Form, a map, a video), which ordinary rich text on this site never has.
+    """
+    soup = BeautifulSoup(html or "", "html.parser")
+    for tag in soup.find_all(["img", "iframe"]):
+        # Embed snippets size themselves with attributes, which the sanitiser drops; style survives.
+        sizes = [f"{name}:{tag[name]}px" for name in ("width", "height") if str(tag.get(name, "")).strip().isdigit()]
+        if sizes:
+            tag["style"] = ";".join([*sizes, tag.get("style", "")]).strip(";")
+    cleaned = sanitize_summernote_html(str(soup), allowed_tags=SITE_TAGS)
+    soup = BeautifulSoup(cleaned, "html.parser")
+    for tag in soup.find_all("iframe"):
+        if not _embed_allowed(tag.get("src", "")):
+            tag.decompose()
+            continue
+        tag["loading"] = "lazy"
+        tag["allowfullscreen"] = ""
+        tag["referrerpolicy"] = "strict-origin-when-cross-origin"
+        tag.clear()
+    for tag in soup.find_all("img"):
+        if not _image_allowed(tag.get("src", "")):
+            tag.decompose()
+            continue
+        tag["loading"] = "lazy"
+    return str(soup)
+
+
+def page_at(site, path: str):
+    """(page, redirect_to) for a path: the published page there, or the page it moved to."""
+    from .models import SitePage, SitePageRedirect
+
+    page = SitePage.objects.filter(site=site, path=path).first()
+    if page:
+        return page, None
+    moved = SitePageRedirect.objects.filter(site=site, old_path=path).select_related("page").first()
+    return None, (moved.page if moved else None)
+
+
+def path_problem(site, path: str, page=None) -> str:
+    from .models import SitePage
+
+    taken = SitePage.objects.filter(site=site, path=path)
+    if page and page.pk:
+        taken = taken.exclude(pk=page.pk)
+    if taken.exists():
+        return f"Another page is already at /{path}." if path else "The site already has a home page."
+    return ""
+
+
+class PathTaken(ValueError):
+    """Another page took the address between the form's check and the save."""
+
+
+@transaction.atomic
+def save_page(site, user, *, page=None, title: str, path: str, body: str, **flags):
+    """Create or change a page, keeping a revision and a redirect from an old address."""
+    from .models import SitePage, SitePageRedirect, SitePageRevision
+
+    page = page or SitePage(site=site)
+    old_path = page.path if page.pk else None
+    page.title = title
+    page.path = path
+    page.body = clean_body(body)
+    for field in ("kind", "published", "members_only", "show_in_menu", "menu_order"):
+        if field in flags and flags[field] is not None:
+            setattr(page, field, flags[field])
+    if "form" in flags:
+        # None takes the form off the page.
+        page.form = flags["form"]
+    try:
+        with transaction.atomic():
+            page.save()
+    except IntegrityError as error:
+        raise PathTaken(path_problem(site, path, page) or "Another page is already at that address.") from error
+    # A page now at an address frees it from any redirect; the address it left points at it.
+    SitePageRedirect.objects.filter(site=site, old_path=path).delete()
+    if old_path is not None and old_path != path:
+        SitePageRedirect.objects.update_or_create(site=site, old_path=old_path, defaults={"page": page})
+    SitePageRevision.objects.create(page=page, saved_by=user, title=page.title, path=page.path, body=page.body)
+    stale = list(page.revisions.values_list("pk", flat=True)[REVISIONS_KEPT:])
+    if stale:
+        SitePageRevision.objects.filter(pk__in=stale).delete()
+    return page
+
+
+def restore_revision(revision, user):
+    page = revision.page
+    path = revision.path
+    if path_problem(page.site, path, page):
+        path = page.path
+    return save_page(page.site, user, page=page, title=revision.title, path=path, body=revision.body)
+
+
+#: Days a sponsor stays on the site after its last donation.
+SPONSOR_DAYS = 365
+
+
+def safe_link(raw: str | None) -> str:
+    """A link a club typed, if it is one a page may carry: http(s), or a path on its own site."""
+    url = (raw or "").strip()
+    if "\\" in url or any(ord(char) < 32 for char in url):
+        # Browsers read a backslash as a slash, so "/\\evil.example" is another host.
+        return ""
+    if url.startswith("/") and not url.startswith("//"):
+        return url
+    if "://" not in url and "." in url.split("/")[0] and ":" not in url.split("/")[0]:
+        url = f"https://{url}"
+    parts = urlsplit(url)
+    return url if parts.scheme in ("http", "https") and parts.hostname else ""
+
+
+def post_url(post) -> str:
+    day = post.published_on
+    return f"/{day:%Y}/{day:%m}/{day:%d}/{post.slug}/"
+
+
+def post_at(site, path: str):
+    """The post a ``YYYY/MM/DD/slug`` path names, or None."""
+    import datetime
+
+    from .models import SitePost, SitePostRedirect
+
+    match = _POST_PATH.match(path or "")
+    if not match:
+        return None
+    try:
+        day = datetime.date(int(match[1]), int(match[2]), int(match[3]))
+    except ValueError:
+        return None
+    post = SitePost.objects.filter(site=site, published_on=day, slug=match[4]).first()
+    if post is None:
+        # An address a post had before its date or slug changed.
+        moved = SitePostRedirect.objects.filter(site=site, old_path=path).select_related("post").first()
+        post = moved.post if moved else None
+    return post
+
+
+def visible_posts(site, user=None):
+    from .models import SitePost
+
+    posts = SitePost.objects.filter(site=site, published=True)
+    if not is_member(site.club, user) and not can_edit(user, site.club):
+        posts = posts.filter(members_only=False)
+    return posts
+
+
+@transaction.atomic
+def save_post(site, *, post=None, title: str, body: str, published_on, slug: str = "", **flags):
+    """Create or change a news post; the slug comes from the title unless one is given, unique that day."""
+    from django.utils.text import slugify
+
+    from .models import SitePost, SitePostRedirect
+
+    post = post or SitePost(site=site)
+    old_path = post_url(post).strip("/") if post.pk else None
+    post.title = title
+    post.body = clean_body(body)
+    post.published_on = published_on
+    for field in ("published", "members_only"):
+        if flags.get(field) is not None:
+            setattr(post, field, flags[field])
+    # An edited post keeps its slug, so fixing a typo in the title doesn't move it.
+    base = slugify(slug or (post.slug if post.pk else "") or title)[:190] or "post"
+    for attempt in range(1, 20):
+        candidate = base if attempt == 1 else f"{base}-{attempt}"
+        if SitePost.objects.filter(site=site, published_on=published_on, slug=candidate).exclude(pk=post.pk).exists():
+            continue
+        post.slug = candidate
+        try:
+            with transaction.atomic():
+                post.save()
+            break
+        except IntegrityError:
+            continue
+    else:
+        msg = "Too many posts with that title on that day."
+        raise PathTaken(msg)
+    new_path = post_url(post).strip("/")
+    SitePostRedirect.objects.filter(site=site, old_path=new_path).delete()
+    if old_path and old_path != new_path:
+        SitePostRedirect.objects.update_or_create(site=site, old_path=old_path, defaults={"post": post})
+    return post
+
+
+def sponsors(club):
+    """Donors the club thanks on its website: opted in, and given within the last ``SPONSOR_DAYS``."""
+    import datetime
+
+    from django.utils import timezone
+
+    from .models import DonationVendor
+
+    since = timezone.localdate() - datetime.timedelta(days=SPONSOR_DAYS)
+    return DonationVendor.objects.filter(
+        club=club, is_deleted=False, show_on_site=True, last_donated_on__gte=since
+    ).order_by("name")
+
+
+def section(page, user=None) -> dict:
+    """What a page of a kind other than ``page`` shows under its body."""
+    from . import club_events
+
+    site = page.site
+    if page.kind == "news":
+        return {"posts": [(post, post_url(post)) for post in visible_posts(site, user)[:30]]}
+    if page.kind == "events":
+        upcoming, _past = club_events.upcoming_events(site.club, exclude_pickups=True)
+        return {"events": upcoming}
+    if page.kind == "board":
+        return {"officers": site.officers.all()}
+    if page.kind == "sponsors":
+        return {
+            "sponsors": [
+                {"name": vendor.name, "logo": vendor.logo, "website": safe_link(vendor.website)}
+                for vendor in sponsors(site.club)
+            ]
+        }
+    return {}
+
+
+def menu(site, user=None):
+    """The site's menu: its pages and its links, in one order, as ``(label, url)``."""
+    items = [(page.menu_order, page.title, page_url(page.path), page.pk) for page in menu_pages(site, user)]
+    items += [(link.menu_order, link.label, safe_link(link.url), None) for link in site.menu_links.all()]
+    items = [item for item in items if item[2]]
+    items.sort(key=lambda item: (item[0], item[1].lower()))
+    return [{"label": label, "url": url, "page": pk} for _order, label, url, pk in items]
+
+
+def menu_pages(site, user=None):
+    from .models import SitePage
+
+    pages = SitePage.objects.filter(site=site, published=True, show_in_menu=True)
+    if not is_member(site.club, user):
+        pages = pages.filter(members_only=False)
+    return pages
+
+
+def is_member(club, user) -> bool:
+    from .models import ClubMember
+
+    if not user or not user.is_authenticated:
+        return False
+    rows = ClubMember.objects.filter(club=club, user=user, is_deleted=False).select_related(
+        "club", "membership_carried_by__club"
+    )
+    # Joining is a click, so a club that charges dues shows members-only pages to paid members only.
+    return any(not club.charges_dues or row.renews_through.is_paid_member for row in rows)
+
+
+# ---------------------------------------------------------------------------------------------- sign-in
+
+
+def signs_in_here(host: str) -> bool:
+    """Whether a host may be handed a sign-in code. ``<subdomain>.<SITE_DOMAIN>`` always may: this site
+    answers for it whatever a club does with its own DNS. A club's own domain may only while DNS shows it
+    still points here (``club_domains.points_here``), since whoever moved it could otherwise collect codes.
+    """
+    from . import club_domains
+
+    ours = site_domain()
+    if not ours or not site_for_host(host):
+        return False
+    return host.endswith("." + ours) or club_domains.points_here(host) is True
+
+
+def primary_host(site) -> str:
+    """The verified domain a site's other hosts send visitors to, or blank to stay where they are."""
+    domain = site.domains.filter(verified=True, is_primary=True).values_list("hostname", flat=True).first()
+    return domain or ""
+
+
+def _code_key(code: str) -> str:
+    return f"club-site-sso:{code}"
+
+
+def issue_code(user, host: str, state: str) -> str:
+    code = secrets.token_urlsafe(32)
+    cache.set(_code_key(code), {"user": user.pk, "host": host, "state": state}, SSO_CODE_SECONDS)
+    return code
+
+
+def redeem_code(code: str, host: str, state: str):
+    """The account a code was issued to, once, on the host and state it was issued for."""
+    from django.contrib.auth.models import User
+
+    if not code or not state:
+        return None
+    key = _code_key(code)
+    value = cache.get(key)
+    # Whoever deletes it first owns it, so a code raced from two tabs signs in at most once.
+    if not value or not cache.delete(key):
+        return None
+    if value.get("host") != host or not secrets.compare_digest(str(value.get("state")), str(state)):
+        return None
+    return User.objects.filter(pk=value.get("user"), is_active=True).first()

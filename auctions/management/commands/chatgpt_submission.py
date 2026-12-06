@@ -124,6 +124,26 @@ def behaviour(action: palette_actions.Action) -> str:
 #: reviewer is checking exactly this, and it is never in the opening clause of a description, which
 #: says what a tool is *for*. ``test_mcp.SubmissionFileTests`` fails a destructive tool with no entry.
 _DESTROYS = {
+    "save_site_page": (
+        "It overwrites a page of a club's public website; the page's earlier versions are kept, and "
+        "restore_site_page puts one back."
+    ),
+    "set_club_site": "It changes the address a club's website answers on, so links to the old one stop working.",
+    "remove_site_page": "It deletes a page of a club's public website with every saved version of it.",
+    "save_site_post": "It overwrites a news post on a club's public website.",
+    "save_site_officer": "It overwrites a person's entry on a club website's public board page, including whether their email shows.",
+    "save_site_menu_link": "It overwrites a link in a club website's public menu.",
+    "remove_site_post": "It deletes a news post from a club's public website.",
+    "remove_site_officer": "It deletes a person's entry, and photo, from a club website's board page.",
+    "remove_site_menu_link": "It deletes a link from a club website's menu.",
+    "import_club_site": (
+        "It copies another website into a club's public website, replacing pages already at the same "
+        "addresses; their earlier versions are kept."
+    ),
+    "save_site_form": "It adds or changes a form on a club's website.",
+    "remove_site_form": "It deletes a form, and every answer sent through it, from a club's website.",
+    "remove_site_domain": "It takes a domain off a club's website, so the website stops showing there.",
+    "forward_site_email": "It sends every email addressed to a club's domain to a different mailbox, or stops doing so.",
     "set_invoice_status": (
         "It changes whether an invoice counts as paid, which the checkout desk and the seller payout act "
         "on; marking it paid can also renew a club membership and email the person, and setting the "

@@ -1,0 +1,51 @@
+{% extends "base.html" %}
+{% load crispy_forms_tags %}
+{% block title %}Website &mdash; {{ club.name }}{% endblock %}
+{% block content %}
+<div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+  <a href="{{ site_url }}" target="_blank" rel="noopener">{{ site_url }}</a>
+  <a href="{% url 'club_site_page_add' club.slug %}" class="btn btn-primary"><i class="bi bi-plus-lg"></i> Add a page</a>
+  <a href="{% url 'club_site_import' club.slug %}" class="btn btn-secondary"><i class="bi bi-download"></i> Import</a>
+  <a href="{% url 'club_site_domains' club.slug %}" class="btn btn-secondary"><i class="bi bi-globe"></i> Domain</a>
+</div>
+<div class="card mb-4"><div class="card-body p-0">
+<table class="table mb-0">
+  <tbody>
+  {% for page in pages %}
+  <tr>
+    <td><a href="{% url 'club_site_page_edit' club.slug page.pk %}">{{ page.title }}</a>{% if not page.published %} <span class="text-muted">(draft)</span>{% endif %}{% if page.members_only %} <i class="bi bi-lock" title="Members only"></i>{% endif %}</td>
+    <td class="text-muted">/{{ page.path }}</td>
+    <td class="text-end"><a href="{% url 'club_site_page_history' club.slug page.pk %}" class="btn btn-sm btn-primary">History</a></td>
+  </tr>
+  {% empty %}
+  <tr><td class="text-muted">No pages yet.</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div></div>
+<div class="d-flex justify-content-between align-items-center"><h5>News</h5><a href="{% url 'club_site_post_add' club.slug %}" class="btn btn-sm btn-primary"><i class="bi bi-plus-lg"></i> Add a post</a></div>
+<ul class="list-unstyled mb-4">
+  {% for post in posts %}<li><a href="{% url 'club_site_post_edit' club.slug post.pk %}">{{ post.title }}</a> <span class="text-muted">{{ post.published_on }}{% if not post.published %} (draft){% endif %}</span></li>{% empty %}<li class="text-muted">No posts yet.</li>{% endfor %}
+</ul>
+<div class="d-flex justify-content-between align-items-center"><h5>Board</h5><a href="{% url 'club_site_officer_add' club.slug %}" class="btn btn-sm btn-primary"><i class="bi bi-plus-lg"></i> Add a board member</a></div>
+<ul class="list-unstyled mb-4">
+  {% for officer in officers %}<li><a href="{% url 'club_site_officer_edit' club.slug officer.pk %}">{{ officer.name }}</a> <span class="text-muted">{{ officer.title }}</span></li>{% empty %}<li class="text-muted">Nobody yet.</li>{% endfor %}
+</ul>
+<div class="d-flex justify-content-between align-items-center"><h5>Forms</h5><a href="{% url 'club_site_form_add' club.slug %}" class="btn btn-sm btn-primary"><i class="bi bi-plus-lg"></i> Add a form</a></div>
+<ul class="list-unstyled mb-4">
+  {% for site_form in site_forms %}<li><a href="{% url 'club_site_form_edit' club.slug site_form.pk %}">{{ site_form.title }}</a> <span class="text-muted">{{ site_form.get_kind_display }}{% if not site_form.is_open %} (closed){% endif %}</span> &middot; <a href="{% url 'club_site_form_answers' club.slug site_form.pk %}">Answers</a></li>{% empty %}<li class="text-muted">A page shows a form once you pick it on the page.</li>{% endfor %}
+</ul>
+<div class="d-flex justify-content-between align-items-center"><h5>Menu links</h5><a href="{% url 'club_site_link_add' club.slug %}" class="btn btn-sm btn-primary"><i class="bi bi-plus-lg"></i> Add a link</a></div>
+<ul class="list-unstyled mb-4">
+  {% for link in links %}<li><a href="{% url 'club_site_link_edit' club.slug link.pk %}">{{ link.label }}</a> <span class="text-muted">{{ link.url }}</span></li>{% empty %}<li class="text-muted">Only the site's own pages.</li>{% endfor %}
+</ul>
+<h5>Sponsors</h5>
+<ul class="list-unstyled mb-4">
+  {% for vendor in sponsors %}
+  <li class="mb-2">{{ vendor.name }} <span class="text-muted">{{ vendor.last_donated_on }}</span>
+    <form method="post" action="{% url 'club_site_sponsor_logo' club.slug vendor.pk %}" enctype="multipart/form-data" class="d-inline-flex gap-2 align-items-center ms-2">{% csrf_token %}<input type="file" name="logo" accept="image/*" class="form-control form-control-sm" required><button type="submit" class="btn btn-sm btn-primary">{% if vendor.logo %}Replace logo{% else %}Add logo{% endif %}</button></form>
+  </li>
+  {% empty %}<li class="text-muted">Donors marked received in the last year show here.</li>{% endfor %}
+</ul>
+<div class="card"><div class="card-body">{% crispy form %}</div></div>
+{% endblock %}

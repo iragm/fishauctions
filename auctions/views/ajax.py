@@ -41,8 +41,9 @@ from user_agents import parse
 from webpush import send_user_notification
 from webpush.models import PushInformation
 
+from auctions import blockers
 from auctions.client_ip import client_ip
-from auctions.crawlers import is_automated_browser, is_crawler
+from auctions.crawlers import is_automated_browser, is_crawler, is_scraper_network
 from auctions.filters import (
     AuctionTOSFilter,
 )
@@ -395,6 +396,43 @@ class FormAbandonedBeacon(APIView):
         return JsonResponse({"recorded": True}, status=201)
 
 
+#: Script errors one address may report in a minute; the page itself sends at most a few per load.
+SCRIPT_ERRORS_PER_ADDRESS_PER_MINUTE = 20
+
+
+class ScriptErrorBeacon(APIView):
+    """Record a browser script error on one of our pages, posted by ``script_errors.js``.
+
+    Unauthenticated, like the form beacon, so it trusts nothing: only errors from our own scripts are
+    kept (``blockers.script_error_wanted``), every field is cut short, and the address is rate limited
+    before ``blockers.record`` drops repeats. 204 either way.
+    """
+
+    authentication_classes = [SessionAuthentication]
+    permission_classes = [AllowAny]
+
+    def post(self, request):
+        source = str(request.POST.get("source", ""))[:300]
+        if not blockers.script_error_wanted(source, request.get_host()):
+            return HttpResponse(status=204)
+        if beacon_over_the_limit(request, "script-error", SCRIPT_ERRORS_PER_ADDRESS_PER_MINUTE):
+            return HttpResponse(status=204)
+        message = str(request.POST.get("message", ""))[:300]
+        try:
+            line = max(0, min(int(request.POST.get("line", 0) or 0), 10_000_000))
+        except (TypeError, ValueError):
+            line = 0
+        script = page_view_path(source, request.get_host())
+        blockers.record(
+            request,
+            "script",
+            f"{script}:{line}",
+            message,
+            url=page_view_path(str(request.POST.get("url", ""))[:600], request.get_host()),
+        )
+        return HttpResponse(status=204)
+
+
 class AbandonedBidBeacon(APIView):
     """Record a bid somebody started on a lot page and didn't place, posted by the page via sendBeacon.
 
@@ -484,7 +522,7 @@ class PageViewCreate(APIView):
                         campaign.result = "JOINED"
                         campaign.save()
             # A scraper's view is not counted, but a person caught by mistake still gets the rest.
-            if user or not is_automated_browser(request.META.get("HTTP_USER_AGENT", "")):
+            if user or not (is_automated_browser(request.META.get("HTTP_USER_AGENT", "")) or is_scraper_network(ip)):
                 PageView.objects.create(
                     lot_number=lot_number,
                     url=url,
@@ -561,6 +599,7 @@ class InvoicePaid(APIView):
         with transaction.atomic():
             invoice = get_object_or_404(Invoice.objects.select_for_update(), pk=invoice.pk)
             invoice.recalculate()
+            old_status = invoice.status
             invoice.status = new_status
             if run_at:
                 invoice.invoice_notification_due = run_at
@@ -595,6 +634,8 @@ class InvoicePaid(APIView):
                     applies_to="INVOICES",
                     action=f"Set invoice for {invoice.auctiontos_user.name} to {invoice.get_status_display()}",
                     user=user,
+                    # Codes, not labels: organizer_struggles reads moves back a stage off this.
+                    changed_fields={"status": {"from": old_status, "to": new_status}},
                 )
             except Exception:
                 logger.exception("create_history failed for invoice %s", invoice.pk)

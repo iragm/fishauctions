@@ -1,4 +1,4 @@
-"""Four emails to clubs that already use the site, each once per club ever.
+"""Five emails to clubs that already use the site, each once per club ever.
 
 * ``monthly_invite`` (:func:`monthly_invite_due`): a club ran a big auction here, one with "annual" in
   its title or a gross over :data:`BIG_GROSS`, and it ended at least :data:`AFTER_AUCTION` ago (and no
@@ -20,6 +20,12 @@
   was made, while its latest was made within :data:`ICON_ACTIVE`. One line to its latest auction's
   creator, or the club's editors if they can't edit it (:func:`add_icon_recipients`), linking the club's
   edit page.
+* ``second_auction`` (:func:`second_auction_due`): a club whose one real auction here wound down
+  :data:`SECOND_AFTER` ago (no more than :data:`SECOND_LOOKBACK`) with no second made since. A short plain
+  note to that auction's creator asking whether something got in the way, with ``Reply-To`` the site
+  owner (``ADMINS``) so the answer reaches a person and can be recorded as the club's ``stall_reason``.
+  A club with a stall reason already, inactive, that answered the monthly-auction email "no monthly" or
+  "not interested", or whose one auction was a big one (:func:`is_big`, which comes back yearly) isn't asked.
 
 The claim is a ``ClubEmail`` row per club and kind, inserted before sending. Each person it goes to also
 gets a ``FeatureEmail`` row of the same kind, so ``feature_email_results`` reports them beside the
@@ -71,6 +77,11 @@ RECENT = datetime.timedelta(days=7)
 ICON_AFTER = datetime.timedelta(hours=24)
 #: A club's latest real auction is at most this old for ``add_icon`` to go.
 ICON_ACTIVE = datetime.timedelta(days=60)
+#: How long after a club's only real auction wound down before ``second_auction`` asks; the usual gap
+#: from a club's first auction here to its second is about two months.
+SECOND_AFTER = datetime.timedelta(days=75)
+#: A club whose only auction is older than this isn't asked: it left long ago.
+SECOND_LOOKBACK = datetime.timedelta(days=150)
 ANNUAL = re.compile(r"\bannual\b", re.IGNORECASE)
 TOKEN_SALT = "club-cadence"
 TOKEN_MAX_AGE = 60 * 60 * 24 * 365
@@ -344,11 +355,61 @@ def add_icon_context(club, auction, user, domain) -> dict:
     return {"subject": f"An icon for {club.name}", "club": club, "auction": auction, "edit_url": edit_url}
 
 
+def second_auction_due(now=None):
+    """``(club, its only real auction)`` for each club owed the ``second_auction`` check-in."""
+    from auctions.models import Auction, ClubEmail
+
+    now = now or timezone.now()
+    asked = ClubEmail.objects.filter(kind="second_auction").values_list("club_id", flat=True)
+    window = (
+        Auction.objects.filter(
+            _ended_before(now - SECOND_AFTER),
+            is_deleted=False,
+            club__isnull=False,
+            club__active=True,
+            club__stall_reason="",
+            date_start__gte=now - SECOND_LOOKBACK,
+        )
+        .exclude(club_id__in=asked)
+        .exclude(club__auction_cadence__in=("no_monthly", "not_interested"))
+        .values_list("club_id", flat=True)
+        .distinct()
+    )
+    for club_id in list(window):
+        auctions = _real(
+            Auction.objects.filter(club_id=club_id, is_deleted=False).select_related("club", "created_by__userdata")
+        )
+        if len(auctions) != 1:
+            continue
+        auction = auctions[0]
+        if auction.created_by_id is None or is_big(auction):
+            continue
+        wound_down = auction.date_end or auction.date_start
+        if auction.date_start < now - SECOND_LOOKBACK or wound_down > now - SECOND_AFTER:
+            continue
+        yield auction.club, auction
+
+
+def second_auction_context(club, auction, user, domain) -> dict:
+    return {"subject": f"How did {club.name}'s auction go?", "club": club, "auction": auction}
+
+
+def owner_reply_to() -> dict:
+    """``Reply-To`` the site owner, so a club's answer reaches a person; nothing when none is set."""
+    owner = settings.ADMINS[0][1] if settings.ADMINS else ""
+    return {"Reply-To": owner} if owner else {}
+
+
+#: Extra headers per kind: only ``second_auction`` asks a question somebody answers by replying.
+HEADERS = {"second_auction": owner_reply_to}
+
+
 KINDS = {
     "monthly_invite": (monthly_invite_due, lambda auction: [auction.created_by], monthly_invite_context),
     "club_tools": (club_tools_due, club_tools_recipients, club_tools_context),
     "thanks": (thanks_due, lambda auction: [auction.created_by], thanks_context),
     "add_icon": (add_icon_due, add_icon_recipients, add_icon_context),
+    "second_auction": (second_auction_due, lambda auction: [auction.created_by], second_auction_context),
 }
 
 
@@ -397,8 +458,10 @@ def _send_to_club(kind, club, auction, people, build, now) -> int | None:
             "domain": domain,
             "unsubscribe": str(person.userdata.unsubscribe_link),
         }
+        headers = HEADERS[kind]() if kind in HEADERS else {}
+        extra = {"headers": headers} if headers else {}
         try:
-            mail.send(person.email, template=f"club_email_{kind}", context=context)
+            mail.send(person.email, template=f"club_email_{kind}", context=context, **extra)
         except SoftTimeLimitExceeded:
             row.delete()
             if not sent:
