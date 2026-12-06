@@ -8,7 +8,7 @@
   <tr>
     <td>{{ revision.saved_on }}</td>
     <td>{{ revision.title }} <span class="text-muted">/{{ revision.path }}</span></td>
-    <td class="text-muted">{{ revision.saved_by.first_name|default:revision.saved_by.username|default:"" }}</td>
+    <td class="text-muted">{% if revision.saved_by %}{{ revision.saved_by.first_name|default:revision.saved_by.username }}{% endif %}</td>
     <td class="text-end">{% if not forloop.first %}<form method="post" class="d-inline">{% csrf_token %}<input type="hidden" name="revision" value="{{ revision.pk }}"><button type="submit" class="btn btn-sm btn-primary">Restore</button></form>{% endif %}</td>
   </tr>
   {% endfor %}

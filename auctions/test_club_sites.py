@@ -352,6 +352,9 @@ class EditorTests(ClubSiteCase):
         page.refresh_from_db()
         self.assertEqual(page.body, "<p>One</p>")
         self.assertEqual(page.revisions.count(), 3)
+        # A deleted account leaves a revision with nobody who saved it.
+        page.revisions.update(saved_by=None)
+        self.assertEqual(self.client.get(history).status_code, 200)
 
     def test_an_address_the_site_uses_or_another_page_has_is_refused(self):
         self.client.force_login(self.admin)
@@ -1271,6 +1274,10 @@ class SiteImportTests(WritableMediaRoot, ClubSiteCase):
         self.client.force_login(self.member)
         self.assertEqual(self.client.get(url).status_code, 403)
         self.client.force_login(self.admin)
+        # Before any import there is no report.
+        cache.delete(site_import._report_key(self.site))
+        self.assertEqual(self.client.get(url).status_code, 200)
+        self.assertContains(self.client.get(url + "?from=old.example"), 'value="old.example"')
         with mock.patch("auctions.tasks.import_club_site.delay") as queued:
             with self.captureOnCommitCallbacks(execute=True):
                 self.client.post(url, {"source": "old.example"})
@@ -1296,6 +1303,7 @@ class SiteImportTests(WritableMediaRoot, ClubSiteCase):
         response = self.client.get(url)
         self.assertContains(response, "2 pages")
         self.assertContains(response, "One thing")
+        self.assertContains(response, 'value="https://old.example"')
 
     def test_through_a_skill(self):
         from auctions import site_import
