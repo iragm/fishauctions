@@ -107,7 +107,7 @@ this only quotes its opening sentence.
 - **`cloudflare_images.py`** (154 lines)
   Cloudflare Images integration.
   `CloudflareImagesError`, `enabled`, `delivery_url`, `image_url`, `upload`, `delete`, `sync_variants`
-- **`club_domains.py`** (675 lines)
+- **`club_domains.py`** (674 lines)
   A club website on the club's own domain: Cloudflare for SaaS, the DNS steps, and the checks that it still points here.
 - **`club_emails.py`** (515 lines)
   Five emails to clubs that already use the site, each once per club ever.

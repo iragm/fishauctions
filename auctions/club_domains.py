@@ -582,9 +582,8 @@ def watch(now=None) -> dict:
     from celery.exceptions import SoftTimeLimitExceeded
     from django.db.models import F
 
-    from .models import ClubSiteDomain
-
     from . import club_mail
+    from .models import ClubSiteDomain
 
     counts = {"checked": 0, "verified": 0, "unverified": 0, "nudged": 0, "forgotten": 0}
     websites, mail = enabled(), club_mail.enabled()
