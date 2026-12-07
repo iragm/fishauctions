@@ -107,7 +107,7 @@ this only quotes its opening sentence.
 - **`cloudflare_images.py`** (154 lines)
   Cloudflare Images integration.
   `CloudflareImagesError`, `enabled`, `delivery_url`, `image_url`, `upload`, `delete`, `sync_variants`
-- **`club_discord.py`** (213 lines)
+- **`club_discord.py`** (236 lines)
   Send a visitor to a club's Discord server, straight in if they have already joined.
 - **`club_domains.py`** (674 lines)
   A club website on the club's own domain: Cloudflare for SaaS, the DNS steps, and the checks that it still points here.
@@ -450,7 +450,7 @@ this only quotes its opening sentence.
 - **`test_club_api_read.py`** (1451 lines)
   The club REST API's read side: members, BAP lots, auctions and lots.
   `ClubAPITests`, `ClubAPIKeyMemberPermissionTests`, `ClubBapLotAPITests`, `ClubAuctionReadAPITests`, `ParseBoolEnvTests`, `RequireSecureProdSecretsTests`, `ClubAuctionIntegrationTests`
-- **`test_club_discord_link.py`** (162 lines)
+- **`test_club_discord_link.py`** (174 lines)
   The club Discord link: straight into the server for a visitor who has joined, the invite otherwise.
   `ClubDiscordTests`, `ClubDiscordAcrossHostsTests`, `ClubDiscordCrawlerTests`
 - **`test_club_emails.py`** (519 lines)

@@ -14,7 +14,7 @@ from __future__ import annotations
 import logging
 import secrets
 import time
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import urlencode, urlsplit, urlunsplit
 
 import requests
 from django.conf import settings
@@ -28,6 +28,16 @@ logger = logging.getLogger(__name__)
 
 API_BASE = "https://discord.com/api/v10"
 AUTHORIZE_URL = "https://discord.com/oauth2/authorize"
+# Where the go link may send a visitor: Discord itself, never anywhere a club's invite field could point.
+DISCORD_HOSTS = {
+    "discord.com",
+    "discord.gg",
+    "www.discord.com",
+    "discordapp.com",
+    "www.discordapp.com",
+    "ptb.discord.com",
+    "canary.discord.com",
+}
 TIMEOUT = 5
 #: How long a visitor's list of servers is trusted before they are sent through Discord again.
 REFRESH_SECONDS = 12 * 60 * 60
@@ -64,15 +74,16 @@ def safe_next(request, value, default: str = "/") -> str:
     value = (value or "").strip()
     if not value or "\\" in value or any(ord(char) < 32 for char in value):
         return default
-    if value.startswith("/") and not value.startswith("//"):
-        return value
-    parts = urlsplit(value)
-    host = parts.hostname or ""
-    if parts.scheme not in ("http", "https") or not host:
-        return default
-    allowed = {request.get_host()}
-    if club_sites.site_for_host(host):
-        allowed.add(parts.netloc)
+    allowed = set()
+    if not (value.startswith("/") and not value.startswith("//")):
+        parts = urlsplit(value)
+        host = parts.hostname or ""
+        if parts.scheme not in ("http", "https") or not host:
+            return default
+        allowed.add(request.get_host())
+        if club_sites.site_for_host(host):
+            allowed.add(parts.netloc)
+    # Every answer passes Django's own check, a bare path included.
     return value if url_has_allowed_host_and_scheme(value, allowed_hosts=allowed) else default
 
 
@@ -208,6 +219,18 @@ def banner_for(request, club) -> dict | None:
     return None
 
 
+def on_discord(url: str) -> str:
+    """``url`` as an https address on Discord itself (any case, http upgraded), else ""."""
+    parts = urlsplit((url or "").strip())
+    host = (parts.hostname or "").lower()
+    if parts.scheme.lower() not in ("http", "https") or host not in DISCORD_HOSTS or parts.username or parts.password:
+        return ""
+    clean = urlunsplit(("https", host, parts.path, parts.query, ""))
+    return clean if url_has_allowed_host_and_scheme(clean, allowed_hosts=DISCORD_HOSTS, require_https=True) else ""
+
+
 def site_link(club) -> str:
     """What a club website's Discord link points at: the go address when the feature is on, else the invite."""
-    return go_url(club, absolute=True) if enabled_for(club) and invite_url(club) else invite_url(club)
+    if enabled_for(club) and on_discord(invite_url(club)):
+        return go_url(club, absolute=True)
+    return invite_url(club)
