@@ -51,7 +51,7 @@
     name.style.fontSize = '';
     name.removeAttribute('title');
     var note = document.querySelector('[data-short-name-note]');
-    if (note) { note.remove(); }
+    if (note) { note.hidden = true; }
     if (!phone.matches || nameFits()) { return; }
     for (var size = 1.3; size >= 1; size -= 0.1) {
       name.style.fontSize = size.toFixed(1) + 'rem';
@@ -65,15 +65,9 @@
         if (nameFits()) { break; }
       }
     }
-    var url = name.getAttribute('data-short-name-url');
-    var status = document.querySelector('.site-tools .site-wrap');
-    if (url && status) {
-      note = document.createElement('a');
-      note.className = 'site-tool';
-      note.href = url;
-      note.setAttribute('data-short-name-note', '');
+    if (note) {
       note.textContent = name.textContent === full ? 'Your name is too long for phones: add a short name' : 'Phones show your short name: change it';
-      status.appendChild(note);
+      note.hidden = false;
     }
   }
 

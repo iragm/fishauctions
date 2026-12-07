@@ -3149,10 +3149,19 @@ class RoundFiveHeaderAndShareTests(ClubSiteCase):
         Club.objects.filter(pk=self.club.pk).update(abbreviation="TC")
         page = self.get("/").content.decode()
         self.assertIn('data-short="TC"', page)
-        self.assertNotIn("data-short-name-url", page)
+        self.assertNotIn("data-short-name-note", page)
         editor = Client()
         editor.force_login(self.admin)
-        self.assertIn("data-short-name-url", self.get("/", client=editor).content.decode())
+        own = self.get("/", client=editor).content.decode()
+        self.assertIn(f'href="/a/clubs/{self.club.slug}/edit/#id_abbreviation" data-short-name-note hidden', own)
+        # A website-only editor can't open the club's General page, so gets no link to it.
+        web_only = User.objects.create_user(username=_label(), password="pw", email="sn@example.com")
+        ClubMember.objects.create(club=self.club, user=web_only, permission_edit_website=True)
+        volunteer = Client()
+        volunteer.force_login(web_only)
+        page = self.get("/", client=volunteer).content.decode()
+        self.assertIn("site-tools", page)
+        self.assertNotIn("data-short-name-note", page)
 
     def test_a_shared_auction_link_starts_at_the_clubs_website(self):
         from django.contrib.sites.models import Site

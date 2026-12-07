@@ -38,6 +38,7 @@
     {% if page.pk %}<button type="button" class="site-tool" data-dialog="page/{{ page.pk }}/">Page settings</button>{% endif %}
     <button type="button" class="site-tool" data-dialog="newpage/">Add a page</button>
     <a class="site-tool" href="{{ settings_url }}">Website settings</a>
+    {% if club_edit_url %}<a class="site-tool" href="{{ club_edit_url }}" data-short-name-note hidden></a>{% endif %}
     <span class="site-tool-status" data-edit-status role="status"></span>
   </div>
 </div>
