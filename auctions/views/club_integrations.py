@@ -1287,23 +1287,22 @@ def club_discord_go(request, slug):
     club = club_from_url(slug)
     if club is None:
         raise Http404
-    invite = club_discord.invite_url(club)
+    # Only ever on to Discord: the club's site links to any other invite address directly.
+    invite = club_discord.on_discord(club_discord.invite_url(club))
+    if not invite:
+        raise Http404
     if not club_discord.enabled_for(club):
-        if not invite:
-            raise Http404
         return redirect(invite)
     state = club_discord.joined(request, club)
     from auctions.crawlers import is_crawler
 
     # A crawler following the link would start a Discord sign-in (and a session) every visit.
     if state is None and (club_discord.recently_failed(request) or is_crawler(request)):
-        if not invite:
-            raise Http404
         return redirect(invite)
     if state is None:
         connect = reverse("discord_connect") + "?" + urlencode({"next": request.get_full_path()})
         return redirect(connect)
-    link = club_discord.discord_link(request, club)
-    if not link["url"]:
+    target = club_discord.on_discord(club_discord.discord_link(request, club)["url"])
+    if not target:
         raise Http404
-    return redirect(link["url"])
+    return redirect(target)

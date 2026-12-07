@@ -1,5 +1,6 @@
 """The club Discord link: straight into the server for a visitor who has joined, the invite otherwise."""
 
+import secrets
 import time
 from unittest import mock
 from urllib.parse import parse_qs, urlsplit
@@ -123,10 +124,17 @@ class ClubDiscordTests(TestCase):
         self.assertEqual(club_discord.safe_next(request, "/clubs/x/"), "/clubs/x/")
 
     def test_next_allows_a_club_site_host(self):
-        site = ClubSite.objects.create(club=self.club, subdomain="discordtest")
+        # A fresh name each run: the host lookup is cached, and the cache outlives the test database.
+        site = ClubSite.objects.create(club=self.club, subdomain=f"discord{secrets.token_hex(4)}")
         request = RequestFactory().get("/")
         url = f"https://{site.subdomain}.{DOMAIN}/page/"
         self.assertEqual(club_discord.safe_next(request, url), url)
+
+    def test_an_invite_off_discord_is_never_a_redirect(self):
+        Club.objects.filter(pk=self.club.pk).update(discord_invite_link="https://example.org/join")
+        self.club.refresh_from_db()
+        self.assertEqual(club_discord.site_link(self.club), "https://example.org/join")
+        self.assertEqual(self.client.get(self.url).status_code, 404)
 
     def test_site_link_points_at_main_site_when_on(self):
         self.assertIn(f"/clubs/{self.club.slug}/discord/go/", club_discord.site_link(self.club))

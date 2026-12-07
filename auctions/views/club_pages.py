@@ -120,7 +120,7 @@ class ClubDetailView(ClubViewMixin, TemplateView):
 
         context["discord_href"] = (
             club_discord.go_url(self.club, absolute=True)
-            if club_discord.enabled_for(self.club) and self.club.discord_invite_link
+            if club_discord.site_link(self.club) != club_discord.invite_url(self.club)
             else ""
         )
         member = None
