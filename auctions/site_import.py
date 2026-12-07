@@ -7,15 +7,19 @@ so nothing needs a password. What comes over:
 - every published post, at ``/YYYY/MM/DD/<slug>/`` like WordPress kept it.
 - each WPForms form, rebuilt as a ``SiteForm`` on the page that showed it. Payment fields are not copied.
 - the menu, from the home page's first navigation: pages in it go in the menu, other links become menu links.
-- pictures and PDFs the pages use from the old site's uploads, copied here (``SiteMedia``). A page points at
-  the copy from the start; ``copy_media`` fetches them a batch at a time afterwards.
+- pictures and PDFs the pages use, from the old site's uploads (on any address WordPress knew itself by) and
+  other files of the same site, copied here (``SiteMedia``). A page points at the copy from the start;
+  ``copy_media`` fetches them a batch at a time afterwards, trying a picture's ``srcset`` copies when its
+  ``src`` can't be had.
+- WordPress shortcodes the club's site has no use for are removed; payment buttons are counted for the report.
 
 Links to the old site become links on the club's own site, and links to this site go under ``/a/``.
 Importing again updates pages by address (keeping their versions, and whether the club unpublished them)
 and the forms it made before; posts already here and the club's own forms are left alone.
 
 Every fetch is to a public address (``fetch`` refuses private and local ones, at every redirect), bounded
-in size and time. Media comes only from the old site's own host.
+in size and time. Files come from the old site's own addresses, or from a ``/wp-content/uploads/`` path
+anywhere (fetched as safely as any other).
 """
 
 from __future__ import annotations
@@ -27,6 +31,7 @@ import json
 import logging
 import os
 import posixpath
+import re
 import secrets
 import socket
 import time
@@ -37,6 +42,7 @@ import certifi
 import requests
 import urllib3
 from bs4 import BeautifulSoup
+from bs4.element import PreformattedString
 from django.core.cache import cache
 from django.core.files.base import ContentFile
 from django.core.files.storage import default_storage
@@ -78,6 +84,13 @@ COPIED_EXTENSIONS = {
     ".webp": "image",
     ".pdf": "pdf",
 }
+#: Other addresses a WordPress site may have known itself by, kept at most.
+MAX_EXTRA_HOSTS = 5
+#: Files that failed, named in the report.
+MAX_FAILED_LISTED = 20
+#: A WordPress shortcode: ``[name attrs]`` or ``[/name]``.
+_SHORTCODE = re.compile(r"\[(/?)([A-Za-z][\w-]*)((?:\s[^\[\]]*)?)\]")
+_WPFORMS_SHORTCODE = re.compile(r"\[wpforms\b[^\[\]]*?\bid\s*=\s*\D{0,8}?(\d+)[^\[\]]*\]", re.IGNORECASE)
 _HEADERS = {"User-Agent": "Mozilla/5.0 (compatible; club-website-import)"}
 
 _SKIPPED_FIELDS = {"name", "email", "hidden", "html", "divider", "pagebreak", "captcha", "content", "entry-preview"}
@@ -268,6 +281,9 @@ class _Importer:
         host = urlsplit(base).hostname
         bare = host.removeprefix("www.")
         self.hosts = {bare, "www." + bare}
+        self.alternates: dict[str, list[str]] = {}
+        self.payment_buttons = 0
+        self.live_forms: dict[str, list] = {}
         self.report = {"pages": 0, "posts": 0, "forms": 0, "menu": 0, "files": 0, "problems": [], "steps": []}
         self.forms_by_source = {}
         self.media_count = site.media.count()
@@ -291,18 +307,75 @@ class _Importer:
         path = parts.path or "/"
         return path + (f"?{parts.query}" if parts.query else "") + (f"#{parts.fragment}" if parts.fragment else "")
 
+    def learn_hosts(self, addresses) -> None:
+        """Count other addresses WordPress knows itself by (``home``, page links, ``guid``s) as this site."""
+        from .club_sites import own_hosts
+
+        ours = set(own_hosts(self.site))
+        for address in addresses:
+            host = (urlsplit(address if isinstance(address, str) else "").hostname or "").lower()
+            if not host or host in ours or len(self.hosts) >= 2 + 2 * MAX_EXTRA_HOSTS:
+                continue
+            try:
+                ipaddress.ip_address(host)
+            except ValueError:
+                bare = host.removeprefix("www.")
+                self.hosts |= {bare, "www." + bare}
+
+    def _copyable(self, url: str) -> str | None:
+        """``url`` as one file's address (no query), when it is a picture or PDF worth copying, else ``None``.
+
+        A ``/wp-content/uploads/`` file counts on any address; anything else only on the old site's own.
+        """
+        parts = urlsplit(urljoin(self.base + "/", url or ""))
+        if parts.scheme not in ("http", "https") or not parts.hostname:
+            return None
+        if "/wp-content/uploads/" not in parts.path and parts.hostname.lower() not in self.hosts:
+            return None
+        if posixpath.splitext(parts.path)[1].lower() not in COPIED_EXTENSIONS:
+            return None
+        # One file is one file, whatever query string a page adds to it.
+        return f"{parts.scheme}://{parts.netloc}{parts.path}"
+
+    @staticmethod
+    def _srcset(value: str) -> list[str]:
+        """The addresses in a ``srcset``, the biggest first."""
+        found = []
+        for item in (value or "").split(","):
+            bits = item.split()
+            if not bits:
+                continue
+            weight = 0.0
+            match = re.match(r"^(\d+(?:\.\d+)?)([wx])$", bits[-1]) if len(bits) > 1 else None
+            if match:
+                weight = float(match.group(1)) * (1 if match.group(2) == "w" else 1000)
+            found.append((weight, bits[0]))
+        return [url for _weight, url in sorted(found, key=lambda pair: -pair[0])]
+
+    def picture(self, source: str, srcset: str = "") -> str:
+        """A picture's address on the club's site. The ``srcset`` copies are kept as fallbacks for when the
+        ``src`` can't be fetched, and stand in for it when it isn't a file this importer can copy.
+        """
+        primary = self._copyable(source)
+        spares = []
+        for candidate in self._srcset(srcset):
+            absolute = self._copyable(candidate)
+            if absolute and absolute != primary and absolute not in spares:
+                spares.append(absolute)
+        if primary is None and spares:
+            source, primary, spares = spares[0], spares[0], spares[1:]
+        if primary and spares:
+            self.alternates[primary] = [*self.alternates.get(primary, []), *spares][:10]
+        return self.link(source)
+
     def media_url(self, url: str) -> str | None:
-        """Where a copied upload will be served, or ``None`` for anything not worth copying."""
+        """Where a copied file will be served, or ``None`` for anything not worth copying."""
         from .models import SiteMedia
 
-        parts = urlsplit(urljoin(self.base + "/", url))
-        # One file is one file, whatever query string a page adds to it.
-        absolute = f"{parts.scheme}://{parts.netloc}{parts.path}"
-        if (parts.hostname or "").lower() not in self.hosts or "/wp-content/uploads/" not in parts.path:
+        absolute = self._copyable(url)
+        if absolute is None:
             return None
-        extension = posixpath.splitext(parts.path)[1].lower()
-        if extension not in COPIED_EXTENSIONS:
-            return None
+        extension = posixpath.splitext(urlsplit(absolute).path)[1].lower()
         digest = hashlib.sha256(absolute.encode()).hexdigest()
         media = SiteMedia.objects.filter(site=self.site, source_hash=digest).first()
         if media is None:
@@ -337,21 +410,103 @@ class _Importer:
             return "/a" + (parts.path or "/") + (f"?{parts.query}" if parts.query else "")
         return url
 
-    def convert(self, content: str, title: str, slug: str):
+    @staticmethod
+    def _form_containers(soup) -> list:
+        """The outermost WPForms elements in ``soup``: the container div, or a bare ``<form>``."""
+        found = []
+        for element in soup.select("div.wpforms-container, form.wpforms-form, form[id^=wpforms-form-]"):
+            if not any(parent is earlier for earlier in found for parent in element.parents):
+                found.append(element)
+        return found
+
+    @staticmethod
+    def _form_number(element) -> str:
+        for tag in (element, *element.select("form, [id]")):
+            match = re.search(r"(\d+)$", tag.get("id") or "")
+            if match:
+                return match.group(1)
+        return ""
+
+    def _live_forms(self, link: str) -> list:
+        """The form markup on the live page at ``link``, for a form WordPress only builds in the browser."""
+        if not link:
+            return []
+        if link not in self.live_forms:
+            self.live_forms[link] = []
+            try:
+                body, _type, _url = self.fetch(link)
+            except ImportProblem as problem:
+                self.problem(f"A form at {link} wasn't read: {problem}")
+            else:
+                soup = BeautifulSoup(body, "html.parser")
+                self.live_forms[link] = [
+                    element for element in self._form_containers(soup) if element.select_one(".wpforms-field")
+                ]
+        return self.live_forms[link]
+
+    def _take_shortcodes(self, soup) -> list[str]:
+        """Take WordPress shortcodes out of the text. ``[wpforms id="N"]`` ids are returned, payment buttons
+        counted, and an enclosing shortcode's text stays.
+        """
+        wanted = []
+        for node in soup.find_all(string=True):
+            if isinstance(node, PreformattedString) or "[" not in node:
+                continue
+            text = str(node)
+            wanted += _WPFORMS_SHORTCODE.findall(text)
+
+            def drop(match, text=text):
+                closing, name, attributes = match.groups()
+                lowered = name.lower()
+                if lowered == "wp_paypal" and not closing:
+                    self.payment_buttons += 1
+                # Bare ``[like this]`` is more likely typed text than a shortcode, unless it closes elsewhere.
+                known = bool(closing) or "=" in attributes or "_" in name or f"[/{name}]" in text
+                return "" if known else match.group(0)
+
+            cleaned = _SHORTCODE.sub(drop, text)
+            if cleaned != text:
+                node.replace_with(cleaned)
+        return wanted
+
+    def convert(self, content: str, title: str, slug: str, link: str = ""):
         """``(body, form)``: a WordPress page's HTML as the club's site keeps it, and its rebuilt form."""
         soup = BeautifulSoup(content or "", "html.parser")
         for tag in soup(["script", "style", "noscript"]):
             tag.decompose()
+        # Forms WordPress drew as markup, and ones only named by a shortcode. A form with nothing in it
+        # (the browser fills it in) is read from the live page.
+        pending = [(container, self._form_number(container)) for container in self._form_containers(soup)]
+        pending += [(None, number) for number in self._take_shortcodes(soup)]
+        forms = []
+        for container, number in pending:
+            if container is not None and container.select_one(".wpforms-field"):
+                source = container
+            else:
+                live = [e for e in self._live_forms(link) if all(e is not used for used in forms)]
+                source = next((element for element in live if number and self._form_number(element) == number), None)
+                source = source or next(iter(live), None)
+                if source is None:
+                    if container is not None:
+                        self.problem(f"A form on “{title}” couldn't be read: add it again with the form tool.")
+                    continue
+            forms.append(source)
         form = None
-        for container in soup.select("div.wpforms-container"):
+        for element in forms:
+            built = self.rebuild_form(element, title, slug)
             if form is None:
-                form = self.rebuild_form(container, title, slug)
-            container.decompose()
+                form = built
+            elif built is not form:
+                self.problem(f"“{title}” had more than one form; only the first is on the page.")
+        for container, _number in pending:
+            if container is not None:
+                container.decompose()
         for image in soup.find_all("img"):
             source = image.get("data-src") or image.get("src") or ""
+            srcset = image.get("srcset") or image.get("data-srcset") or ""
             for attribute in ("srcset", "sizes", "data-src", "data-srcset", "loading"):
                 image.attrs.pop(attribute, None)
-            image["src"] = self.link(source)
+            image["src"] = self.picture(source, srcset)
         for anchor in soup.find_all("a", href=True):
             anchor["href"] = self.link(anchor["href"])
         return str(soup), form
@@ -438,6 +593,25 @@ class _Importer:
         self.report["forms"] += 1
         return site_form
 
+    def other_addresses(self, rows: list[dict]) -> list[str]:
+        """Addresses WordPress gives for itself: the REST root's ``url`` and ``home``, and the ``guid``s it made."""
+        found = []
+        try:
+            body, _type, _url = self.fetch(self.base + "/wp-json/", max_bytes=MAX_LISTING_BYTES)
+            root = json.loads(body)
+            if isinstance(root, dict):
+                found += [root.get("url"), root.get("home")]
+        except (ImportProblem, ValueError):
+            pass
+        # A row's own link can be anywhere (a page that only redirects to Facebook), so it is never taken
+        # as the site's. A guid in WordPress's own form (?p=12, ?page_id=3) is the address it was made on.
+        for row in rows:
+            guid = row.get("guid")
+            guid = guid.get("rendered") if isinstance(guid, dict) else guid
+            if isinstance(guid, str) and re.search(r"[?&](p|page_id|attachment_id)=\d+", guid):
+                found.append(guid)
+        return [address for address in found if isinstance(address, str)]
+
     # Pages, posts, home and menu.
     def page_path(self, link: str) -> tuple[str, str]:
         path = self.local(link or "") or ""
@@ -453,7 +627,9 @@ class _Importer:
                 self.problem(f"“{title}” wasn't copied: its address {row.get('link', '')} can't be used here.")
                 continue
             self.step(f"Page: {title}")
-            body, form = self.convert(_rendered(row.get("content")), title, row.get("slug", ""))
+            body, form = self.convert(
+                _rendered(row.get("content")), title, row.get("slug", ""), link=row.get("link", "")
+            )
             existing = SitePage.objects.filter(site=self.site, path=path).first()
             try:
                 club_sites.save_page(
@@ -507,10 +683,14 @@ class _Importer:
         main = soup.find("main")
         if main is None:
             return
-        for tag in main.select("nav, form, script, style, noscript"):
+        for tag in main.select("nav, script, style, noscript"):
             tag.decompose()
+        for tag in main.select("form"):
+            # A WPForms form is kept: it becomes the form on the home page.
+            if tag.find_parent(class_="wpforms-container") is None and "wpforms-form" not in (tag.get("class") or []):
+                tag.decompose()
         self.step("The home page")
-        body, _form = self.convert(main.decode_contents(), self.site.club.name, "")
+        body, form = self.convert(main.decode_contents(), self.site.club.name, "", link=self.base + "/")
         club_sites.save_page(
             self.site,
             self.user,
@@ -519,6 +699,7 @@ class _Importer:
             path="",
             body=body,
             published=existing.published if existing else True,
+            form=form if form is not None else (existing.form if existing else None),
         )
         self.report["pages"] += 1
 
@@ -557,6 +738,7 @@ class _Importer:
         pages = _listing(self.base, "pages", self.fetch)
         self.step("Reading the list of news posts")
         posts = _listing(self.base, "posts", self.fetch)
+        self.learn_hosts(self.other_addresses(pages + posts))
         try:
             home_body, _type, _url = self.fetch(self.base + "/")
             home = BeautifulSoup(home_body, "html.parser")
@@ -572,6 +754,14 @@ class _Importer:
                 if not self.home_imported and not any(name.startswith("page-id-") for name in body_classes):
                     self.import_home(home)
                 self.import_menu(home)
+        if self.payment_buttons:
+            self.problem(
+                f"Payment buttons not copied: {self.payment_buttons}. "
+                "Set up payment again where the pages had them (a form with a price, or your PayPal link)."
+            )
+        if self.alternates:
+            kept = cache.get(_alternates_key(self.site)) or {}
+            cache.set(_alternates_key(self.site), {**kept, **self.alternates}, REPORT_SECONDS)
         self.report["files"] = SiteMedia.objects.filter(site=self.site, copied=False, failed=False).count()
         return self.report
 
@@ -602,6 +792,7 @@ def copy_media(site, fetch=fetch, limit: int = MEDIA_PER_RUN) -> int:
     from .models import SiteMedia
 
     used = SiteMedia.objects.filter(site=site, copied=True).aggregate(total=Sum("size"))["total"] or 0
+    alternates = cache.get(_alternates_key(site)) or {}
     for media in SiteMedia.objects.filter(site=site, copied=False, failed=False).order_by("pk")[:limit]:
         extension = posixpath.splitext(media.name)[1]
         kind = COPIED_EXTENSIONS[extension]
@@ -609,10 +800,19 @@ def copy_media(site, fetch=fetch, limit: int = MEDIA_PER_RUN) -> int:
             if used >= MAX_SITE_BYTES:
                 msg = "the site's files are already as big as they can be"
                 raise ImportProblem(msg)
-            body, _type, _url = fetch(media.source_url, max_bytes=MAX_PDF_BYTES if kind == "pdf" else MAX_BYTES)
-            if not _looks_like(kind, body):
-                msg = "not the file its name says"
-                raise ImportProblem(msg)
+            body = None
+            problem = None
+            for address in [media.source_url, *alternates.get(media.source_url, [])]:
+                try:
+                    body, _type, _url = fetch(address, max_bytes=MAX_PDF_BYTES if kind == "pdf" else MAX_BYTES)
+                    if _looks_like(kind, body):
+                        break
+                    msg = "not the file its name says"
+                    raise ImportProblem(msg)
+                except ImportProblem as error:
+                    body, problem = None, problem or error
+            if body is None:
+                raise problem
             if kind == "image" and extension != ".gif":
                 # Kept no bigger than a page shows it; a GIF may move, so it stays as it was.
                 shrunk = club_sites.shrink_picture(body, keep=extension)
@@ -647,6 +847,10 @@ def _report_key(site) -> str:
 
 def _lock_key(site) -> str:
     return f"club-site-import-lock:{site.pk}"
+
+
+def _alternates_key(site) -> str:
+    return f"club-site-import-alternates:{site.pk}"
 
 
 def _copying_key(site) -> str:
@@ -754,6 +958,7 @@ def copy_batch(site, token: str, fetch=fetch) -> bool:
     failed = SiteMedia.objects.filter(site=site, failed=True).count()
     if failed:
         report["failed_files"] = failed
+        report["failed_urls"] = [row["url"] for row in failed_files(site)[:MAX_FAILED_LISTED]]
     save_report(site, report)
     cache.delete(_copying_key(site))
     return False

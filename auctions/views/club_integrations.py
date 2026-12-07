@@ -21,6 +21,7 @@ from django.db.models.base import Model as Model
 from django.http import (
     Http404,
     HttpResponse,
+    HttpResponseBadRequest,
     HttpResponseForbidden,
 )
 from django.shortcuts import get_object_or_404, redirect, render
@@ -1247,3 +1248,62 @@ class SquareSellerDeleteView(LoginRequiredMixin, DeleteView):
 
     def get_success_url(self):
         return reverse("square_seller")
+
+
+def discord_connect(request):
+    """Send the visitor to Discord's "Connect with Discord" page; ``next`` is where they land afterwards."""
+    from auctions import club_discord
+
+    next_url = club_discord.safe_next(request, request.GET.get("next"))
+    if not club_discord.oauth_configured():
+        return redirect(next_url)
+    return redirect(club_discord.authorize_url(request, next_url))
+
+
+def discord_callback(request):
+    """Back from Discord with a code: note which servers the visitor is in, then on to ``next``."""
+    from auctions import club_discord
+
+    next_url = club_discord.take_state(request, request.GET.get("state", ""))
+    if next_url is None:
+        return HttpResponseBadRequest("This Discord sign-in link is no longer valid. Please try again.")
+    code = request.GET.get("code", "")
+    if code and club_discord.oauth_configured():
+        token = club_discord.exchange_code(code)
+        found = club_discord.fetch_guilds(token) if token else None
+        if found:
+            club_discord.remember(request, *found)
+        else:
+            club_discord.mark_failed(request)
+    else:
+        club_discord.mark_failed(request)
+    return redirect(next_url)
+
+
+def club_discord_go(request, slug):
+    """A club's Discord link: the server for a visitor already in it, otherwise the invite."""
+    from auctions import club_discord
+
+    club = club_from_url(slug)
+    if club is None:
+        raise Http404
+    invite = club_discord.invite_url(club)
+    if not club_discord.enabled_for(club):
+        if not invite:
+            raise Http404
+        return redirect(invite)
+    state = club_discord.joined(request, club)
+    from auctions.crawlers import is_crawler
+
+    # A crawler following the link would start a Discord sign-in (and a session) every visit.
+    if state is None and (club_discord.recently_failed(request) or is_crawler(request)):
+        if not invite:
+            raise Http404
+        return redirect(invite)
+    if state is None:
+        connect = reverse("discord_connect") + "?" + urlencode({"next": request.get_full_path()})
+        return redirect(connect)
+    link = club_discord.discord_link(request, club)
+    if not link["url"]:
+        raise Http404
+    return redirect(link["url"])

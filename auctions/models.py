@@ -2164,9 +2164,12 @@ class ClubMember(CachedPropertiesMixin, ContactRecord):
             domain = current_site.domain
         except Site.DoesNotExist:
             domain = "localhost"
+        # The main site's own path: reversed on a club's host it would gain the ``/a/`` that host mounts
+        # this site under, which the main site's domain, where the link points, doesn't have.
         path = reverse(
             "club_barcode",
             kwargs={"slug": self.club.url_key, "value": int(self.membership_number)},
+            urlconf=settings.ROOT_URLCONF,
         )
         return f"https://{domain}{path}"
 
@@ -2183,9 +2186,12 @@ class ClubMember(CachedPropertiesMixin, ContactRecord):
             domain = current_site.domain
         except Site.DoesNotExist:
             domain = "localhost"
+        # The main site's own path: reversed on a club's host it would gain the ``/a/`` that host mounts
+        # this site under, which the main site's domain, where the link points, doesn't have.
         path = reverse(
             "club_barcode_png",
             kwargs={"slug": self.club.url_key, "value": int(self.membership_number)},
+            urlconf=settings.ROOT_URLCONF,
         )
         return f"https://{domain}{path}"
 
@@ -3485,6 +3491,13 @@ class ClubSite(models.Model):
     logo_height = models.PositiveSmallIntegerField(default=40)
     # The club's own Google Analytics measurement ID (G-...), for its public pages only.
     google_analytics_id = models.CharField(max_length=20, blank=True, default="")
+    # Button colours beyond the club's two; blank is the theme's default (club_sites.BUTTON_DEFAULTS).
+    # Text on each is picked for contrast (club_sites.palette), never set by hand.
+    secondary_color = models.CharField(max_length=7, blank=True, default="")
+    success_color = models.CharField(max_length=7, blank=True, default="")
+    info_color = models.CharField(max_length=7, blank=True, default="")
+    warning_color = models.CharField(max_length=7, blank=True, default="")
+    danger_color = models.CharField(max_length=7, blank=True, default="")
     created_on = models.DateTimeField(auto_now_add=True)
 
     def __str__(self):
@@ -3576,6 +3589,7 @@ class SitePage(models.Model):
         (KIND_BOARD, "Board"),
         ("sponsors", "Sponsors"),
         ("bap", "Breeder awards"),
+        ("library", "Library"),
     )
 
     site = models.ForeignKey(ClubSite, on_delete=models.CASCADE, related_name="pages")

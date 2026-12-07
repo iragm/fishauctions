@@ -3,6 +3,6 @@
 {% block content %}
 {% comment %}Shown before a club's site hands someone over to this site to sign in, so the jump to a different-looking page is expected.{% endcomment %}
 <h1>Sign in</h1>
-<p>{{ club.name }} uses {{ accounts_host }} for accounts. You'll sign in there and come straight back here.</p>
+{% include "auctions/club_site/_accounts_note.html" %}
 <p><a class="site-button" href="{{ continue_url }}">Continue to sign in</a> <a href="{{ back_url }}" class="site-cancel">Cancel</a></p>
 {% endblock %}

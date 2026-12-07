@@ -146,7 +146,7 @@
         {% endblock %}
         <link rel="stylesheet" type="text/css" href="{% static 'css/auction_site.css' %}">
         {% comment %}On a club's own website (under /a/), its header, footer, colours and theme instead of ours.{% endcomment %}
-        {% if club_chrome %}<link rel="stylesheet" href="{% static 'css/club_site.css' %}"><style>:root { --site-primary: {{ club_chrome.site.primary_color }}; --site-on-primary: {{ club_chrome.on_primary }}; --site-accent: {{ club_chrome.site.accent_color }}; --site-on-accent: {{ club_chrome.on_accent }}; --site-logo-height: {{ club_chrome.site.logo_height }}px; --site-link: {{ club_chrome.link }}; --site-link-rgb: {{ club_chrome.link_rgb }}; }</style>{% endif %}
+        {% if club_chrome %}<link rel="stylesheet" href="{% static 'css/club_site.css' %}"><style>:root { --site-primary: {{ club_chrome.site.primary_color }}; --site-on-primary: {{ club_chrome.on_primary }}; --site-accent: {{ club_chrome.site.accent_color }}; --site-on-accent: {{ club_chrome.on_accent }}; --site-logo-height: {{ club_chrome.site.logo_height }}px; --site-link: {{ club_chrome.link }}; --site-link-rgb: {{ club_chrome.link_rgb }}; }</style><style>{{ club_chrome.palette_css }}</style>{% endif %}
         <style>
 .bs-canvas-overlay {
    opacity: 0;

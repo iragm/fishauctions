@@ -1,0 +1,18 @@
+{% if discord_banner %}
+<p class="site-draft" id="club-discord-banner" hidden>
+  <a href="{{ discord_banner.url }}" rel="noopener noreferrer" target="_blank">Join {{ discord_banner.club }}'s Discord</a>
+  <button type="button" class="site-edit-button" id="club-discord-banner-close" aria-label="Dismiss">&times;</button>
+</p>
+<script>
+(function () {
+  var box = document.getElementById("club-discord-banner");
+  var key = "club-discord-banner-dismissed";
+  try { if (localStorage.getItem(key)) { return; } } catch (e) {}
+  box.hidden = false;
+  document.getElementById("club-discord-banner-close").addEventListener("click", function () {
+    box.hidden = true;
+    try { localStorage.setItem(key, "1"); } catch (e) {}
+  });
+})();
+</script>
+{% endif %}
