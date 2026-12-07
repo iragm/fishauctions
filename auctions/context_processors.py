@@ -239,11 +239,15 @@ def site_config(request):
         # A club's own website: its name in the navbar, and nothing of ours anywhere.
         from . import club_sites
 
+        match = getattr(request, "resolver_match", None)
+        # A member's card is this site's own page, with the club's menu on it: the club website's
+        # header and footer would be a second menu.
+        own_page = bool(match) and match.url_name in club_sites.NO_CLUB_CHROME
         return {
             **_site_config(request),
             "club_site": club_site,
             # Its header and footer, drawn by base.html instead of ours.
-            "club_chrome": club_sites.chrome(request, club_site, False),
+            "club_chrome": None if own_page else club_sites.chrome(request, club_site, False),
             "navbar_brand": club_site.club.name,
             "copyright_message": "",
             "show_footer_icon": False,

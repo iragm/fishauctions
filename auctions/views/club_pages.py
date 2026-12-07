@@ -116,6 +116,13 @@ class ClubDetailView(ClubViewMixin, TemplateView):
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
         context["club"] = self.club
+        from auctions import club_discord
+
+        context["discord_href"] = (
+            club_discord.go_url(self.club, absolute=True)
+            if club_discord.site_link(self.club) != club_discord.invite_url(self.club)
+            else ""
+        )
         member = None
         if self.request.user.is_authenticated:
             member = ClubMember.objects.filter(club=self.club, user=self.request.user, is_deleted=False).first()

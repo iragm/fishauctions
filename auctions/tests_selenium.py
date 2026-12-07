@@ -1656,3 +1656,149 @@ class AppVoiceTests(LiveBrowserTestCase):
         self.send(driver, type="state", listening=False)
         self.send(driver, type="error", code="busy", message="The microphone is in use")
         self.assertIn("Stop", driver.find_element(By.ID, "voice-btn").text)
+
+
+#: Every element with its own text, and whether that text reads on what is really behind it: the
+#: computed colour against the background composited up through its ancestors (WCAG 2 contrast,
+#: 4.5:1, or 3:1 for large text). Disabled, hidden and faded-out controls are exempt, as WCAG has them.
+CONTRAST_SCRIPT = """
+function rgba(value) {
+  var m = value.match(/rgba?\\(([^)]+)\\)/);
+  if (!m) { return [0, 0, 0, 0]; }
+  var p = m[1].split(/[ ,\\/]+/).filter(Boolean).map(Number);
+  return [p[0], p[1], p[2], p.length > 3 ? p[3] : 1];
+}
+function over(top, bottom) {
+  var a = top[3];
+  return [top[0] * a + bottom[0] * (1 - a), top[1] * a + bottom[1] * (1 - a), top[2] * a + bottom[2] * (1 - a), 1];
+}
+function lum(c) {
+  var f = function (v) { v = v / 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); };
+  return 0.2126 * f(c[0]) + 0.7152 * f(c[1]) + 0.0722 * f(c[2]);
+}
+function behind(el) {
+  var layers = [];
+  for (var node = el; node && node.nodeType === 1; node = node.parentElement) {
+    var bg = rgba(getComputedStyle(node).backgroundColor);
+    if (bg[3] > 0) { layers.push(bg); if (bg[3] >= 1) { break; } }
+  }
+  var color = [255, 255, 255, 1];
+  for (var i = layers.length - 1; i >= 0; i--) { color = over(layers[i], color); }
+  return color;
+}
+function exempt(el) {
+  if (el.closest('[disabled], .disabled, [aria-hidden="true"], .visually-hidden, .skip-link, .site-form-trap, option, script, style, noscript, dialog:not([open]), [hidden]')) { return true; }
+  for (var node = el; node && node.nodeType === 1; node = node.parentElement) {
+    var style = getComputedStyle(node);
+    if (style.display === 'none' || style.visibility === 'hidden' || Number(style.opacity) < 1) { return true; }
+  }
+  var box = el.getBoundingClientRect();
+  return box.width < 2 || box.height < 2;
+}
+var problems = [];
+document.querySelectorAll('body *').forEach(function (el) {
+  var own = Array.prototype.some.call(el.childNodes, function (n) { return n.nodeType === 3 && n.textContent.trim(); });
+  if (!own || exempt(el)) { return; }
+  var style = getComputedStyle(el);
+  var fg = rgba(style.color), bg = behind(el);
+  fg = over(fg, bg);
+  var hi = Math.max(lum(fg), lum(bg)), lo = Math.min(lum(fg), lum(bg));
+  var ratio = (hi + 0.05) / (lo + 0.05);
+  var size = parseFloat(style.fontSize), bold = Number(style.fontWeight) >= 700;
+  var need = (size >= 24 || (bold && size >= 18.66)) ? 3 : 4.5;
+  if (ratio < need) {
+    var text = Array.prototype.filter.call(el.childNodes, function (n) { return n.nodeType === 3; }).map(function (n) { return n.textContent.trim(); }).join(' ').slice(0, 40);
+    problems.push(el.tagName.toLowerCase() + '.' + String(el.className).replace(/ +/g, '.') + ' "' + text + '" ' + ratio.toFixed(2));
+  }
+});
+return problems;
+"""
+
+#: Every Bootstrap colour as a button, a link that is a button, an outline, a badge, an alert with a
+#: link, and text; and the club's own buttons. Put on each page so every kind is checked on every theme.
+CONTRAST_SPECIMEN = "".join(
+    f'<p><button class="btn btn-{kind}">Button</button> <a class="btn btn-{kind}" href="#">Link</a> '
+    f'<a class="btn btn-outline-{kind}" href="#">Outline</a> <span class="badge bg-{kind}">Badge</span> '
+    f'<span class="badge text-bg-{kind}">Badge</span> <span class="text-{kind}">Text</span></p>'
+    f'<div class="alert alert-{kind}">Alert <a href="#" class="alert-link">link</a> <a href="#">plain link</a> '
+    f'<a class="btn btn-{kind}" href="#">Button</a></div>'
+    f'<div class="alert alert-{kind} text-dark">Dark-text alert <a href="#" class="alert-link">link</a></div>'
+    for kind in ("primary", "secondary", "success", "info", "warning", "danger")
+) + (
+    '<p><a class="site-button" href="#">Club button</a> <button class="site-button">Club button</button> '
+    '<a href="#">A link</a></p>'
+)
+
+
+@unittest.skipUnless(SELENIUM_AVAILABLE and selenium_available(), "Selenium not available")
+@tag("selenium")
+class ClubSiteContrastTests(LiveBrowserTestCase):
+    """Every theme, in colours a club might pick, on the club's own page and on this site's pages in the
+    club's look: no text anywhere that doesn't read on what is behind it. The colours are worked out
+    in club_sites.palette; this is what the browser actually draws once every stylesheet has had its say."""
+
+    COLOURS = (
+        ("#1f5f8b", "#e07a1f", {}),
+        ("#fff3a0", "#ffd400", {"success_color": "#a6f3a6", "info_color": "#0dcaf0", "secondary_color": "#dddddd"}),
+        ("#777777", "#777777", {"warning_color": "#777777", "danger_color": "#ff8080"}),
+        ("#0a0a2a", "#3a0a5a", {"success_color": "#003300", "info_color": "#000080"}),
+    )
+
+    def test_every_theme_reads_in_every_colour(self):
+        from auctions import club_sites
+        from auctions.models import Club, ClubMember, ClubSite
+
+        domain = "auction.test"
+        with override_settings(SITE_DOMAIN=domain):
+            club = Club.objects.create(name="Contrast club", site_enabled=True)
+            site = ClubSite.objects.create(club=club, subdomain="contrast")
+            editor = User.objects.create_user(username="contrast_editor", password="x", email="ce@example.com")
+            ClubMember.objects.create(club=club, user=editor, permission_admin=True)
+            club_sites.save_page(site, editor, title="Home", path="", body=f"<p>Welcome</p>{CONTRAST_SPECIMEN}")
+            client = Client()
+            client.force_login(editor)
+            pages = {}
+            for theme, *_ in ClubSite.THEME_CHOICES:
+                for primary, accent, more in self.COLOURS:
+                    ClubSite.objects.filter(pk=site.pk).update(
+                        theme=theme,
+                        primary_color=primary,
+                        accent_color=accent,
+                        **{f"{kind}_color": more.get(f"{kind}_color", "") for kind in club_sites.BUTTON_KINDS[1:]},
+                    )
+                    club_sites.forget_site(site)
+                    host = f"{site.subdomain}.{domain}"
+                    for label, path in (("site", "/"), ("app", f"/a/clubs/{club.slug}/")):
+                        response = client.get(path, HTTP_HOST=host)
+                        self.assertEqual(response.status_code, 200, f"{theme} {path}")
+                        pages[(theme, primary, label)] = response.content.decode()
+        driver = self.new_browser()
+        driver.get(self.live_server_url + "/")
+        failures = []
+        for (theme, primary, label), html in pages.items():
+            # Drawn on this origin, so its stylesheets load from the live server; its scripts don't run.
+            html = html.replace("<script", "<script type='text/x-skip'").replace(
+                "</head>",
+                "<style>*, *::before, *::after { transition: none !important; animation: none !important; }</style></head>",
+                1,
+            )
+            driver.execute_script("document.open(); document.write(arguments[0]); document.close();", html)
+            WebDriverWait(driver, 10).until(lambda d: d.execute_script("return !!document.body"))
+            if label == "app":
+                driver.execute_script(
+                    "var box = document.createElement('div'); box.className = 'container';"
+                    "box.innerHTML = arguments[0]; (document.querySelector('main') || document.body).prepend(box);",
+                    CONTRAST_SPECIMEN,
+                )
+            WebDriverWait(driver, 10).until(lambda d: d.execute_script("return document.readyState") == "complete")
+            # Edit mode's own controls are on the page too, for the editor this is drawn for.
+            for mode in ("", "site-editing"):
+                if mode:
+                    driver.execute_script("document.body.classList.add(arguments[0])", mode)
+                for problem in driver.execute_script(CONTRAST_SCRIPT):
+                    failures.append(f"{theme} {primary} {label} {mode}: {problem}")
+        if failures and os.environ.get("CONTRAST_REPORT"):
+            from pathlib import Path
+
+            Path(os.environ["CONTRAST_REPORT"]).write_text("\n".join(failures))
+        self.assertEqual(failures, [], "\n".join(failures[:60]))

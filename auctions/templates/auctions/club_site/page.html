@@ -1,8 +1,15 @@
 {% extends "auctions/club_site/base.html" %}
+{% load static %}
 {% block title %}{% if page.path %}{{ page.title }} &middot; {% endif %}{{ club.name }}{% endblock %}
 {% block content %}
+{% include "auctions/club_site/_discord_banner.html" %}
 {% if not page.published %}<p class="site-draft">This is a draft. Only you and the website's other editors can see it.</p>{% endif %}
-{% if page.path %}<h1 data-edit-title>{{ page.title }}</h1>{% elif can_edit %}<h1 data-edit-title class="site-edit-only">{{ page.title }}</h1>{% endif %}
+{% if page.path %}<h1 data-edit-title>{{ page.title }}</h1>{% elif can_edit %}<h1 data-edit-title class="site-edit-only">{{ page.title }}</h1>{% else %}<h1 class="visually-hidden">{{ club.name }}</h1>{% endif %}
+{% if announcements %}
+<section class="site-announcements" aria-label="Announcements">
+  {% for announcement in announcements %}<div class="site-announcement"><div class="site-muted">{{ announcement.sent_at|date:"F j, Y" }}</div>{{ announcement.text|linebreaksbr }}</div>{% endfor %}
+</section>
+{% endif %}
 <div class="site-body" data-edit-body{% if inline_url %} data-save-url="{{ inline_url }}"{% endif %}>{{ body|safe }}</div>
 {% if current_auction or coming_up or join_url %}
 <section class="site-coming-up" aria-label="Coming up">
@@ -13,16 +20,14 @@
   </ul>{% endif %}
 </section>
 {% endif %}
-{% if announcements %}
-<section class="site-announcements" aria-label="Announcements">
-  {% for announcement in announcements %}<div class="site-announcement"><div class="site-muted">{{ announcement.sent_at|date:"F j, Y" }}</div>{{ announcement.text|linebreaksbr }}</div>{% endfor %}
-</section>
-{% endif %}
 {% if page.kind == "news" %}
 <ul class="site-list">
   {% for post, url in posts %}<li><a href="{{ url }}">{{ post.title }}</a> <span class="site-muted">{{ post.published_on|date:"F j, Y" }}</span></li>{% endfor %}
 </ul>
 {% elif page.kind == "events" %}
+{% if new_auction_url or new_event_url %}
+<p class="site-actions">{% if new_auction_url %}<span>{{ club.name }} has no upcoming auction.</span> <a class="site-button" href="{{ new_auction_url }}">Create a new club auction</a> {% endif %}{% if new_event_url %}<a class="site-button site-button-plain" href="{{ new_event_url }}">New event</a>{% endif %}</p>
+{% endif %}
 <ul class="site-list">
   {% for event, url in events %}<li><a href="{{ url }}">{{ event.title }}</a> <span class="site-muted">{{ event.date_start|date:"l, F j, g:i A" }}{% if event.location %} &middot; {{ event.location }}{% endif %}</span>{% if event.cancelled %} <strong>Cancelled</strong>{% endif %}</li>{% endfor %}
 </ul>
@@ -49,9 +54,17 @@
 {% elif page.kind == "bap" %}
 {% for board in leaderboards %}
 <h2>{{ board.title }}</h2>
+{% if board.chart %}<div class="bap-chart" style="position:relative;height:320px"><canvas id="{{ board.canvas_id }}" data-palette></canvas></div>{{ board.chart|json_script:board.data_id }}{% endif %}
 <ol class="site-list site-leaderboard">{% for rank, name, points in board.rows %}<li><span class="site-muted">{{ rank }}.</span> {{ name }} <span class="site-muted">{{ points }} point{{ points|pluralize }}</span></li>{% endfor %}</ol>
 {% empty %}<p class="site-muted">No points yet.</p>
 {% endfor %}
+{% if leaderboards %}<script src="{% static 'js/vendor/Chart.min.js' %}"></script>
+<script src="{% static 'js/bap_chart.js' %}"></script>
+<script>document.querySelectorAll('canvas[data-palette]').forEach(function (canvas) { buildBapChart(canvas); });</script>{% endif %}
+{% elif page.kind == "library" %}
+<ul class="site-list">
+  {% for article, url in articles %}<li><a href="{{ url }}">{{ article.display_title }}</a> <span class="site-muted">{{ article.createdon|date:"F j, Y" }}</span></li>{% endfor %}
+</ul>
 {% elif page.kind == "sponsors" %}
 <div class="site-cards">
   {% for sponsor in sponsors %}

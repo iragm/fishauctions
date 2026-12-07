@@ -598,8 +598,11 @@ def _share_my_lots_url(request):
     )
     if not lot or lot.auction.closed or lot.auction.pretty_much_over:
         return None
+    from auctions import club_sites
+
     query = urlencode({"user": request.user.username, "auction": lot.auction.slug, "src": "seller_share"})
-    return request.build_absolute_uri(f"{reverse('user_lots')}?{query}")
+    path = reverse("user_lots", urlconf=settings.ROOT_URLCONF)
+    return f"{club_sites.share_origin(lot.auction.club)}{path}?{query}"
 
 
 def _last_joined_auction_taking_lots(user):

@@ -4829,6 +4829,7 @@ class ClubEditForm(forms.ModelForm):
         model = Club
         fields = [
             "name",
+            "abbreviation",
             "icon",
             "homepage",
             "facebook_page",
@@ -4844,6 +4845,7 @@ class ClubEditForm(forms.ModelForm):
         help_texts = {
             "name": "Changing this will change the URL for your club's page, as well as any API keys you're using.",
             "allow_joining": "Let members self-join via the public club page.",
+            "abbreviation": "Shown where your full name doesn't fit, like your website's header on a phone.",
             "enable_breeder_award_program": "Track when users breed fish and show a leaderboard of top breeders.",
         }
         widgets = {
@@ -4858,6 +4860,9 @@ class ClubEditForm(forms.ModelForm):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
+        self.fields["abbreviation"].label = "Short name"
+        self.fields["abbreviation"].max_length = 30
+        self.fields["abbreviation"].widget.attrs["maxlength"] = 30
         if self.instance.pk and self.instance.site_enabled:
             # club_sites.sync_homepage keeps it at the club's website here unless it points elsewhere.
             self.fields["homepage"].help_text = "Filled in with your website here, and its domain once you add one."
@@ -4867,6 +4872,7 @@ class ClubEditForm(forms.ModelForm):
         self.helper.attrs = {"enctype": "multipart/form-data"}
         self.helper.layout = Layout(
             "name",
+            "abbreviation",
             "icon",
             "homepage",
             "facebook_page",

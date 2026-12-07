@@ -6,7 +6,7 @@
 {% if missing %}
 <div class="alert alert-warning text-dark py-2">
   <ul class="list-unstyled mb-0">
-    {% for note in missing %}<li>{{ note.text }} {% if note.kind == "contact" %}<a class="alert-link text-dark" href="{% url 'club_site_forms' club.slug %}">Add a form</a>{% else %}<a class="alert-link text-dark" href="{% url 'club_site_page_add' club.slug %}?kind={{ note.kind }}">Add it</a>{% endif %}</li>{% endfor %}
+    {% for note in missing %}<li>{{ note.text }} {% if note.url %}<a class="alert-link text-dark" href="{{ note.url }}" target="_blank" rel="noopener">Edit it</a>{% elif note.kind == "contact" %}<a class="alert-link text-dark" href="{% url 'club_site_forms' club.slug %}">Add a form</a>{% else %}<a class="alert-link text-dark" href="{% url 'club_site_page_add' club.slug %}?kind={{ note.kind }}">Add it</a>{% endif %}</li>{% endfor %}
   </ul>
 </div>
 {% endif %}

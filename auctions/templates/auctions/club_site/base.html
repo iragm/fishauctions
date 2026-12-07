@@ -5,12 +5,26 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{% block title %}{{ club.name }}{% endblock %}</title>
 <meta property="og:site_name" content="{{ club.name }}">
+{% if seo %}<meta name="description" content="{{ seo.description }}">
+<meta property="og:title" content="{{ seo.title }}">
+<meta property="og:description" content="{{ seo.description }}">
+<meta property="og:type" content="{{ seo.type }}">
+<meta property="og:url" content="{{ seo.url }}">
+{% if seo.image %}<meta property="og:image" content="{{ seo.image }}">
+{% endif %}<meta name="twitter:card" content="{% if seo.image %}summary_large_image{% else %}summary{% endif %}">
+<link rel="canonical" href="{{ seo.url }}">
+{% if seo.noindex %}<meta name="robots" content="noindex">
+{% endif %}{% for data in seo.json_ld %}<script type="application/ld+json">{{ data }}</script>
+{% endfor %}{% else %}<meta property="og:title" content="{{ club.name }}">
+<meta property="og:type" content="website">
+{% endif %}{% block head_extra %}{% endblock %}
 {% if club.icon %}<link rel="icon" href="{{ club.icon.url }}">{% endif %}
 {% if site.theme == "app" %}<link rel="stylesheet" href="{% static 'css/vendor/bootstrap.min.css' %}">{% endif %}
 <link rel="stylesheet" href="{% static 'css/vendor/bootstrap-icons.min.css' %}">
 <link rel="stylesheet" href="{% static 'css/club_site.css' %}">
 {% if can_edit %}<link rel="stylesheet" href="{% static 'summernote/summernote-lite.min.css' %}">{% endif %}
 <style>:root { --site-primary: {{ site.primary_color }}; --site-on-primary: {{ on_primary }}; --site-accent: {{ site.accent_color }}; --site-on-accent: {{ on_accent }}; --site-logo-height: {{ site.logo_height }}px; --site-link: {{ link }}; }</style>
+{% if site.theme == "app" %}<style>{{ palette_css }}</style>{% endif %}
 {% if analytics_id and not can_edit %}<script async src="https://www.googletagmanager.com/gtag/js?id={{ analytics_id }}"></script>
 <script>window.dataLayer = window.dataLayer || []; function gtag(){dataLayer.push(arguments);} gtag('js', new Date()); gtag('config', '{{ analytics_id }}');</script>{% endif %}
 </head>
@@ -24,6 +38,7 @@
     {% if page.pk %}<button type="button" class="site-tool" data-dialog="page/{{ page.pk }}/">Page settings</button>{% endif %}
     <button type="button" class="site-tool" data-dialog="newpage/">Add a page</button>
     <a class="site-tool" href="{{ settings_url }}">Website settings</a>
+    {% if club_edit_url %}<a class="site-tool" href="{{ club_edit_url }}" data-short-name-note hidden></a>{% endif %}
     <span class="site-tool-status" data-edit-status role="status"></span>
   </div>
 </div>

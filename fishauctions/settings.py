@@ -1153,6 +1153,7 @@ GOOGLE_CALENDAR_SCOPE = (
 DISCORD_PUBLIC_KEY = os.environ.get("DISCORD_PUBLIC_KEY", "")
 DISCORD_BOT_TOKEN = os.environ.get("DISCORD_BOT_TOKEN", "")
 DISCORD_BOT_CLIENT_ID = os.environ.get("DISCORD_BOT_CLIENT_ID", "")
+DISCORD_OAUTH_CLIENT_SECRET = os.environ.get("DISCORD_OAUTH_CLIENT_SECRET", "")
 
 # Google Wallet (optional): GOOGLE_WALLET_KEYFILE is a service-account JSON filename next to .env.
 # Missing or unreadable hides the button.

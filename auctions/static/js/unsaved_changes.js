@@ -9,7 +9,8 @@
  *   - method="post" -- a GET form is a search or a filter, and nothing is lost by leaving one;
  *   - at least MIN_FIELDS editable fields, which excludes every confirm-delete page, every
  *     "mark contacted" button and every one-field table filter. A single button is not work;
- *   - not marked data-no-unsaved-warning, the opt-out for a form where a bar would be in the way.
+ *   - not marked data-no-unsaved-warning, the opt-out for a form where a bar would be in the way;
+ *   - not in a dialog, which has its own Save and Cancel.
  *
  * Dirty means a value differs from the one the field was rendered with -- not, as the old version
  * had it, that a field was ever blurred. Tabbing through a form you have not touched used to arm
@@ -90,6 +91,8 @@
     var method = (form.getAttribute("method") || "get").toLowerCase();
     if (method !== "post") { return false; }
     if (form.hasAttribute("data-no-unsaved-warning")) { return false; }
+    // A dialog has its own Save and Cancel: the bar under it said a cancelled dialog was unsaved work.
+    if (form.closest(".modal, #modals-here, dialog")) { return false; }
     return editableFields(form).length >= MIN_FIELDS;
   }
 

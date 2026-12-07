@@ -873,8 +873,11 @@ def _ytd_month_starts():
     return months
 
 
-def _club_top10_chart_data(club, rank_field, award_field, current_member, months, is_ytd=False):
-    """Cumulative points chart for the top 10 (green = you, red = first, blue = others), or None."""
+def _club_top10_chart_data(club, rank_field, award_field, current_member, months, is_ytd=False, label=str):
+    """Cumulative points chart for the top 10 (green = you, red = first, blue = others), or None.
+
+    ``label`` names a member in the legend: a public page passes one that never shows an email.
+    """
     top10 = list(
         ClubMember.objects.filter(club=club, is_deleted=False, **{f"{rank_field}__gt": 0}).order_by(f"-{rank_field}")[
             :10
@@ -929,7 +932,7 @@ def _club_top10_chart_data(club, rank_field, award_field, current_member, months
 
         datasets.append(
             {
-                "label": str(m),
+                "label": label(m),
                 "borderColor": color,
                 "backgroundColor": "transparent",
                 "fill": False,

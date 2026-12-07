@@ -76,7 +76,9 @@ ALLOWED_LINK_TARGETS = frozenset({"_blank", "_self", "_parent", "_top"})
 
 #: ``class`` values Summernote's table and float tools produce. The site's own layout classes
 #: (``position-fixed``, ``w-100``...) would otherwise let stored content cover the page showing it.
-ALLOWED_SUMMERNOTE_CLASSES = frozenset({"table", "table-bordered", "note-float-left", "note-float-right"})
+ALLOWED_SUMMERNOTE_CLASSES = frozenset(
+    {"table", "table-bordered", "note-float-left", "note-float-right", "site-columns"}
+)
 
 #: CSS properties Summernote's toolbar produces. Everything else goes: ``position``/``z-index`` alone
 #: let stored content cover the page it is displayed on.
@@ -90,11 +92,33 @@ ALLOWED_STYLE_PROPERTIES = frozenset(
 )  # fmt: skip
 
 
-def sanitize_summernote_html(text, allowed_tags=None):
+#: ``id`` values a page may carry when ``keep_ids`` is on: the anchors a link like ``/#meetings`` points at.
+SAFE_ID = re.compile(r"^[A-Za-z][A-Za-z0-9_-]{0,63}$")
+
+#: ``id`` values stored content must not take, because the club website's own layout and editor use them
+#: (``getElementById`` and anchors would land on the wrong element).
+RESERVED_IDS = frozenset(
+    {
+        "content", "site-menu", "site-tools", "site-dialog", "site-dialog-title", "site-page-addresses",
+        "delete-item", "delete-page", "domain-email", "domain-email-none", "domain-hostname", "domain-mail-only",
+        "import-report", "import-source", "clubSidebar", "club-discord-banner", "club-discord-banner-close",
+    }
+)  # fmt: skip
+
+
+def _id_allowed(value) -> bool:
+    value = value[0] if isinstance(value, list) and value else value
+    if not isinstance(value, str) or not SAFE_ID.match(value):
+        return False
+    return value not in RESERVED_IDS and not re.match(r"^(form-\d+|bap-chart-.*)$", value)
+
+
+def sanitize_summernote_html(text, allowed_tags=None, keep_ids=False):
     """Remove disallowed Summernote content while preserving supported formatting.
 
     *allowed_tags* narrows the tag allowlist for a caller that renders somewhere tighter than a page
-    -- a printed label wants ``{"br"}`` and nothing else.
+    -- a printed label wants ``{"br"}`` and nothing else. *keep_ids* lets a safe ``id`` through (see
+    ``SAFE_ID`` and ``RESERVED_IDS``) so a page can have anchors; only the club website's pages ask for it.
     """
     if text is None:
         return None
@@ -122,6 +146,10 @@ def sanitize_summernote_html(text, allowed_tags=None):
     for tag in soup.find_all():
         for attr_name, attr_value in list(tag.attrs.items()):
             normalized_attr = attr_name.lower()
+            if normalized_attr == "id" and keep_ids:
+                if not _id_allowed(attr_value):
+                    del tag[attr_name]
+                continue
             if normalized_attr not in ALLOWED_SUMMERNOTE_ATTRIBUTES:
                 # Covers every ``on*`` handler, and everything else nobody has had to think of yet.
                 del tag[attr_name]
