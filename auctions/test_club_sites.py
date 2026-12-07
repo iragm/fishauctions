@@ -3149,10 +3149,10 @@ class RoundFiveHeaderAndShareTests(ClubSiteCase):
         Club.objects.filter(pk=self.club.pk).update(abbreviation="TC")
         page = self.get("/").content.decode()
         self.assertIn('data-short="TC"', page)
-        self.assertNotIn("data-short-name-url", page)
+        self.assertNotIn("data-short-name-note", page)
         editor = Client()
         editor.force_login(self.admin)
-        self.assertIn("data-short-name-url", self.get("/", client=editor).content.decode())
+        self.assertIn("data-short-name-note", self.get("/", client=editor).content.decode())
 
     def test_a_shared_auction_link_starts_at_the_clubs_website(self):
         from django.contrib.sites.models import Site

@@ -96,6 +96,7 @@ iframe { max-width: 100%; }
 .site-tools { background: #222; color: #fff; font-size: .9rem; }
 .site-tools .site-wrap { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem 1rem; padding-top: .4rem; padding-bottom: .4rem; }
 .site-tool { color: #fff; background: transparent; border: 1px solid rgba(255, 255, 255, .5); border-radius: .25rem; padding: .2rem .7rem; font: inherit; text-decoration: none; cursor: pointer; }
+.site-tool[hidden] { display: none; }
 .theme-dark a.site-tool, .theme-app a.site-tool { color: #fff; }
 .site-tool-save { background: #2e7d32; border-color: #2e7d32; }
 .site-tool-status { color: #ddd; }
