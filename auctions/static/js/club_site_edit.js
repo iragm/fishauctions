@@ -79,6 +79,17 @@
     }).catch(function () { say("The picture couldn't be added. Check the connection and try again."); });
   }
 
+  // A button that puts in two columns side by side, stacked on a phone (.site-columns in club_site.css).
+  function columnsButton(context) {
+    return $.summernote.ui.button({
+      contents: 'Columns',
+      tooltip: 'Add two columns',
+      click: function () {
+        context.invoke('editor.pasteHTML', '<div class="site-columns"><div><p>First column</p></div><div><p>Second column</p></div></div><p><br></p>');
+      }
+    }).render();
+  }
+
   function start() {
     if (writing) { return; }
     writing = true;
@@ -91,9 +102,10 @@
         ['style', ['style']],
         ['font', ['bold', 'italic', 'underline', 'clear']],
         ['para', ['ul', 'ol', 'paragraph']],
-        ['insert', ['link', 'picture', 'hr']],
+        ['insert', ['link', 'picture', 'hr', 'columns']],
         ['view', ['codeview']]
       ],
+      buttons: { columns: columnsButton },
       callbacks: {
         onImageUpload: function (files) {
           Array.prototype.reduce.call(files, function (chain, file) {

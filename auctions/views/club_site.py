@@ -36,7 +36,7 @@ from django.utils import timezone
 from django.utils.http import url_has_allowed_host_and_scheme
 from django.views import View
 
-from auctions import club_domains, club_mail, club_sites, site_forms, site_import
+from auctions import club_discord, club_domains, club_mail, club_sites, site_forms, site_import
 from auctions.client_ip import rate_limit_address
 from auctions.club_site_forms import (
     ClubSiteForm,
@@ -107,6 +107,7 @@ __all__ = [
     "club_site_confirm",
     "club_site_page",
     "club_site_robots",
+    "club_site_sitemap",
     "club_site_sso_callback",
     "club_site_sso_start",
     "club_site_to_main_site",
@@ -175,11 +176,22 @@ def club_site_page(request, path=""):
         # Sanitised again on the way out, so a tighter rule reaches pages saved before it.
         "body": club_sites.clean_body(page.body),
         **club_sites.section(page, request.user),
+        **(club_sites.event_actions(site.club, request.user) if page.kind == "events" else {}),
         "edit_url": _editor_url("club_site_page_edit", site, page.pk) if page.pk else "",
         "inline_url": reverse("club_site_page_inline", kwargs={"slug": site.club.slug, "pk": page.pk})
         if can_edit and page.pk
         else "",
         "announcements": club_sites.home_announcements(site) if not page.path else [],
+        "seo": club_sites.seo(
+            site,
+            request,
+            title=page.title if page.path else site.club.name,
+            html_body=page.body or (site.club.description if not page.path else ""),
+            path=canonical,
+            noindex=page.members_only or not page.published,
+            structured=[club_sites.organization_ld(site)] if not page.path else [],
+        ),
+        "discord_banner": club_discord.banner_for(request, site.club),
         **(club_sites.home_extras(site) if not page.path else {}),
         # Arrived from "Edit" on the editor's list of pages: start in edit mode.
         "start_editing": can_edit and request.GET.get("edit") == "1",
@@ -222,6 +234,8 @@ def _form_context(request, site_form, visitor):
         "needs_sign_in": site_form.kind == SiteForm.KIND_JOIN and not request.user.is_authenticated,
         "sign_in_url": f"{reverse('account_login')}?{urlencode({'next': request.path})}",
         "honeypot": site_forms.HONEYPOT,
+        "signed_out": not request.user.is_authenticated,
+        "accounts_host": club_sites.site_domain(),
         "pays_online": bool(site_form.price) and site_forms.takes_payment(site_form.site.club),
     }
 
@@ -297,6 +311,15 @@ def _post(request, site, post):
         "post": post,
         "body": club_sites.clean_body(post.body),
         "edit_url": _editor_url("club_site_post_edit", site, post.pk),
+        "seo": club_sites.seo(
+            site,
+            request,
+            title=post.title,
+            html_body=post.body,
+            path=canonical,
+            noindex=post.members_only or not post.published,
+            kind="article",
+        ),
     }
     return _counted(request, site, canonical, render(request, "auctions/club_site/post.html", context))
 
@@ -315,6 +338,15 @@ def _event(request, site, event, events_page):
         "events_page": events_page,
         "back_url": club_sites.page_url(events_page.path),
         "auction_url": auction.get_absolute_url() if auction else "",
+        "seo": club_sites.seo(
+            site,
+            request,
+            title=event.title,
+            html_body=event.description,
+            path=canonical,
+            noindex=events_page.members_only or not events_page.published,
+            structured=[club_sites.event_ld(site, event, canonical, club_sites.logo_url(site))],
+        ),
     }
     return _counted(request, site, canonical, render(request, "auctions/club_site/event.html", context))
 
@@ -377,8 +409,17 @@ def _this_site_has(path: str) -> bool:
 
 
 def club_site_robots(request):
-    _club_site_or_404(request)
-    return HttpResponse("User-agent: *\nDisallow: /a/\nDisallow: /sso/\n", content_type="text/plain")
+    site = _club_site_or_404(request)
+    sitemap = f"{club_sites.site_url(site)}sitemap.xml"
+    return HttpResponse(
+        f"User-agent: *\nDisallow: /a/\nDisallow: /sso/\nSitemap: {sitemap}\n", content_type="text/plain"
+    )
+
+
+def club_site_sitemap(request):
+    """``/sitemap.xml``: the public pages, news posts and events of this club's site, on its primary host."""
+    site = _club_site_or_404(request)
+    return HttpResponse(club_sites.sitemap_xml(site), content_type="application/xml")
 
 
 def club_site_sso_start(request):
@@ -873,7 +914,8 @@ class ClubSiteDialogView(_SiteEditorMixin, View):
                 what, ""
             ),
             "page_addresses": [
-                (page.title, club_sites.page_url(page.path)) for page in self.site.pages.filter(published=True)
+                *[(page.title, club_sites.page_url(page.path)) for page in self.site.pages.filter(published=True)],
+                ("Current auction", club_sites.current_auction_address(self.club)),
             ]
             if what == "link"
             else [],

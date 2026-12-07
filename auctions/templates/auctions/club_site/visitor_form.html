@@ -27,4 +27,5 @@
     <button type="submit" class="site-button">{% if site_form.kind == "join" %}Join{% elif site_form.kind == "mailing" %}Sign up{% elif pays_online %}Sign up and pay{% else %}Send{% endif %}</button>
   </form>
   {% endif %}
+  {% if signed_out and not form_sent %}{% include "auctions/club_site/_accounts_note.html" with muted=True %}{% endif %}
 </section>

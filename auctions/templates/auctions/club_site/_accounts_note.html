@@ -1,0 +1,2 @@
+{% comment %}The club's site keeps accounts on the main site. Used by the sign-in page and by a page's contact or join form.{% endcomment %}
+<p{% if muted %} class="site-muted"{% endif %}>{{ club.name }} uses {{ accounts_host }} for accounts. You'll sign in there and come straight back here.</p>

@@ -2164,9 +2164,12 @@ class ClubMember(CachedPropertiesMixin, ContactRecord):
             domain = current_site.domain
         except Site.DoesNotExist:
             domain = "localhost"
+        # The main site's own path: reversed on a club's host it would gain the ``/a/`` that host mounts
+        # this site under, which the main site's domain, where the link points, doesn't have.
         path = reverse(
             "club_barcode",
             kwargs={"slug": self.club.url_key, "value": int(self.membership_number)},
+            urlconf=settings.ROOT_URLCONF,
         )
         return f"https://{domain}{path}"
 
@@ -2183,9 +2186,12 @@ class ClubMember(CachedPropertiesMixin, ContactRecord):
             domain = current_site.domain
         except Site.DoesNotExist:
             domain = "localhost"
+        # The main site's own path: reversed on a club's host it would gain the ``/a/`` that host mounts
+        # this site under, which the main site's domain, where the link points, doesn't have.
         path = reverse(
             "club_barcode_png",
             kwargs={"slug": self.club.url_key, "value": int(self.membership_number)},
+            urlconf=settings.ROOT_URLCONF,
         )
         return f"https://{domain}{path}"
 

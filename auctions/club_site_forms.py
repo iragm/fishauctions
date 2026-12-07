@@ -40,6 +40,11 @@ class ClubSiteForm(forms.ModelForm):
             "events_past",
             "subdomain",
             "google_analytics_id",
+            "secondary_color",
+            "success_color",
+            "info_color",
+            "warning_color",
+            "danger_color",
         ]
         labels = {
             "subdomain": "Address",
@@ -50,11 +55,17 @@ class ClubSiteForm(forms.ModelForm):
             "events_upcoming": "Upcoming events on an events page",
             "events_past": "Past events on an events page",
             "google_analytics_id": "Google Analytics",
+            "secondary_color": "Secondary buttons",
+            "success_color": "Go buttons",
+            "info_color": "Info buttons",
+            "warning_color": "Warning buttons",
+            "danger_color": "Danger buttons",
         }
         widgets = {
             "theme": ThemePicker,
             "primary_color": forms.TextInput(attrs={"type": "color"}),
             "accent_color": forms.TextInput(attrs={"type": "color"}),
+            **{f"{kind}_color": forms.TextInput(attrs={"type": "color"}) for kind in club_sites.BUTTON_KINDS[1:]},
             "home_announcements": forms.NumberInput(attrs={"min": 0, "max": 20}),
             "events_upcoming": forms.NumberInput(attrs={"min": 0, "max": 50}),
             "events_past": forms.NumberInput(attrs={"min": 0, "max": 50}),
@@ -81,6 +92,14 @@ class ClubSiteForm(forms.ModelForm):
         self.fields["home_announcements"].help_text = "The latest ones you sent from Announcements; 0 for none."
         self.fields["events_upcoming"].help_text = "On a page set to show events."
         self.fields["events_past"].help_text = "0 shows only what's coming up."
+        # A colour left blank is the theme's default; show what it is, and keep it blank if it isn't changed.
+        if self.instance.pk:
+            shown = club_sites.button_colors(self.instance)
+            for kind in club_sites.BUTTON_KINDS[1:]:
+                self.initial[f"{kind}_color"] = shown[kind]
+        for kind in club_sites.BUTTON_KINDS[1:]:
+            self.fields[f"{kind}_color"].required = False
+        self.fields["secondary_color"].help_text = "Text on every button is picked to stay readable."
         self.helper = FormHelper()
         # The theme picker draws its own little pages; crispy would draw plain radio buttons instead.
         self.helper.layout = Layout(
@@ -90,6 +109,9 @@ class ClubSiteForm(forms.ModelForm):
             ),
             "primary_color",
             "accent_color",
+            HTML('<div class="d-flex flex-wrap column-gap-4">'),
+            *[f"{kind}_color" for kind in club_sites.BUTTON_KINDS[1:]],
+            HTML("</div>"),
             "home_announcements",
             "events_upcoming",
             "events_past",
@@ -142,6 +164,20 @@ class ClubSiteForm(forms.ModelForm):
 
     def clean_accent_color(self):
         return self._color("accent_color")
+
+    def clean(self):
+        cleaned = super().clean()
+        # A button colour that is a theme's default is stored blank, so it follows the theme.
+        for kind in club_sites.BUTTON_KINDS[1:]:
+            name = f"{kind}_color"
+            value = (cleaned.get(name) or "").lower()
+            if value and not club_sites.valid_color(value):
+                self.add_error(name, "Pick a colour.")
+                continue
+            if value in (club_sites.BUTTON_DEFAULTS[kind], club_sites.BUTTON_DEFAULTS_DARK[kind]):
+                value = ""
+            cleaned[name] = value
+        return cleaned
 
 
 class SitePageForm(forms.ModelForm):

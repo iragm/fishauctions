@@ -8749,6 +8749,8 @@ def set_club_site(request, params: dict[str, Any]) -> dict[str, Any]:
         "home_announcements": _int(params, "home_announcements", site.home_announcements),
         "events_upcoming": _int(params, "upcoming_events", site.events_upcoming),
         "events_past": _int(params, "past_events", site.events_past),
+        "google_analytics_id": site.google_analytics_id,
+        **{f"{kind}_color": getattr(site, f"{kind}_color") for kind in club_sites.BUTTON_KINDS[1:]},
     }
     old_subdomain = site.subdomain
     form = ClubSiteForm(data, instance=site, can_manage=club_sites.can_manage(request.user, club))
@@ -9080,6 +9082,52 @@ def import_club_site(request, params: dict[str, Any]) -> dict[str, Any]:
         f"Importing into {club.name}'s website. club_site shows how it went.",
         club=club.name,
         followups=[{"label": "Import", "url": reverse("club_site_import", kwargs={"slug": club.slug})}],
+    )
+
+
+#: Largest picture an agent may hand over for a website page, by address or as base64.
+SITE_PICTURE_MAX_BYTES = 8 * 1024 * 1024
+
+
+def add_site_picture(request, params: dict[str, Any]) -> dict[str, Any]:
+    """Keep a picture as the website's own file (``club_sites.save_picture``) and return its address."""
+    import base64
+    import binascii
+
+    from django.core.files.uploadedfile import SimpleUploadedFile
+
+    from . import club_sites, site_import
+
+    club, site, problem = _club_site_or_problem(request, params)
+    if problem:
+        return problem
+    image_url = _str(params, "image_url")
+    image_data = _str(params, "image_data")
+    if bool(image_url) == bool(image_data):
+        return _need("Which picture? Give me either image_url or image_data.")
+    if image_url:
+        try:
+            body, _type, _final = site_import.fetch(image_url, max_bytes=SITE_PICTURE_MAX_BYTES)
+        except site_import.ImportProblem as error:
+            return _error(f"Couldn't get that picture: {error}")
+    else:
+        # A data: URL's header is allowed, since that is what a browser or a model tends to have.
+        encoded = image_data.split(",", 1)[1] if image_data.startswith("data:") and "," in image_data else image_data
+        if len(encoded) > SITE_PICTURE_MAX_BYTES * 4 // 3 + 16:
+            return _error("That picture is too big. Try one under 8 MB.")
+        try:
+            body = base64.b64decode(encoded, validate=False)
+        except (binascii.Error, ValueError):
+            return _error("image_data isn't valid base64.")
+        if len(body) > SITE_PICTURE_MAX_BYTES:
+            return _error("That picture is too big. Try one under 8 MB.")
+    url, problem = club_sites.save_picture(site, SimpleUploadedFile("picture", body))
+    if problem:
+        return _error(problem)
+    return _ok(
+        f"Added the picture to {club.name}'s website. Put {url} in a page's HTML as an img src.",
+        club=club.name,
+        url=url,
     )
 
 
@@ -14670,6 +14718,26 @@ register(
 
 register(
     Action(
+        name="add_site_picture",
+        description=(
+            "Give a club's website a picture to use on its pages: send the picture's web address or its "
+            "bytes, and it comes back as the address to put in a page's HTML (an img tag) with save_site_page."
+        ),
+        params={
+            "image_url": "string, optional. A public web address of the picture. Give this or image_data.",
+            "image_data": "string, optional. The picture itself as base64, under 8 MB. Give this or image_url.",
+            "club": _SITE_CLUB,
+        },
+        danger=DANGER_CONFIRM,
+        resolver=add_site_picture,
+        confirm_template="Add a website picture",
+        examples=["put this picture on our website"],
+        needs=NEEDS_CLUB_ADMIN,
+    )
+)
+
+register(
+    Action(
         name="add_site_domain",
         description=(
             "Put a club's website on the club's own domain, like www.example.org, or check one already added. "
@@ -17867,6 +17935,7 @@ MCP_ONLY_SKILLS: dict[str, str] = {
     "remove_site_menu_link": _PRECISE_TARGET,
     "read_site_form": _AGENT_OUTPUT,
     "import_club_site": _READ_IT_FIRST,
+    "add_site_picture": _SPEAK_THE_FORM,
     "add_site_domain": _SPEAK_THE_FORM,
     "remove_site_domain": _PRECISE_TARGET,
     "forward_site_email": _SPEAK_THE_FORM,
@@ -17988,6 +18057,7 @@ SKILLS: dict[str, str] = {
     "ClubSitePostView": "save_site_post",
     "ClubSiteOfficerView": "save_site_officer",
     "ClubSiteMenuLinkView": "save_site_menu_link",
+    "ClubSitePictureView": "add_site_picture",
     "ClubSiteFormView": "save_site_form",
     "ClubSiteImportView": "import_club_site",
     "ClubSiteDomainsView": "add_site_domain",
@@ -18120,7 +18190,6 @@ NOT_A_SKILL: dict[str, str] = {
         "The small forms behind edit mode's pencils on the club's own site; save_site_menu_link, "
         "save_site_officer and save_site_page change the same things for an agent."
     ),
-    "ClubSitePictureView": "Takes a picture file from the computer it is on, dropped into the page editor.",
     "ClubSiteSponsorView": ("A sponsor typed in by hand; add_donation_vendor records a donor for an agent."),
     "ClubEventAutocomplete": _MACHINE,
     "ClubSiteInlineSaveView": (

@@ -20,7 +20,7 @@ iframe { max-width: 100%; }
 .site-sign-out { display: flex; }
 .site-footer-row .site-footer-empty { display: none; }
 .site-editing .site-footer-row .site-footer-empty { display: flex; }
-.site-menu a, .site-sign-out button { color: inherit; text-decoration: none; padding: .25rem 0; border-bottom: 2px solid transparent; }
+.site-menu a, .site-menu .site-sign-out button { color: inherit; text-decoration: none; padding: .25rem 0; border-bottom: 2px solid transparent; }
 .site-menu a:hover, .site-menu a[aria-current="page"], .site-sign-out button:hover { border-bottom-color: var(--site-accent); }
 .site-menu-hidden { display: none !important; }
 /* Pushed right by its margin, not by justify-content, so what doesn't fit overflows where it can be measured. */
@@ -57,7 +57,8 @@ iframe { max-width: 100%; }
 .theme-light_plain .site-menu a:hover, .theme-light_plain .site-menu a[aria-current="page"] { border-bottom-color: var(--site-primary); }
 .theme-light_plain .site-footer { border-top-width: 1px; border-top-color: #e5e5e5; }
 .theme-dark { background: #16181c; color: #e8e8e8; }
-.theme-dark a, .theme-dark .site-sign-out button { color: var(--site-link, var(--site-accent)); }
+/* :where keeps these as weak as a bare "a", so a button that is a link (.btn, .site-button) keeps its own text colour. */
+:where(.theme-dark) a, :where(.theme-dark) .site-sign-out button { color: var(--site-link, var(--site-accent)); }
 .theme-dark .site-header { background: #0d0e10; color: #fff; border-bottom: 3px solid var(--site-primary); }
 .theme-dark .site-card { background: #22252b; border-color: #33373f; }
 .theme-dark .site-muted, .theme-dark .site-footer { color: #b5b5b5; }
@@ -163,8 +164,8 @@ iframe { max-width: 100%; }
 
 /* auction.fish style: this site's own dark look (the vendor Bootstrap, loaded with it), in the club's colours. */
 .theme-app { background: var(--bs-body-bg, #222); color: var(--bs-body-color, #dee2e6); font-family: var(--bs-body-font-family, system-ui, sans-serif); }
-.theme-app a, .theme-app .site-sign-out button { color: var(--site-link, var(--site-accent)); }
-.theme-app .site-header { background: var(--site-primary) linear-gradient(180deg, rgba(255, 255, 255, .15), rgba(255, 255, 255, 0)); color: var(--site-on-primary); box-shadow: 0 2px 6px rgba(0, 0, 0, .35); }
+:where(.theme-app) a, :where(.theme-app) .site-sign-out button { color: var(--site-link, var(--site-accent)); }
+.theme-app .site-header { background: var(--site-primary); color: var(--site-on-primary); box-shadow: 0 2px 6px rgba(0, 0, 0, .35); }
 .theme-app .site-header a, .theme-app .site-header .site-sign-out button { color: inherit; }
 .theme-app .site-menu-more a, .theme-app .site-menu-more .site-sign-out button { color: #e8e8e8; }
 .theme-app .site-card { background: var(--bs-secondary-bg, #303030); border-color: #444; }
@@ -175,13 +176,18 @@ iframe { max-width: 100%; }
 .theme-app .site-draft { background: #4a3b00; color: #ffe9a8; border-color: #6b5600; }
 .theme-app h1, .theme-app h2, .theme-app h3 { color: inherit; }
 
-/* On this site's pages under /a/, Bootstrap's coloured buttons, badges and links take the club's colours,
-   each with text that reads on it (club_sites.text_on). */
-.club-site-app .btn-primary { --bs-btn-bg: var(--site-primary); --bs-btn-border-color: var(--site-primary); --bs-btn-color: var(--site-on-primary); --bs-btn-hover-bg: var(--site-primary); --bs-btn-hover-border-color: var(--site-primary); --bs-btn-hover-color: var(--site-on-primary); --bs-btn-active-bg: var(--site-primary); --bs-btn-active-border-color: var(--site-primary); --bs-btn-active-color: var(--site-on-primary); --bs-btn-disabled-bg: var(--site-primary); --bs-btn-disabled-border-color: var(--site-primary); --bs-btn-disabled-color: var(--site-on-primary); }
-.club-site-app .btn-primary:hover { filter: brightness(1.1); }
-.club-site-app .text-bg-primary { background-color: var(--site-primary) !important; color: var(--site-on-primary) !important; }
+/* On this site's pages under /a/ and the auction.fish style, Bootstrap's coloured buttons, badges, alerts
+   and text take the club's colours from club_sites.palette_css, each with text worked out to read on it. */
 .club-site-app { --bs-link-color: var(--site-link); --bs-link-hover-color: var(--site-link); --bs-link-color-rgb: var(--site-link-rgb); --bs-link-hover-color-rgb: var(--site-link-rgb); }
 .club-site-app .alert .btn { color: var(--bs-btn-color); text-decoration: none; }
-:is(.theme-light, .theme-light_plain).club-site-app .btn-secondary { --bs-btn-bg: #e9ecef; --bs-btn-border-color: #ced4da; --bs-btn-color: #1d1d1d; --bs-btn-hover-bg: #dee2e6; --bs-btn-hover-border-color: #ced4da; --bs-btn-hover-color: #1d1d1d; --bs-btn-active-bg: #dee2e6; --bs-btn-active-color: #1d1d1d; }
-:is(.theme-light, .theme-light_plain).club-site-app .btn-info { --bs-btn-color: #fff; --bs-btn-hover-color: #fff; --bs-btn-bg: #1a73b5; --bs-btn-border-color: #1a73b5; --bs-btn-hover-bg: #155d93; --bs-btn-hover-border-color: #155d93; }
-:is(.theme-light, .theme-light_plain).club-site-app .btn-outline-secondary { --bs-btn-color: #495057; --bs-btn-border-color: #adb5bd; --bs-btn-hover-bg: #e9ecef; --bs-btn-hover-color: #1d1d1d; }
+
+.visually-hidden { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
+
+/* Page content: pictures keep their shape, columns stack on phones, announcements come before the text. */
+.site-body img { max-width: 100%; height: auto !important; }
+.site-columns { display: flex; flex-wrap: wrap; gap: 1.5rem; margin: 1rem 0; }
+.site-columns > div { flex: 1 1 0; min-width: 0; }
+@media (max-width: 48rem) { .site-columns { display: block; } .site-columns > div { margin-bottom: 1rem; } }
+.site-announcements { margin: 0 0 1.5rem; }
+.site-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem .75rem; }
+.bap-chart { margin: 0 0 1rem; max-width: 100%; }

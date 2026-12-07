@@ -17,7 +17,7 @@
 {% endif %}
 
 {% if club.description %}
-<div class="mb-3">{{ club.description|safe }}</div>
+<div class="mb-3 club-description">{{ club.description|safe }}</div>
 {% endif %}
 
 {% if member or club.allow_joining or club.homepage or club.facebook_page or club.discord_invite_link or club.instagram or has_club_contact %}
@@ -39,7 +39,7 @@
   <a href="{% if club.facebook_page|slice:':4' != 'http' %}https://{% endif %}{{ club.facebook_page }}" target="_blank" rel="noopener noreferrer" class="btn btn-sm btn-primary"><i class="bi bi-facebook"></i> Facebook</a>
   {% endif %}
   {% if club.discord_invite_link %}
-  <a href="{% if club.discord_invite_link|slice:':4' != 'http' %}https://{% endif %}{{ club.discord_invite_link }}" target="_blank" rel="noopener noreferrer" class="btn btn-sm btn-primary"><i class="bi bi-discord"></i> Discord</a>
+  <a href="{% if discord_href %}{{ discord_href }}{% else %}{% if club.discord_invite_link|slice:':4' != 'http' %}https://{% endif %}{{ club.discord_invite_link }}{% endif %}" target="_blank" rel="noopener noreferrer" class="btn btn-sm btn-primary"><i class="bi bi-discord"></i> Discord</a>
   {% endif %}
   {% if club.instagram %}
   <a href="{% if club.instagram|slice:':4' != 'http' %}https://{% endif %}{{ club.instagram }}" target="_blank" rel="noopener noreferrer" class="btn btn-sm btn-primary"><i class="bi bi-instagram"></i> Instagram</a>
@@ -120,7 +120,7 @@ regulars" from "put this on the front page". See auctions/announcements.py.{% en
     <div id="bap-ytd">
       {% if bap_top10_chart_ytd %}
       <h6 class="text-muted">Top 10 &mdash; points over time</h6>
-      <canvas id="bap-top10-chart-ytd" height="120" class="mb-3"></canvas>
+      <div class="bap-chart mb-3" style="position:relative;height:320px"><canvas id="bap-top10-chart-ytd" data-palette></canvas></div>
       {{ bap_top10_chart_ytd|json_script:"bap-top10-chart-ytd-data" }}
       {% endif %}
       {% include "partials/bap_leaderboard.html" with entries=bap_leaderboard_ytd points_attr="bap_points_ytd" %}
@@ -128,7 +128,7 @@ regulars" from "put this on the front page". See auctions/announcements.py.{% en
     <div id="bap-alltime" style="display:none">
       {% if bap_top10_chart %}
       <h6 class="text-muted">Top 10 &mdash; points over time</h6>
-      <canvas id="bap-top10-chart" height="120" class="mb-3"></canvas>
+      <div class="bap-chart mb-3" style="position:relative;height:320px"><canvas id="bap-top10-chart" data-palette></canvas></div>
       {{ bap_top10_chart|json_script:"bap-top10-chart-data" }}
       {% endif %}
       {% include "partials/bap_leaderboard.html" with entries=bap_leaderboard points_attr="bap_points" %}
@@ -145,7 +145,7 @@ regulars" from "put this on the front page". See auctions/announcements.py.{% en
     <div id="hap-ytd">
       {% if hap_top10_chart_ytd %}
       <h6 class="text-muted">Top 10 &mdash; points over time</h6>
-      <canvas id="hap-top10-chart-ytd" height="120" class="mb-3"></canvas>
+      <div class="bap-chart mb-3" style="position:relative;height:320px"><canvas id="hap-top10-chart-ytd" data-palette></canvas></div>
       {{ hap_top10_chart_ytd|json_script:"hap-top10-chart-ytd-data" }}
       {% endif %}
       {% include "partials/bap_leaderboard.html" with entries=hap_leaderboard_ytd points_attr="hap_points_ytd" %}
@@ -153,7 +153,7 @@ regulars" from "put this on the front page". See auctions/announcements.py.{% en
     <div id="hap-alltime" style="display:none">
       {% if hap_top10_chart %}
       <h6 class="text-muted">Top 10 &mdash; points over time</h6>
-      <canvas id="hap-top10-chart" height="120" class="mb-3"></canvas>
+      <div class="bap-chart mb-3" style="position:relative;height:320px"><canvas id="hap-top10-chart" data-palette></canvas></div>
       {{ hap_top10_chart|json_script:"hap-top10-chart-data" }}
       {% endif %}
       {% include "partials/bap_leaderboard.html" with entries=hap_leaderboard points_attr="hap_points" %}
@@ -171,7 +171,7 @@ regulars" from "put this on the front page". See auctions/announcements.py.{% en
     <div id="culture-ytd">
       {% if cap_top10_chart_ytd %}
       <h6 class="text-muted">Top 10 &mdash; points over time</h6>
-      <canvas id="cap-top10-chart-ytd" height="120" class="mb-3"></canvas>
+      <div class="bap-chart mb-3" style="position:relative;height:320px"><canvas id="cap-top10-chart-ytd" data-palette></canvas></div>
       {{ cap_top10_chart_ytd|json_script:"cap-top10-chart-ytd-data" }}
       {% endif %}
       {% include "partials/bap_leaderboard.html" with entries=culture_leaderboard_ytd points_attr="culture_points_ytd" %}
@@ -179,7 +179,7 @@ regulars" from "put this on the front page". See auctions/announcements.py.{% en
     <div id="culture-alltime" style="display:none">
       {% if cap_top10_chart %}
       <h6 class="text-muted">Top 10 &mdash; points over time</h6>
-      <canvas id="cap-top10-chart" height="120" class="mb-3"></canvas>
+      <div class="bap-chart mb-3" style="position:relative;height:320px"><canvas id="cap-top10-chart" data-palette></canvas></div>
       {{ cap_top10_chart|json_script:"cap-top10-chart-data" }}
       {% endif %}
       {% include "partials/bap_leaderboard.html" with entries=culture_leaderboard points_attr="culture_points" %}
@@ -193,7 +193,7 @@ regulars" from "put this on the front page". See auctions/announcements.py.{% en
     {% if my_points_chart_data %}
     <div class="mt-3 mb-4">
       <h5>Cumulative points over time</h5>
-      <canvas id="my-points-chart" height="110"></canvas>
+      <div class="bap-chart" style="position:relative;height:320px"><canvas id="my-points-chart"></canvas></div>
     </div>
     {{ my_points_chart_data|json_script:"my-points-chart-data" }}
     {% endif %}
@@ -271,6 +271,7 @@ document.addEventListener('DOMContentLoaded', function () {
 </script>
 {% if show_bap_tabs %}
 <script src="{% static 'js/vendor/Chart.min.js' %}"></script>
+<script src="{% static 'js/bap_chart.js' %}"></script>
 <script>
 (function () {
   var chartIds = [
@@ -286,22 +287,7 @@ document.addEventListener('DOMContentLoaded', function () {
   // nothing is drawn). So build each chart lazily, the first time its canvas is
   // actually on-screen, and (re)build on tab show / toggle change.
   function buildChart(canvas) {
-    var dataEl = document.getElementById(canvas.id + '-data');
-    if (!dataEl || typeof Chart === 'undefined') return;
-    canvas.dataset.chartReady = '1';
-    new Chart(canvas.getContext('2d'), {
-      type: 'line',
-      data: JSON.parse(dataEl.textContent),
-      options: {
-        responsive: true,
-        maintainAspectRatio: true,
-        legend: { position: 'bottom', labels: { boxWidth: 12 } },
-        scales: {
-          xAxes: [{ ticks: { autoSkip: true, maxTicksLimit: 12 } }],
-          yAxes: [{ ticks: { beginAtZero: true } }],
-        },
-      },
-    });
+    if (typeof buildBapChart === 'function') buildBapChart(canvas);
   }
 
   function renderVisibleCharts() {

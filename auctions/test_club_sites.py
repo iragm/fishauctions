@@ -1563,7 +1563,11 @@ class SiteImportTests(WritableMediaRoot, ClubSiteCase):
             }
         ]
         site_import.run(self.site, old.base, self.admin, fetch=old)
-        self.assertFalse(self.site.media.exists())
+        # An upload on another address is still a WordPress upload; an SVG never is.
+        self.assertEqual(
+            list(self.site.media.values_list("source_url", flat=True)),
+            ["https://elsewhere.example/wp-content/uploads/a.png"],
+        )
 
     def test_the_editor_starts_an_import_and_shows_how_it_went(self):
         from auctions import site_import
@@ -1709,7 +1713,7 @@ class DomainTests(_DomainCase):
         self.assertContains(self.client.get("/", HTTP_HOST=self.domain), "Hello fish")
         # Its subdomain sends visitors over; sign-in finishes where it started.
         self.assertRedirects(
-            self.get("/about/?x=1"), f"{scheme}://{self.domain}/about/?x=1", fetch_redirect_response=False
+            self.get("/about/?x=1"), f"{scheme}://{self.domain}/about/?x=1", status_code=301, fetch_redirect_response=False
         )
         self.assertNotEqual(self.get("/sso/callback/").status_code, 302)
         self.assertEqual(self.client.post(self.url, {"action": "check", "domain": "abc"}).status_code, 404)
@@ -2370,7 +2374,7 @@ class RoundFourTests(ClubSiteCase):
         missing = " ".join(note["text"] for note in club_sites.missing_pages(self.site))
         for words in ("auctions and events", "board", "Breeder Award", "contact you"):
             self.assertIn(words, missing)
-        self.assertNotIn("home page", missing)
+        self.assertNotIn("No home page", missing)
         page = self.editor.get(reverse("club_site", kwargs={"slug": self.club.slug}))
         self.assertContains(page, "?kind=events")
         self.assertContains(page, "?kind=bap")
@@ -2516,3 +2520,618 @@ class RoundFourTests(ClubSiteCase):
         self.assertContains(page, "Email at your domain")
         self.assertContains(page, "Connect your domain")
         self.assertContains(page, "<fieldset disabled")
+
+
+class SearchEngineTests(ClubSiteCase):
+    """Descriptions, canonical addresses, sitemap, structured data and the notes on the home page's words."""
+
+    def _ld(self, response):
+        import re
+
+        found = re.findall(r'<script type="application/ld\+json">(.*?)</script>', response.content.decode(), re.DOTALL)
+        return [json.loads(item) for item in found]
+
+    def test_a_page_carries_a_description_a_canonical_address_and_link_preview_tags(self):
+        body = "<p>" + "We meet on the first Friday of each month. " * 10 + "</p>"
+        club_sites.save_page(self.site, self.admin, title="About", path="about", body=body)
+        response = self.get("/about/")
+        description = club_sites.describe(body)
+        self.assertLessEqual(len(description), 156)
+        self.assertTrue(description.endswith("…"))
+        self.assertContains(response, f'<meta name="description" content="{description}">')
+        self.assertContains(response, f'<link rel="canonical" href="https://{self.host}/about/">')
+        self.assertContains(response, '<meta property="og:title" content="About">')
+        self.assertContains(response, '<meta property="og:type" content="website">')
+        self.assertContains(response, '<meta name="twitter:card"')
+        self.assertNotContains(response, 'content="noindex"')
+
+    def test_the_canonical_address_is_on_the_primary_domain(self):
+        from auctions.models import ClubSiteDomain
+
+        host = f"{_label()}.example.org"
+        ClubSiteDomain.objects.create(site=self.site, hostname=host, verified=True, is_primary=True)
+        club_sites.save_page(self.site, self.admin, title="About", path="about", body="<p>Hi</p>")
+        response = self.get("/about/")
+        self.assertContains(response, f'<link rel="canonical" href="https://{host}/about/">')
+
+    def test_the_picture_is_the_first_one_in_the_text(self):
+        club_sites.save_page(
+            self.site,
+            self.admin,
+            title="Pics",
+            path="pics",
+            body='<p>Look</p><img src="/media/django-summernote/fish.jpg">',
+        )
+        self.assertContains(
+            self.get("/pics/"),
+            f'<meta property="og:image" content="https://{self.host}/media/django-summernote/fish.jpg">',
+        )
+
+    def test_a_description_is_escaped_and_cut_on_a_word(self):
+        text = club_sites.describe('<p>Fish &amp; "tanks" <b>galore</b> ' + "word " * 60 + "</p>")
+        self.assertTrue(text.startswith('Fish & "tanks" galore word'))
+        self.assertTrue(text.endswith("word…"))
+        club_sites.save_page(self.site, self.admin, title="Q", path="q", body='<p>Say "hi" &amp; <i>bye</i></p>')
+        self.assertContains(self.get("/q/"), '<meta name="description" content="Say &quot;hi&quot; &amp; bye">')
+
+    def test_members_only_and_draft_pages_are_not_indexed(self):
+        club_sites.save_page(
+            self.site, self.admin, title="Members", path="members", body="<p>Secret</p>", members_only=True
+        )
+        club_sites.save_page(self.site, self.admin, title="Draft", path="draft", body="<p>Soon</p>", published=False)
+        member = Client()
+        member.force_login(self.member)
+        self.assertContains(self.get("/members/", client=member), '<meta name="robots" content="noindex">')
+        editor = Client()
+        editor.force_login(self.admin)
+        self.assertContains(self.get("/draft/", client=editor), '<meta name="robots" content="noindex">')
+
+    def test_the_home_page_has_a_hidden_heading_and_the_clubs_structured_data(self):
+        response = self.get("/")
+        self.assertContains(response, f'<h1 class="visually-hidden">{self.club.name}</h1>')
+        data = self._ld(response)
+        self.assertEqual(len(data), 1)
+        self.assertEqual((data[0]["@type"], data[0]["name"]), ("Organization", self.club.name))
+        self.assertEqual(data[0]["url"], f"https://{self.host}/")
+        self.assertNotIn("sameAs", data[0])
+        Club.objects.filter(pk=self.club.pk).update(instagram="https://instagram.com/example_club")
+        self.assertEqual(self._ld(self.get("/"))[0]["sameAs"], ["https://instagram.com/example_club"])
+        # Other pages have none, and the heading is the page's own.
+        club_sites.save_page(self.site, self.admin, title="About", path="about", body="<p>Hi</p>")
+        self.assertEqual(self._ld(self.get("/about/")), [])
+
+    def test_an_event_has_structured_data_that_cannot_close_the_script(self):
+        import datetime
+
+        from auctions.models import ClubEvent
+
+        club_sites.save_page(self.site, self.admin, title="Events", path="events", body="", kind="events")
+        start = timezone.now() + datetime.timedelta(days=3)
+        event = ClubEvent.objects.create(
+            club=self.club,
+            title="Swap </script><b>x</b> & more",
+            date_start=start,
+            date_end=start + datetime.timedelta(hours=3),
+            location="Example Hall, 1 Main St",
+        )
+        response = self.get(f"/events/{event.pk}/")
+        self.assertNotContains(response, "</script><b>x")
+        data = self._ld(response)
+        self.assertEqual(len(data), 1)
+        event_data = data[0]
+        self.assertEqual(event_data["@type"], "Event")
+        self.assertEqual(event_data["name"], "Swap </script><b>x</b> & more")
+        self.assertEqual(event_data["url"], f"https://{self.host}/events/{event.pk}/")
+        self.assertEqual(event_data["location"]["name"], "Example Hall, 1 Main St")
+        self.assertEqual(event_data["organizer"]["name"], self.club.name)
+        self.assertEqual(event_data["eventStatus"], "https://schema.org/EventScheduled")
+        self.assertEqual(
+            datetime.datetime.fromisoformat(event_data["startDate"]), start.replace(microsecond=start.microsecond)
+        )
+        self.assertIsNotNone(datetime.datetime.fromisoformat(event_data["endDate"]).tzinfo)
+        ClubEvent.objects.filter(pk=event.pk).update(cancelled=True)
+        self.assertEqual(
+            self._ld(self.get(f"/events/{event.pk}/"))[0]["eventStatus"], "https://schema.org/EventCancelled"
+        )
+
+    def test_the_sitemap_lists_what_visitors_may_read(self):
+        import datetime
+
+        from auctions.models import ClubEvent
+
+        club_sites.save_page(self.site, self.admin, title="About", path="about", body="<p>Hi</p>")
+        club_sites.save_page(
+            self.site, self.admin, title="Members", path="members", body="<p>Hi</p>", members_only=True
+        )
+        club_sites.save_page(self.site, self.admin, title="Draft", path="draft", body="<p>Hi</p>", published=False)
+        club_sites.save_page(self.site, self.admin, title="Events", path="events", body="", kind="events")
+        post = club_sites.save_post(self.site, title="News", body="<p>Hi</p>", published_on=datetime.date(2025, 3, 4))
+        club_sites.save_post(
+            self.site, title="Hidden", body="<p>Hi</p>", published_on=datetime.date(2025, 3, 4), members_only=True
+        )
+        event = ClubEvent.objects.create(
+            club=self.club, title="Swap", date_start=timezone.now() + datetime.timedelta(days=2)
+        )
+        response = self.get("/sitemap.xml")
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("xml", response["Content-Type"])
+        text = response.content.decode()
+        base = f"https://{self.host}"
+        for path in ("/", "/about/", "/events/", f"/events/{event.pk}/", club_sites.post_url(post)):
+            self.assertIn(f"<loc>{base}{path}</loc>", text)
+        self.assertNotIn("/members/", text)
+        self.assertNotIn("/draft/", text)
+        self.assertEqual(text.count("<url>"), 5)
+        self.assertIn("<lastmod>", text)
+        robots = self.get("/robots.txt").content.decode()
+        self.assertIn(f"Sitemap: {base}/sitemap.xml", robots)
+        self.assertIn("Disallow: /a/", robots)
+
+    def test_another_host_is_sent_to_the_primary_domain_for_good(self):
+        from auctions import club_domains
+        from auctions.models import ClubSiteDomain
+
+        host = f"{_label()}.example.org"
+        ClubSiteDomain.objects.create(site=self.site, hostname=host, verified=True, is_primary=True)
+        with mock.patch.object(club_domains, "points_here", return_value=True):
+            response = self.get("/about/?x=1")
+            self.assertEqual(response.status_code, 301)
+            self.assertEqual(response["Location"], f"https://{host}/about/?x=1")
+
+    def test_the_settings_page_notes_a_thin_home_page_and_a_missing_town(self):
+        Club.objects.filter(pk=self.club.pk).update(location="1 Main St, Springfield, IL 62701, USA")
+        self.club.refresh_from_db()
+        notes = [n for n in club_sites.missing_pages(self.site) if n.get("url")]
+        texts = [n["text"] for n in notes]
+        self.assertEqual(len(notes), 2)
+        self.assertIn("Your home page has 2 words. Pages with 300 or more do better in search.", texts)
+        self.assertIn("Say where you meet: your home page doesn't mention Springfield, IL.", texts)
+        self.assertTrue(all(n["url"] == f"https://{self.host}/?edit=1" for n in notes))
+        editor = Client()
+        editor.force_login(self.admin)
+        page = editor.get(reverse("club_site", kwargs={"slug": self.club.slug}))
+        self.assertContains(page, f'href="https://{self.host}/?edit=1"')
+        # Enough words, mentioning the town (whole word, any case): neither note.
+        body = "<p>" + "Welcome to springfield fish club. " * 80 + "</p>"
+        club_sites.save_page(self.site, self.admin, page=self.home, title="Welcome", path="", body=body)
+        self.assertEqual([n for n in club_sites.missing_pages(self.site) if n.get("url")], [])
+        # No location: only the word count is checked.
+        Club.objects.filter(pk=self.club.pk).update(location="")
+        self.club.refresh_from_db()
+        club_sites.save_page(self.site, self.admin, page=self.home, title="Welcome", path="", body="<p>Short</p>")
+        self.assertEqual(len([n for n in club_sites.missing_pages(self.site) if n.get("url")]), 1)
+
+
+class _MovedSite(_OldSite):
+    """An old site that moved: pages and uploads are named on another address, and some answers are missing."""
+
+    def __init__(self):
+        super().__init__("old.example")
+        self.moved = "https://new.example"
+        self.live = {}
+        self.gone = ("https://gone.example/",)
+
+    def __call__(self, url, max_bytes=None):
+        from auctions.site_import import ImportProblem
+
+        if url == self.base + "/wp-json/":
+            self.fetched.append(url)
+            return json.dumps({"url": self.moved, "home": self.moved}).encode(), "application/json", url
+        if url.startswith(self.gone):
+            self.fetched.append(url)
+            msg = f"{url} answered 404."
+            raise ImportProblem(msg)
+        if url in self.live:
+            self.fetched.append(url)
+            return self.live[url].encode(), "text/html", url
+        if url.endswith((".png", "file.pdf")) and not url.startswith(self.base):
+            self.fetched.append(url)
+            return (_png(), "image/png", url) if url.endswith(".png") else (b"%PDF-1.4 x", "application/pdf", url)
+        if url.endswith("file.pdf"):
+            self.fetched.append(url)
+            return b"%PDF-1.4 x", "application/pdf", url
+        return super().__call__(url, max_bytes)
+
+
+def _page_row(old, slug, content, link=None):
+    return {
+        "slug": slug,
+        "link": link or f"{old.base}/{slug}/",
+        "title": {"rendered": slug.title()},
+        "content": {"rendered": content},
+    }
+
+
+class SiteImportRoundFiveTests(WritableMediaRoot, ClubSiteCase):
+    def _run(self, old):
+        from auctions import site_import
+
+        return site_import.run(self.site, old.base, self.admin, fetch=old)
+
+    def test_a_second_address_is_the_same_site_and_srcset_is_the_fallback(self):
+        from auctions import site_import
+        from auctions.models import SiteMedia
+
+        old = _MovedSite()
+        old.pages = [
+            _page_row(
+                old,
+                "moved",
+                '<p><img src="https://gone.example/wp-content/uploads/2020/a.png" '
+                'srcset="https://new.example/wp-content/uploads/2020/a-300.png 300w, '
+                'https://new.example/wp-content/uploads/2020/a-1024.png 1024w"></p>'
+                '<a href="https://new.example/wp-content/uploads/2020/bylaws.pdf">Doc</a>'
+                '<a href="https://new.example/other/">Other</a>',
+                link="https://new.example/moved/",
+            )
+        ]
+        self._run(old)
+        page = SitePage.objects.get(site=self.site, path="moved")
+        self.assertNotIn("gone.example", page.body)
+        self.assertNotIn("new.example", page.body)
+        self.assertIn('href="/other/"', page.body)
+        self.assertEqual(SiteMedia.objects.filter(site=self.site).count(), 2)
+        self.assertEqual(site_import.copy_media(self.site, fetch=old), 0)
+        self.assertFalse(SiteMedia.objects.filter(site=self.site, failed=True).exists())
+        self.assertIn("https://new.example/wp-content/uploads/2020/a-1024.png", old.fetched)
+        self.assertNotIn("https://new.example/wp-content/uploads/2020/a-300.png", old.fetched)
+
+    def test_srcset_stands_in_for_a_src_that_is_not_a_copyable_file(self):
+        from auctions.models import SiteMedia
+
+        old = _MovedSite()
+        old.pages = [
+            _page_row(
+                old,
+                "pic",
+                '<img src="https://old.example/image.php?id=3" srcset="https://old.example/wp-content/uploads/b-2x.png 2x">',
+            )
+        ]
+        self._run(old)
+        self.assertEqual(
+            list(SiteMedia.objects.filter(site=self.site).values_list("source_url", flat=True)),
+            ["https://old.example/wp-content/uploads/b-2x.png"],
+        )
+
+    def test_a_form_named_by_shortcode_or_drawn_by_the_browser_lands_on_its_page(self):
+        from auctions.models import SiteForm
+
+        field = (
+            '<div class="wpforms-field wpforms-field-text"><label class="wpforms-field-label">Your name</label></div>'
+        )
+        old = _MovedSite()
+        old.pages = [
+            _page_row(old, "contact-us", "<p>Write</p>" + _WPFORM),
+            _page_row(old, "join", '<p>Join us</p>[wpforms id="55" title="false"]'),
+            _page_row(old, "member-sign-up", '<div class="wpforms-container" id="wpforms-56"></div>'),
+            _page_row(old, "newsletter", f'<form id="wpforms-form-57" class="wpforms-form">{field}</form>'),
+        ]
+        live = f'<html><body><div class="wpforms-container" id="wpforms-%s"><form>{field}</form></div></body></html>'
+        old.live = {f"{old.base}/join/": live % "55", f"{old.base}/member-sign-up/": live % "56"}
+        report = self._run(old)
+        self.assertEqual(report["forms"], 4, report)
+        for path in ("contact-us", "join", "member-sign-up", "newsletter"):
+            page = SitePage.objects.get(site=self.site, path=path)
+            self.assertIsNotNone(page.form, path)
+            self.assertNotIn("wpforms", page.body, path)
+        join = SitePage.objects.get(site=self.site, path="join")
+        self.assertEqual(join.form.kind, SiteForm.KIND_JOIN)
+        self.assertEqual([f.label for f in join.form.fields.all()], ["Your name"])
+        self.assertEqual(SiteForm.objects.filter(site=self.site).count(), 4)
+
+    def test_shortcodes_are_removed_and_payment_buttons_counted(self):
+        old = _MovedSite()
+        old.pages = [
+            _page_row(
+                old,
+                "pay",
+                '<p>Pay [wp_paypal item_name="Dues" amount="20"] or [wp_paypal item_name="Raffle"]</p>'
+                '<p>[caption id="a" width="3"]Fish tank[/caption] [other_code x="1"] [sic] stays</p>',
+            )
+        ]
+        report = self._run(old)
+        body = SitePage.objects.get(site=self.site, path="pay").body
+        for gone in ("wp_paypal", "[caption", "[/caption]", "other_code"):
+            self.assertNotIn(gone, body)
+        self.assertIn("Fish tank", body)
+        self.assertIn("[sic]", body)
+        self.assertTrue(any("Payment buttons not copied: 2" in problem for problem in report["problems"]), report)
+
+    def test_files_outside_the_uploads_folder_are_copied_not_dangled(self):
+        from auctions.models import SiteMedia
+
+        old = _MovedSite()
+        old.pages = [
+            _page_row(
+                old,
+                "docs",
+                f'<a href="{old.base}/SomeFolder/file.pdf">F</a><a href="{old.base}/SomeFolder/page.html">P</a>',
+            )
+        ]
+        self._run(old)
+        body = SitePage.objects.get(site=self.site, path="docs").body
+        self.assertNotIn("/SomeFolder/file.pdf", body)
+        self.assertIn("/media/club_sites/", body)
+        self.assertIn('href="/SomeFolder/page.html"', body)
+        self.assertEqual(SiteMedia.objects.get(site=self.site).source_url, f"{old.base}/SomeFolder/file.pdf")
+
+    def test_the_report_names_the_files_that_failed(self):
+        from auctions import site_import
+
+        old = _OldSite()
+        self._run(old)
+        cache.set(site_import._copying_key(self.site), "t", 100)
+        self.assertFalse(site_import.copy_batch(self.site, "t", fetch=old))
+        report = site_import.last_report(self.site)
+        self.assertEqual(report["failed_files"], 1)
+        self.assertEqual(report["failed_urls"], [f"{old.base}/wp-content/uploads/broken.png"])
+
+    def test_ids_survive_for_the_club_site_only_and_only_the_safe_ones(self):
+        from auctions.html_sanitize import sanitize_summernote_html
+
+        text = (
+            '<h2 id="meetings">M</h2><p id="content">a</p><p id="site-dialog">b</p><p id="1x">c</p>'
+            f'<p id="a b">d</p><p id="{"x" * 65}">e</p><p id="form-3">f</p><p id="ok_1-b">g</p>'
+        )
+        self.assertNotIn("id=", sanitize_summernote_html(text))
+        kept = sanitize_summernote_html(text, keep_ids=True)
+        self.assertIn('<h2 id="meetings">', kept)
+        self.assertIn('<p id="ok_1-b">', kept)
+        for rejected in ('id="content"', 'id="site-dialog"', 'id="1x"', 'id="a b"', 'id="form-3"', "x" * 65):
+            self.assertNotIn(rejected, kept)
+        page = club_sites.save_page(
+            self.site, self.admin, title="Meet", path="meet", body='<h2 id="meetings">M</h2><a href="/#meetings">to</a>'
+        )
+        self.assertIn('<h2 id="meetings">', page.body)
+
+
+class AddSitePictureSkillTests(WritableMediaRoot, ClubSiteCase):
+    def run_skill(self, params, user=None):
+        request = RequestFactory().post("/")
+        request.user = user or self.admin
+        request.palette_page = {}
+        return palette_actions.run_action(request, "add_site_picture", {"club": self.club.name, **params})
+
+    def test_a_picture_by_bytes_comes_back_as_an_address_for_a_page(self):
+        import base64
+
+        result = self.run_skill({"image_data": base64.b64encode(_png()).decode()})
+        self.assertNotIn("error", result, result)
+        self.assertTrue(default_storage.exists(result["url"].removeprefix(settings.MEDIA_URL)))
+        page = club_sites.save_page(
+            self.site, self.admin, title="Pics", path="pics", body=f'<img src="{result["url"]}">'
+        )
+        self.assertIn(result["url"], page.body)
+
+    def test_a_picture_by_address_uses_the_importers_safe_fetch(self):
+        with mock.patch("auctions.site_import.fetch", return_value=(_png(), "image/png", "x")) as fetched:
+            result = self.run_skill({"image_url": "https://pics.example.org/a.png"})
+        self.assertNotIn("error", result, result)
+        self.assertEqual(fetched.call_args.args[0], "https://pics.example.org/a.png")
+        self.assertIn("error", self.run_skill({"image_url": "http://127.0.0.1/a.png"}))
+
+    def test_bad_input_and_the_wrong_person_are_refused(self):
+        import base64
+
+        self.assertIn("more_info_needed", self.run_skill({}))
+        self.assertIn("error", self.run_skill({"image_data": "not a picture!"}))
+        self.assertIn("error", self.run_skill({"image_data": base64.b64encode(b"x" * (8 * 1024 * 1024 + 10)).decode()}))
+        refused = self.run_skill({"image_data": base64.b64encode(_png()).decode()}, user=self.outsider)
+        self.assertNotEqual(refused.get("ok"), True, refused)
+
+
+class RoundFiveSiteTests(ClubSiteCase):
+    """The fifth round: the library page, charts, buttons, the account note, the member card, pictures, columns."""
+
+    def setUp(self):
+        super().setUp()
+        self.editor = Client()
+        self.editor.force_login(self.admin)
+
+    def _article(self, title, visibility="web", club=True):
+        from auctions.models import Document
+
+        return Document.objects.create(
+            club=self.club if club else None,
+            title=title,
+            original_name=f"{title}.pdf",
+            visibility=visibility,
+            status=Document.READY,
+        )
+
+    def test_a_library_page_lists_the_clubs_public_articles_only(self):
+        self._article("Keeping killifish")
+        self._article("Members only notes", visibility="club")
+        self._article("Someone else's", club=False)
+        club_sites.save_page(self.site, self.admin, title="Library", path="library", body="", kind="library")
+        page = self.get("/library/")
+        self.assertContains(page, "Keeping killifish")
+        self.assertNotContains(page, "Members only notes")
+        self.assertNotContains(page, "Someone else's")
+        # On a club's host an article's own page is under /a/.
+        self.assertContains(page, 'href="/a/library/')
+
+    def test_the_settings_page_nudges_toward_a_library_page_once(self):
+        self.assertNotIn("Library", " ".join(note["text"] for note in club_sites.missing_pages(self.site)))
+        self._article("One")
+        self._article("Two")
+        notes = [note for note in club_sites.missing_pages(self.site) if note["kind"] == "library"]
+        self.assertEqual(notes[0]["text"], "You have 2 articles; add a Library page to show them.")
+        add = self.editor.get(reverse("club_site_page_add", kwargs={"slug": self.club.slug}) + "?kind=library")
+        self.assertContains(add, 'value="Library"')
+        club_sites.save_page(self.site, self.admin, title="Library", path="library", body="", kind="library")
+        self.assertFalse([note for note in club_sites.missing_pages(self.site) if note["kind"] == "library"])
+
+    def test_the_breeder_award_page_draws_the_points_chart(self):
+        ClubMember.objects.create(club=self.club, name="Top Breeder", bap_points=40, bap_points_ytd=10)
+        Club.objects.filter(pk=self.club.pk).update(enable_breeder_award_program=True)
+        club_sites.save_page(self.site, self.admin, title="Awards", path="awards", body="", kind="bap")
+        page = self.get("/awards/")
+        self.assertContains(page, 'id="bap-chart-1"')
+        self.assertContains(page, 'id="bap-chart-1-data"')
+        self.assertContains(page, "js/bap_chart.js")
+        self.assertContains(page, "Top Breeder")
+        # Never an address in the legend: a member without a name is "A member".
+        ClubMember.objects.create(club=self.club, email="nameless@example.com", bap_points=30)
+        self.assertNotContains(self.get("/awards/"), "nameless@example.com")
+
+    def test_the_chart_script_fits_a_phone(self):
+        from pathlib import Path
+
+        script = (Path(settings.BASE_DIR) / "auctions/static/js/bap_chart.js").read_text()
+        for needle in ("maintainAspectRatio: false", "maxTicksLimit", "maxRotation: 0", "boxWidth"):
+            self.assertIn(needle, script)
+
+    def test_the_events_page_offers_a_new_auction_and_event_to_those_who_may(self):
+        club_sites.save_page(self.site, self.admin, title="Events", path="whats-on", body="", kind="events")
+        self.assertNotContains(self.get("/whats-on/"), "New event")
+        page = self.get("/whats-on/", client=self.editor)
+        self.assertContains(page, f'href="/a/clubs/{self.club.slug}/events/add/"')
+        self.assertContains(page, "New event")
+        self.assertContains(page, "has no upcoming auction")
+        self.assertContains(page, f"/a/auctions/new/?club={self.club.slug}")
+        member = Client()
+        member.force_login(self.member)
+        page = self.get("/whats-on/", client=member)
+        self.assertNotContains(page, "New event")
+        self.assertNotContains(page, "Create a new club auction")
+
+    def test_announcements_come_before_the_page_text(self):
+        from types import SimpleNamespace
+
+        news = SimpleNamespace(sent_at=timezone.now(), text="Auction on Saturday")
+        with mock.patch.object(club_sites, "home_announcements", return_value=[news]):
+            html = self.get("/").content.decode()
+        main = html[html.index("<main") :]
+        self.assertLess(main.index("Auction on Saturday"), main.index("Hello fish"))
+
+    def test_a_form_page_says_where_accounts_live_for_signed_out_visitors(self):
+        from auctions.models import SiteForm
+
+        contact = SiteForm.objects.create(site=self.site, kind=SiteForm.KIND_CONTACT, title="Write to us")
+        club_sites.save_page(self.site, self.admin, title="Contact", path="contact", body="", form=contact)
+        note = f"{self.club.name} uses {DOMAIN} for accounts."
+        self.assertContains(self.get("/contact/"), note)
+        self.assertNotContains(self.get("/contact/", client=self.editor), note)
+        self.assertContains(self.get("/a/login/"), note)
+
+    def test_the_member_card_has_no_club_website_header_and_a_barcode_on_the_main_site(self):
+        from django.urls import set_urlconf
+
+        club = Club.objects.get(pk=self.club.pk)
+        member = ClubMember.objects.get(club=club, user=self.member)
+        member.membership_number = 4242
+        member.save()
+        Club.objects.filter(pk=club.pk).update(show_member_barcode=True)
+        client = Client()
+        client.force_login(self.member)
+        card = self.get(f"/a/clubs/{club.slug}/member/{member.uuid}/", client=client)
+        self.assertEqual(card.status_code, 200)
+        self.assertNotContains(card, 'class="site-header"')
+        self.assertContains(card, f"/clubs/{club.url_key}/barcode/4242/")
+        self.assertNotContains(card, f"/a/clubs/{club.url_key}/barcode")
+        set_urlconf("auctions.club_site_urls")
+        try:
+            link = ClubMember.objects.get(pk=member.pk).barcode_image_link
+        finally:
+            set_urlconf(None)
+        self.assertEqual(link, f"https://{link.split('/')[2]}/clubs/{club.url_key}/barcode/4242/")
+
+    def test_pictures_keep_their_shape(self):
+        body = '<p><img src="/media/django-summernote/fish.jpg" width="300" height="900" style="height: 800px; width: 300px"></p>'
+        cleaned = club_sites.clean_body(body)
+        self.assertIn("width:300px", cleaned.replace(" ", ""))
+        self.assertNotIn("height", cleaned)
+
+    def test_columns_survive_cleaning_and_the_editor_can_add_them(self):
+        from pathlib import Path
+
+        cleaned = club_sites.clean_body(
+            '<div class="site-columns evil"><div><p>One</p></div><div><p>Two</p></div></div>'
+        )
+        self.assertIn('class="site-columns"', cleaned)
+        self.assertNotIn("evil", cleaned)
+        script = (Path(settings.BASE_DIR) / "auctions/static/js/club_site_edit.js").read_text()
+        self.assertIn("site-columns", script)
+        css = (Path(settings.BASE_DIR) / "auctions/static/css/club_site.css").read_text()
+        self.assertIn(".site-columns", css)
+
+    def test_the_current_auction_can_be_a_menu_link(self):
+        address = club_sites.current_auction_address(self.club)
+        self.assertEqual(address, f"/a/clubs/{self.club.slug}/auction/")
+        dialog = self.editor.get(f"/a/clubs/{self.club.slug}/site/dialog/link/", HTTP_HOST=self.host)
+        self.assertContains(dialog, f'value="{address}"')
+        self.assertContains(dialog, "Current auction")
+        from auctions.models import SiteMenuLink
+
+        SiteMenuLink.objects.create(site=self.site, label="Auction", url=address, menu_order=5)
+        # No auction at all: the link is left out; the club's page is where it would have gone.
+        self.assertNotIn(address, [item["url"] for item in club_sites.menu(self.site)])
+        with mock.patch.object(club_sites, "current_auction", return_value=object()):
+            self.assertIn(address, [item["url"] for item in club_sites.menu(self.site)])
+        self.assertRedirects(
+            self.get(address, client=self.editor), f"/a/clubs/{self.club.slug}/", fetch_redirect_response=False
+        )
+
+
+class PaletteContrastTests(TestCase):
+    """Whatever colours a club picks, every pair the site draws with reads (WCAG AA). The browser check
+    of what is actually drawn is tests_selenium.ClubSiteContrastTests."""
+
+    def test_every_pair_reads_for_any_colour_on_any_theme(self):
+        import itertools
+
+        steps = ("00", "33", "77", "99", "cc", "ff")
+        colours = ["#" + "".join(rgb) for rgb in itertools.product(steps, repeat=3)] + ["#777777", "#e07a1f", "#fff3a0"]
+        for theme, _ in ClubSite.THEME_CHOICES:
+            for colour in colours:
+                site = ClubSite(theme=theme, primary_color=colour, accent_color=colour)
+                for kind in club_sites.BUTTON_KINDS[1:]:
+                    setattr(site, f"{kind}_color", colour)
+                page = club_sites.THEME_BACKGROUNDS[theme]
+                panel = club_sites.PANEL_BACKGROUNDS[theme]
+                pairs = [(club_sites.link_color(site), page), (club_sites.link_color(site), panel)]
+                pairs.append((club_sites.text_on(site.primary_color), site.primary_color))
+                for c in club_sites.palette(site).values():
+                    pairs += [
+                        (c["on"], c["fill"]),
+                        (c["on_hover"], c["hover"]),
+                        (c["text"], page),
+                        (c["text"], panel),
+                        (c["on_tint"], c["tint"]),
+                    ]
+                for text, background in pairs:
+                    self.assertGreaterEqual(
+                        club_sites.contrast(text, background), 4.5, f"{theme} {colour}: {text} on {background}"
+                    )
+
+    def test_a_default_button_colour_is_kept_blank_and_follows_the_theme(self):
+        from auctions.club_site_forms import ClubSiteForm
+
+        club = Club.objects.create(name=_label(), site_enabled=True)
+        site = ClubSite.objects.create(club=club, subdomain=_label())
+        data = {
+            "theme": "dark",
+            "primary_color": "#1f5f8b",
+            "accent_color": "#e07a1f",
+            "home_announcements": 1,
+            "events_upcoming": 10,
+            "events_past": 0,
+            "subdomain": site.subdomain,
+            "secondary_color": club_sites.BUTTON_DEFAULTS["secondary"],
+            "success_color": "#123456",
+            "info_color": "",
+            "warning_color": "not a colour",
+            "danger_color": "",
+        }
+        form = ClubSiteForm(data, instance=site)
+        self.assertFalse(form.is_valid())
+        self.assertIn("warning_color", form.errors)
+        data["warning_color"] = ""
+        form = ClubSiteForm(data, instance=site)
+        self.assertTrue(form.is_valid(), form.errors)
+        form.save()
+        site.refresh_from_db()
+        self.assertEqual((site.secondary_color, site.success_color), ("", "#123456"))
+        self.assertEqual(club_sites.button_colors(site)["secondary"], club_sites.BUTTON_DEFAULTS_DARK["secondary"])
+        self.assertIn(".btn-success { --bs-btn-color: #ffffff; --bs-btn-bg: #123456", club_sites.palette_css(site))

@@ -221,6 +221,9 @@ def text_on(color: str) -> str:
 
 #: What each theme's text sits on, for working out link colours that read on it.
 THEME_BACKGROUNDS = {"light": "#ffffff", "light_plain": "#ffffff", "dark": "#16181c", "app": "#222222"}
+#: The deepest tint a panel takes on each theme (footer, cards, help notes). Coloured text is made to read
+#: on this, so it reads on the page and on every panel on it too.
+PANEL_BACKGROUNDS = {"light": "#e6e9ec", "light_plain": "#e6e9ec", "dark": "#34383e", "app": "#3a3a3a"}
 
 
 def readable_on(color: str, background: str, ratio: float = 4.5) -> str:
@@ -238,9 +241,104 @@ def readable_on(color: str, background: str, ratio: float = 4.5) -> str:
 
 def link_color(site) -> str:
     """The colour links take on this site's pages: the club's own, made readable on its theme."""
-    background = THEME_BACKGROUNDS.get(site.theme, "#ffffff")
+    background = PANEL_BACKGROUNDS.get(site.theme, "#e6e9ec")
     color = site.primary_color if site.theme in ("light", "light_plain") else site.accent_color
     return readable_on(color, background)
+
+
+def _mix(color: str, toward: str, amount: float) -> str:
+    """``color`` moved ``amount`` (0 to 1) of the way to ``toward``."""
+    pairs = zip((int(color[i : i + 2], 16) for i in (1, 3, 5)), (int(toward[i : i + 2], 16) for i in (1, 3, 5)))
+    return "#" + "".join(f"{round(a + (b - a) * amount):02x}" for a, b in pairs)
+
+
+#: The Bootstrap colours a club sets on its theme, and what each is when left blank. Primary is the
+#: club's own primary colour; secondary is a grey that suits the theme.
+BUTTON_KINDS = ("primary", "secondary", "success", "info", "warning", "danger")
+BUTTON_DEFAULTS = {
+    "secondary": "#6c757d",
+    "success": "#198754",
+    "info": "#0b7dad",
+    "warning": "#f0ad1f",
+    "danger": "#c82333",
+}
+BUTTON_DEFAULTS_DARK = {**BUTTON_DEFAULTS, "secondary": "#4f565d"}
+
+
+def button_colors(site) -> dict[str, str]:
+    """Each Bootstrap colour on this site: the club's own where it set one, else the theme's default."""
+    defaults = BUTTON_DEFAULTS if site.theme in ("light", "light_plain") else BUTTON_DEFAULTS_DARK
+    colors = {"primary": site.primary_color if valid_color(site.primary_color) else "#1f5f8b"}
+    for kind in BUTTON_KINDS[1:]:
+        own = getattr(site, f"{kind}_color", "")
+        colors[kind] = own if valid_color(own) else defaults[kind]
+    return colors
+
+
+def palette(site) -> dict[str, dict[str, str]]:
+    """Every colour pair the site draws with, worked out so its text reads (WCAG AA, 4.5:1).
+
+    For each kind: the solid fill and the text on it, the same on hover, the colour it takes as text
+    or an outline on the page, and an alert's tint with the text on that. Nothing here is set by hand,
+    so no club's choice of colour can leave a button's text unreadable."""
+    page = THEME_BACKGROUNDS.get(site.theme, "#ffffff")
+    result = {}
+    for kind, color in button_colors(site).items():
+        on = text_on(color)
+        # Hover goes darker under white text and lighter under black, so its text keeps reading.
+        hover = _mix(color, "#000000" if on == "#ffffff" else "#ffffff", 0.15)
+        tint = _mix(color, page, 0.82)
+        result[kind] = {
+            "fill": color,
+            "on": on,
+            "hover": hover,
+            "on_hover": text_on(hover),
+            "text": readable_on(color, PANEL_BACKGROUNDS.get(site.theme, "#e6e9ec")),
+            "tint": tint,
+            "on_tint": readable_on(color, tint),
+            "border": _mix(color, page, 0.55),
+            "rgb": ", ".join(str(int(color[i : i + 2], 16)) for i in (1, 3, 5)),
+        }
+    return result
+
+
+def palette_css(site) -> str:
+    """The Bootstrap colours as CSS, for this site's pages drawn in the club's look. Every value is a
+    hex colour from ``palette``, so the result is safe to put in a style element as it is."""
+    from django.utils.safestring import mark_safe
+
+    scope = ":is(.club-site-app, .theme-app)"
+    rules = []
+    for kind, c in palette(site).items():
+        rules.append(
+            f"{scope} .btn-{kind} {{ --bs-btn-color: {c['on']}; --bs-btn-bg: {c['fill']}; "
+            f"--bs-btn-border-color: {c['fill']}; --bs-btn-hover-color: {c['on_hover']}; "
+            f"--bs-btn-hover-bg: {c['hover']}; --bs-btn-hover-border-color: {c['hover']}; "
+            f"--bs-btn-active-color: {c['on_hover']}; --bs-btn-active-bg: {c['hover']}; "
+            f"--bs-btn-active-border-color: {c['hover']}; --bs-btn-disabled-color: {c['on']}; "
+            f"--bs-btn-disabled-bg: {c['fill']}; --bs-btn-disabled-border-color: {c['fill']}; }}"
+        )
+        rules.append(
+            f"{scope} .btn-outline-{kind} {{ --bs-btn-color: {c['text']}; --bs-btn-border-color: {c['text']}; "
+            f"--bs-btn-hover-color: {c['on']}; --bs-btn-hover-bg: {c['fill']}; "
+            f"--bs-btn-hover-border-color: {c['fill']}; --bs-btn-active-color: {c['on']}; "
+            f"--bs-btn-active-bg: {c['fill']}; --bs-btn-active-border-color: {c['fill']}; "
+            f"--bs-btn-disabled-color: {c['text']}; --bs-btn-disabled-border-color: {c['text']}; }}"
+        )
+        rules.append(
+            f"{scope} :is(.text-bg-{kind}, .badge.bg-{kind}, .bg-{kind}) "
+            f"{{ background-color: {c['fill']} !important; color: {c['on']} !important; }}"
+        )
+        rules.append(f"{scope} :is(.text-{kind}, .link-{kind}) {{ color: {c['text']} !important; }}")
+        # Set outright as well as through Bootstrap's variables: the vendor theme sets an alert's colours directly.
+        rules.append(
+            f"{scope} .alert-{kind} {{ --bs-alert-color: {c['on_tint']}; --bs-alert-bg: {c['tint']}; "
+            f"--bs-alert-border-color: {c['border']}; --bs-alert-link-color: {c['on_tint']}; "
+            f"color: {c['on_tint']}; background-color: {c['tint']}; border-color: {c['border']}; }}"
+        )
+        rules.append(f"{scope} .alert-{kind} a:not(.btn) {{ color: {c['on_tint']}; }}")
+        rules.append(f"{scope} {{ --bs-{kind}-rgb: {c['rgb']}; --bs-{kind}: {c['fill']}; }}")
+    return mark_safe("\n".join(rules))
 
 
 def _host_key(host: str) -> str:
@@ -318,6 +416,9 @@ def site_for_club(club, *, create: bool = True):
     return site
 
 
+#: Pages of this site that stay as they are on a club's host, without the club website's header and footer.
+NO_CLUB_CHROME = frozenset({"club_member_by_uuid"})
+
 #: The pages a new site starts with: the club's auctions and events, kept up to date for it.
 DEFAULT_PAGES = (("events", "Auctions and Events", "events"),)
 
@@ -346,8 +447,18 @@ def missing_pages(site) -> list[dict]:
         found.append({"text": "No page shows your board.", "kind": SitePage.KIND_BOARD})
     if site.club.enable_breeder_award_program and "bap" not in kinds:
         found.append({"text": "No page shows your Breeder Award Program.", "kind": "bap"})
+    if "library" not in kinds:
+        articles = public_articles(site.club).count()
+        if articles:
+            found.append(
+                {
+                    "text": f"You have {articles} article{'s' if articles != 1 else ''}; add a Library page to show them.",
+                    "kind": "library",
+                }
+            )
     if not pages.filter(form__kind__in=(SiteForm.KIND_CONTACT, SiteForm.KIND_JOIN)).exists():
         found.append({"text": "Visitors have no way to contact you or join.", "kind": "contact"})
+    found.extend(home_notes(site))
     return found
 
 
@@ -457,10 +568,12 @@ def clean_body(html: str | None) -> str:
     soup = BeautifulSoup(html or "", "html.parser")
     for tag in soup.find_all(["img", "iframe"]):
         # Embed snippets size themselves with attributes, which the sanitiser drops; style survives.
-        sizes = [f"{name}:{tag[name]}px" for name in ("width", "height") if str(tag.get(name, "")).strip().isdigit()]
+        # A picture keeps its width only: a fixed height too would stretch it where the page is narrower.
+        names = ("width",) if tag.name == "img" else ("width", "height")
+        sizes = [f"{name}:{tag[name]}px" for name in names if str(tag.get(name, "")).strip().isdigit()]
         if sizes:
             tag["style"] = ";".join([*sizes, tag.get("style", "")]).strip(";")
-    cleaned = sanitize_summernote_html(str(soup), allowed_tags=SITE_TAGS)
+    cleaned = sanitize_summernote_html(str(soup), allowed_tags=SITE_TAGS, keep_ids=True)
     soup = BeautifulSoup(cleaned, "html.parser")
     for tag in soup.find_all("iframe"):
         if not _embed_allowed(tag.get("src", "")):
@@ -475,6 +588,12 @@ def clean_body(html: str | None) -> str:
             tag.decompose()
             continue
         tag["loading"] = "lazy"
+        if tag.get("style"):
+            # Pictures scale by their width, never to a height somebody fixed (a phone would stretch them).
+            styles = [part for part in tag["style"].split(";") if part.split(":")[0].strip().lower() != "height"]
+            tag["style"] = ";".join(styles)
+            if not tag["style"].strip():
+                del tag["style"]
     return str(soup)
 
 
@@ -674,6 +793,8 @@ def section(page, user=None) -> dict:
         return {"officers": site.officers.exclude(member__is_deleted=True)}
     if page.kind == "bap":
         return {"leaderboards": leaderboards(site.club)}
+    if page.kind == "library":
+        return {"articles": [(doc, doc.get_absolute_url()) for doc in public_articles(site.club)[:200]]}
     if page.kind == "sponsors":
         return {
             "sponsors": [
@@ -682,6 +803,36 @@ def section(page, user=None) -> dict:
             ]
         }
     return {}
+
+
+def event_actions(club, user) -> dict:
+    """What the auctions and events page offers someone who may run the club's auctions or events: a new
+    auction when it has none coming (the club page's own prompt), and a new event. Both are on this site's
+    pages, which a club's host reaches under ``/a/`` (``reverse`` adds it there)."""
+    from urllib.parse import quote_plus
+
+    from django.urls import reverse
+
+    from . import services
+    from .views.base import check_club_permission
+
+    if not user.is_authenticated:
+        return {}
+    found = {}
+    if services.can_start_club_auction(user, club) and services.club_needs_an_auction(club):
+        found["new_auction_url"] = f"{reverse('create_auction')}?club={quote_plus(club.slug)}"
+    may_add_event = ("permission_admin", "permission_manage_auctions", "permission_edit_club")
+    if any(check_club_permission(user, club, flag) for flag in may_add_event):
+        found["new_event_url"] = reverse("club_event_add", kwargs={"slug": club.slug})
+    return found
+
+
+def public_articles(club):
+    """The club's articles anyone may read, signed in or not: what a Library page lists, newest first."""
+    from .documents.models import Document
+    from .documents.search import web_documents
+
+    return web_documents().filter(club=club, status=Document.READY).order_by("-createdon")
 
 
 def leaderboards(club) -> list[dict]:
@@ -701,8 +852,35 @@ def leaderboards(club) -> list[dict]:
             for rank, member, _me in _bap_leaderboard(club, field, None)
         ]
         if rows:
-            found.append({"title": title, "rows": rows})
+            canvas = f"bap-chart-{len(found) + 1}"
+            found.append(
+                {
+                    "title": title,
+                    "rows": rows,
+                    "chart": _points_chart(club, field),
+                    "canvas_id": canvas,
+                    "data_id": f"{canvas}-data",
+                }
+            )
     return found
+
+
+def _points_chart(club, field):
+    """The points-over-time chart (Chart.js data) under a leaderboard, the same one the club's page draws."""
+    from .views.base import _club_top10_chart_data, _last_n_month_starts, _ytd_month_starts
+
+    award = {"bap": "points", "hap": "hap_points", "culture": "cap_points"}[field.split("_")[0]]
+    ytd = field.endswith("_ytd")
+    return _club_top10_chart_data(
+        club,
+        field,
+        award,
+        None,
+        _ytd_month_starts() if ytd else _last_n_month_starts(60),
+        is_ytd=ytd,
+        # A name, never the email a member without one would otherwise show as: this page is public.
+        label=lambda member: member.name or "A member",
+    )
 
 
 def home_extras(site) -> dict:
@@ -875,8 +1053,19 @@ PERMISSION_ROLES = (
 )
 
 
+def current_auction_address(club) -> str:
+    """The address of the link that always goes to the club's running or next auction, as a club's site
+    writes it: under ``/a/``, where this site's own pages are on a club's host."""
+    from django.urls import reverse
+
+    return "/a" + reverse("club_current_auction", kwargs={"slug": club.slug}, urlconf=settings.ROOT_URLCONF)
+
+
 def menu(site, user=None):
-    """The site's menu: its pages and its links, in one order, as ``(label, url)``."""
+    """The site's menu: its pages and its links, in one order, as ``(label, url)``.
+
+    A link to the club's current auction is left out while the club has no auction at all.
+    """
     items = [
         (page.menu_order, page.title, page_url(page.path), page.pk, f"page-{page.pk}")
         for page in menu_pages(site, user)
@@ -886,6 +1075,9 @@ def menu(site, user=None):
         for link in site.menu_links.filter(place="menu")
     ]
     items = [item for item in items if item[2]]
+    auction_link = current_auction_address(site.club)
+    if any(item[2].rstrip("/") == auction_link.rstrip("/") for item in items) and current_auction(site.club) is None:
+        items = [item for item in items if item[2].rstrip("/") != auction_link.rstrip("/")]
     items.sort(key=lambda item: (item[0], item[1].lower()))
     return [{"label": label, "url": url, "page": pk, "key": key} for _order, label, url, pk, key in items]
 
@@ -1074,6 +1266,10 @@ def social_links(site) -> list[dict]:
         ("Instagram", club.instagram, site.footer_instagram),
     ):
         url = safe_link(value) if shown else ""
+        if url and label == "Discord":
+            from auctions import club_discord
+
+            url = club_discord.site_link(club) or url
         if url:
             found.append({"label": label, "url": url, "icon": label.lower()})
     return found
@@ -1123,6 +1319,7 @@ def chrome(request, site, can_edit: bool = False) -> dict:
         "on_accent": text_on(site.accent_color),
         "link": link_color(site),
         "link_rgb": ", ".join(str(int(link_color(site)[i : i + 2], 16)) for i in (1, 3, 5)),
+        "palette_css": palette_css(site),
         "footer_links": footer_links(site),
         "social_links": social_links(site),
         "calendar": calendar_links(site),
@@ -1246,3 +1443,215 @@ def visit_numbers(site, days: int = VISIT_DAYS) -> dict:
         "top_from": top(ClubSiteVisit.KIND_FROM),
         "days": days,
     }
+
+
+# ---------------------------------------------------------------------------------------------- search engines
+
+
+def plain_text(html: str | None) -> str:
+    """The words of some HTML, tags gone and whitespace collapsed to single spaces."""
+    text = BeautifulSoup(html or "", "html.parser").get_text(" ")
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def describe(text: str | None, limit: int = 155) -> str:
+    """``text`` (HTML or plain) cut to about ``limit`` characters on a word boundary, with an ellipsis."""
+    text = plain_text(text)
+    if len(text) <= limit:
+        return text
+    cut = text[:limit].rsplit(" ", 1)[0] if " " in text[:limit] else text[:limit]
+    return cut.rstrip(" ,.;:-") + "…"
+
+
+def absolute_url(site, url: str) -> str:
+    """``url`` (a path on the club's site, or already absolute) as a full address on its primary host."""
+    from urllib.parse import urljoin
+
+    return urljoin(site_url(site), url or "")
+
+
+def first_image(site, html: str | None) -> str:
+    """The address of the first picture in some HTML, or blank."""
+    img = BeautifulSoup(html or "", "html.parser").find("img", src=True)
+    return absolute_url(site, img["src"]) if img else ""
+
+
+def logo_url(site) -> str:
+    """The club's logo as a full address, or blank."""
+    try:
+        return absolute_url(site, site.club.icon.url) if site.club.icon else ""
+    except ValueError:
+        return ""
+
+
+def json_ld(data) -> str:
+    """``data`` as JSON for a ``<script type="application/ld+json">``, with ``<``, ``>`` and ``&``
+    escaped so nothing a club typed can close the tag. Safe to render as it is."""
+    import json
+
+    from django.core.serializers.json import DjangoJSONEncoder
+    from django.utils.safestring import mark_safe
+
+    text = json.dumps(data, cls=DjangoJSONEncoder, ensure_ascii=False)
+    return mark_safe(text.replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026"))  # noqa: S308
+
+
+def seo(site, request, *, title, html_body=None, path="/", image=None, noindex=False, kind="website", structured=()):
+    """What a page's ``<head>`` says to search engines and link previews, as the ``seo`` the base template reads.
+
+    ``html_body`` gives the description (its first ~155 characters) and, unless ``image`` is given, the
+    picture (its first ``<img>``, else the club's logo). The canonical address is on the primary host.
+    """
+    club = site.club
+    description = describe(html_body) or describe(club.description) or club.name
+    picture = image or first_image(site, html_body) or logo_url(site)
+    return {
+        "title": title,
+        "description": description,
+        "url": absolute_url(site, path),
+        "image": picture,
+        "type": kind,
+        "noindex": noindex,
+        "json_ld": [json_ld(item) for item in structured if item],
+    }
+
+
+def organization_ld(site) -> dict:
+    """schema.org ``Organization`` for the club, for its home page."""
+    data = {"@context": "https://schema.org", "@type": "Organization", "name": site.club.name, "url": site_url(site)}
+    logo = logo_url(site)
+    if logo:
+        data["logo"] = logo
+    same_as = [link["url"] for link in social_links(site)]
+    if same_as:
+        data["sameAs"] = same_as
+    return data
+
+
+def event_ld(site, event, path: str, image: str = "") -> dict:
+    """schema.org ``Event`` for one of the club's events."""
+    from django.utils import timezone
+
+    start = timezone.localtime(event.date_start)
+    end = timezone.localtime(event.date_end) if event.date_end else None
+    if event.all_day:
+        # An all-day event stores an exclusive end, so the last day is the day before.
+        import datetime
+
+        starts = start.date().isoformat()
+        ends = (end.date() - datetime.timedelta(days=1)).isoformat() if end else ""
+    else:
+        starts = start.isoformat()
+        ends = end.isoformat() if end else ""
+    data = {
+        "@context": "https://schema.org",
+        "@type": "Event",
+        "name": event.title,
+        "startDate": starts,
+        "url": absolute_url(site, path),
+        "eventStatus": "https://schema.org/EventCancelled" if event.cancelled else "https://schema.org/EventScheduled",
+        "organizer": {"@type": "Organization", "name": site.club.name, "url": site_url(site)},
+    }
+    if ends and ends != starts:
+        data["endDate"] = ends
+    description = describe(event.description)
+    if description:
+        data["description"] = description
+    if event.location:
+        data["eventAttendanceMode"] = "https://schema.org/OfflineEventAttendanceMode"
+        data["location"] = {"@type": "Place", "name": event.location, "address": event.location}
+    if image:
+        data["image"] = image
+    return data
+
+
+def sitemap_entries(site) -> list[tuple[str, object]]:
+    """``(path, last changed)`` for every address search engines may list: public pages, posts and the
+    events an events page shows. ``last changed`` is a datetime, or None."""
+    from . import club_events
+    from .models import SitePost
+
+    entries = []
+    pages = list(site.pages.filter(published=True, members_only=False))
+    if not any(page.path == "" for page in pages) and not site.pages.filter(path="").exists():
+        # No home page yet: the club's own one, with its events and auction.
+        entries.append(("/", None))
+    entries.extend((page_url(page.path), page.updated_on) for page in pages)
+    posts = SitePost.objects.filter(site=site, published=True, members_only=False).order_by("-published_on")
+    entries.extend((post_url(post), post.updated_on) for post in posts)
+    events_page = next((page for page in pages if page.kind == "events"), None)
+    if events_page is not None:
+        upcoming, past = club_events.upcoming_events(
+            site.club,
+            limit=site.events_upcoming or None,
+            include_past=bool(site.events_past),
+            past_limit=site.events_past,
+            exclude_pickups=True,
+        )
+        base = page_url(events_page.path)
+        shown = list(upcoming) if site.events_upcoming else []
+        entries.extend((f"{base}{event.pk}/", event.updated_at) for event in [*shown, *past])
+    return entries
+
+
+def sitemap_xml(site) -> str:
+    """The site's sitemap, as the XML search engines read."""
+    from xml.sax.saxutils import escape
+
+    rows = []
+    for path, changed in sitemap_entries(site):
+        lastmod = f"<lastmod>{changed.date().isoformat()}</lastmod>" if changed else ""
+        rows.append(f"<url><loc>{escape(absolute_url(site, path))}</loc>{lastmod}</url>")
+    return (
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n' + "\n".join(rows) + "\n</urlset>\n"
+    )
+
+
+HOME_WORDS = 300
+#: What follows a town in a typed address and is not a state.
+_COUNTRIES = frozenset({"usa", "us", "u.s.a.", "u.s.", "united states", "united states of america", "canada"})
+
+
+def meeting_place(club) -> tuple[str, str]:
+    """``(town, state)`` read from the club's typed location (``"123 Main St, Town, ST 12345, USA"``), blank when unsure."""
+    parts = [part.strip() for part in (club.location or "").split(",") if part.strip()]
+    while parts and parts[-1].lower() in _COUNTRIES:
+        parts.pop()
+    if not parts:
+        return "", ""
+    if len(parts) == 1:
+        return ("" if parts[0][0].isdigit() else parts[0]), ""
+    state = re.match(r"[A-Za-z][A-Za-z .]*", parts[-1])
+    town = parts[-2]
+    return ("" if town[0].isdigit() else town), (state.group(0).strip() if state else "")
+
+
+def home_notes(site) -> list[dict]:
+    """Notes on the home page's own words, for the settings page: long enough, and says where the club meets."""
+    home = site.pages.filter(path="", published=True).first()
+    if home is None:
+        return []
+    text = plain_text(clean_body(home.body))
+    link = site_url(site) + "?edit=1"
+    notes = []
+    words = len(text.split())
+    if words < HOME_WORDS:
+        notes.append(
+            {
+                "text": f"Your home page has {words} word{'s' if words != 1 else ''}. Pages with {HOME_WORDS} or more do better in search.",
+                "kind": "home_edit",
+                "url": link,
+            }
+        )
+    town, state = meeting_place(site.club)
+    if town and not re.search(r"(?<!\w)" + re.escape(town) + r"(?!\w)", text, re.IGNORECASE):
+        place = f"{town}, {state}" if state else town
+        notes.append(
+            {
+                "text": f"Say where you meet: your home page doesn't mention {place}.",
+                "kind": "home_edit",
+                "url": link,
+            }
+        )
+    return notes

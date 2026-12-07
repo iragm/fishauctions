@@ -6,7 +6,7 @@ import logging
 import time
 
 from django.conf import settings
-from django.http import HttpResponseRedirect
+from django.http import HttpResponsePermanentRedirect
 from django.utils.cache import add_never_cache_headers
 
 from auctions.crawlers import is_crawler
@@ -251,5 +251,5 @@ class ClubSiteHostMiddleware:
 
                     if not request.path.startswith("/sso/") and club_domains.points_here(primary) is True:
                         scheme = "http" if settings.DEBUG else "https"
-                        return HttpResponseRedirect(f"{scheme}://{primary}{request.get_full_path()}")
+                        return HttpResponsePermanentRedirect(f"{scheme}://{primary}{request.get_full_path()}")
         return self.get_response(request)
