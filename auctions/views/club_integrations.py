@@ -1293,7 +1293,10 @@ def club_discord_go(request, slug):
             raise Http404
         return redirect(invite)
     state = club_discord.joined(request, club)
-    if state is None and club_discord.recently_failed(request):
+    from auctions.crawlers import is_crawler
+
+    # A crawler following the link would start a Discord sign-in (and a session) every visit.
+    if state is None and (club_discord.recently_failed(request) or is_crawler(request)):
         if not invite:
             raise Http404
         return redirect(invite)

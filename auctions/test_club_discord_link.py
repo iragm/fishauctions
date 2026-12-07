@@ -129,7 +129,7 @@ class ClubDiscordTests(TestCase):
         self.assertEqual(club_discord.safe_next(request, url), url)
 
     def test_site_link_points_at_main_site_when_on(self):
-        self.assertIn(f"/clubs/{self.club.slug}/discord/", club_discord.site_link(self.club))
+        self.assertIn(f"/clubs/{self.club.slug}/discord/go/", club_discord.site_link(self.club))
         self.assertTrue(club_discord.site_link(self.club).startswith("http"))
 
 
@@ -150,3 +150,13 @@ class ClubDiscordAcrossHostsTests(TestCase):
         self.assertEqual(club_discord.banner_for(elsewhere, club)["url"], INVITE)
         club_discord.remember(main, "55", ["987"])
         self.assertIs(club_discord.joined(elsewhere, club), True)
+
+
+@override_settings(**ON)
+class ClubDiscordCrawlerTests(TestCase):
+    def test_a_crawler_is_sent_to_the_invite_and_starts_no_sign_in(self):
+        club = Club.objects.create(name="Example Crawled Club", discord_server_id="987", discord_invite_link=INVITE)
+        response = self.client.get(
+            reverse("club_discord_go", kwargs={"slug": club.slug}), HTTP_USER_AGENT="Googlebot/2.1"
+        )
+        self.assertEqual(response["Location"], INVITE)

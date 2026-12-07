@@ -132,7 +132,7 @@ this only quotes its opening sentence.
   Forms for a club's website: its settings and its pages. The rules live in ``club_sites``.
 - **`club_site_urls.py`** (35 lines)
   The URLconf a club website's host is answered with (``ClubSiteHostMiddleware`` picks it).
-- **`club_sites.py`** (1669 lines)
+- **`club_sites.py`** (1689 lines)
   Club websites: a club's own site, served by this app on the club's domain.
 - **`command_palette.py`** (1669 lines)
   Shared logic for the command palette, behind the JSON views.
@@ -229,7 +229,7 @@ this only quotes its opening sentence.
   After an online auction: who comes to which pickup, and how far along the club is.
 - **`mailchimp.py`** (656 lines)
   One-way Django -> Mailchimp sync for clubs.
-- **`middleware.py`** (255 lines)
+- **`middleware.py`** (259 lines)
   Custom middleware for the auctions application.
   `ContentSecurityPolicyMiddleware`, `ShortAnonymousSessionMiddleware`, `CrawlerSessionMiddleware`, `PrivatePageMiddleware`, `MobileAppMiddleware`, `SlowRequestMiddleware`, `ClubSiteHostMiddleware`
 - **`model_caching.py`** (79 lines)
@@ -303,7 +303,7 @@ this only quotes its opening sentence.
   `connect_celery`, `task_outcome`, `periodic_tasks`, `rates`, `invariants`
 - **`site_forms.py`** (487 lines)
   Forms on a club's website (``SiteForm``): building one for a visitor, taking what they send, and forgetting it.
-- **`site_import.py`** (967 lines)
+- **`site_import.py`** (971 lines)
   Bring a club's old WordPress website over to its ``ClubSite``, as it was.
 - **`site_setup.py`** (146 lines)
   `single_club_mode_enabled`, `single_club_name`, `site_paypal_configured`, `get_server_public_ip`, `get_single_club`, `ensure_single_club_membership_for_user`
@@ -450,9 +450,9 @@ this only quotes its opening sentence.
 - **`test_club_api_read.py`** (1451 lines)
   The club REST API's read side: members, BAP lots, auctions and lots.
   `ClubAPITests`, `ClubAPIKeyMemberPermissionTests`, `ClubBapLotAPITests`, `ClubAuctionReadAPITests`, `ParseBoolEnvTests`, `RequireSecureProdSecretsTests`, `ClubAuctionIntegrationTests`
-- **`test_club_discord_link.py`** (152 lines)
+- **`test_club_discord_link.py`** (162 lines)
   The club Discord link: straight into the server for a visitor who has joined, the invite otherwise.
-  `ClubDiscordTests`, `ClubDiscordAcrossHostsTests`
+  `ClubDiscordTests`, `ClubDiscordAcrossHostsTests`, `ClubDiscordCrawlerTests`
 - **`test_club_emails.py`** (519 lines)
   The club emails (``auctions/club_emails.py``), the page that takes a club's
 - **`test_club_events.py`** (3092 lines)
@@ -490,7 +490,7 @@ this only quotes its opening sentence.
 - **`test_club_settings.py`** (691 lines)
   A club's own settings pages: BAP, general settings and email routing.
   `ClubBapSettingsViewTests`, `ClubSettingsViewTests`, `ClubEmailRoutingTests`, `RoutedSenderDisplayNameTests`, `SesSendsTheMessagesOwnFromAddressTests`, `InboundEmailRoutingAPITests`, `AuctionSlugSanitizationTests`, `AuctionEmailSenderTests`, `ClubEmailSettingsFormTests`
-- **`test_club_sites.py`** (3163 lines)
+- **`test_club_sites.py`** (3194 lines)
   Club websites (``auctions/club_sites.py``): routing by host, sign-in across, the editor and its skills.
 - **`test_club_users.py`** (1490 lines)
   Managing people through a club rather than through an auction, and the bid API.
@@ -892,7 +892,7 @@ this only quotes its opening sentence.
 - **`tests.py`** (329 lines)
   Shared test fixture and helpers every other test module builds on: StandardTestCase, WritableMediaRoot, patch_views.
   `patch_views`, `WritableMediaRoot`, `give_contact_info`, `CsvImportTestMixin`, `StandardTestCase`, `SuiteStaysFastTests`, `EveryTestStartsInTheSiteTimezoneTests`
-- **`tests_selenium.py`** (1803 lines)
+- **`tests_selenium.py`** (1804 lines)
   Selenium browser tests for client-side JavaScript, HTMx and websockets.
 - **`uptime.py`** (142 lines)
   When the server and each container last started, and the longest stretch with no page views.
@@ -1225,7 +1225,7 @@ Every view on the site, split by the part of it the view belongs to.
   Setting an auction up and running the room: pickup locations, users, check-in.
 - **`auction_extras.py`** (749 lines)
   The rest of an auction's admin surface: label config, bulk printing, no-shows, chat.
-- **`auction_pages.py`** (1230 lines)
+- **`auction_pages.py`** (1232 lines)
   The auction as a thing you join: the TOS, creating one, and the auction's own page.
   `AuctionTOSDelete`, `AuctionTOSAdmin`, `AuctionConfirmView`, `AuctionCreateView`, `AuctionPageAction`, `creator_club_admin_offer`, `AuctionInfo`, `AuctionLeave`, `AuctionSurvey`
 - **`auction_stats.py`** (1081 lines)
@@ -1255,7 +1255,7 @@ Every view on the site, split by the part of it the view belongs to.
 - **`club_finder.py`** (233 lines)
   The public club finder: a map of clubs, and the same clubs as a filtered list.
   `ClubFinderView`, `ClubAddView`
-- **`club_integrations.py`** (1306 lines)
+- **`club_integrations.py`** (1309 lines)
   The outside accounts a club connects: Mailchimp, Brevo, Google Calendar, Square links.
 - **`club_members.py`** (1108 lines)
   The club's list of people: joining, renewing, permissions, cards.
@@ -1265,7 +1265,7 @@ Every view on the site, split by the part of it the view belongs to.
 - **`club_reports.py`** (858 lines)
   What a club's officers read: history, stats, the treasurer's report, money in and out.
   `ClubHistoryView`, `ClubStatsView`, `ClubTreasurerReportView`, `ClubTreasurerReportExportView`, `ClubMoneyCreateView`, `ClubMoneyBalanceView`, `ClubMemberCSVImportView`, `ClubMemberCSVExportView`
-- **`club_site.py`** (1377 lines)
+- **`club_site.py`** (1378 lines)
   A club's own website: the pages it serves on its own host, sign-in across to it, and the editor.
 - **`discord.py`** (982 lines)
   Discord: verifying signatures, answering interactions, and syncing roles.

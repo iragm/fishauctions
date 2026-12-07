@@ -101,7 +101,7 @@ RESERVED_IDS = frozenset(
     {
         "content", "site-menu", "site-tools", "site-dialog", "site-dialog-title", "site-page-addresses",
         "delete-item", "delete-page", "domain-email", "domain-email-none", "domain-hostname", "domain-mail-only",
-        "import-report", "import-source",
+        "import-report", "import-source", "clubSidebar", "club-discord-banner", "club-discord-banner-close",
     }
 )  # fmt: skip
 
@@ -110,7 +110,7 @@ def _id_allowed(value) -> bool:
     value = value[0] if isinstance(value, list) and value else value
     if not isinstance(value, str) or not SAFE_ID.match(value):
         return False
-    return value not in RESERVED_IDS and not re.match(r"^form-\d+$", value)
+    return value not in RESERVED_IDS and not re.match(r"^(form-\d+|bap-chart-.*)$", value)
 
 
 def sanitize_summernote_html(text, allowed_tags=None, keep_ids=False):

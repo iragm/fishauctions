@@ -2972,7 +2972,7 @@ class RoundFiveSiteTests(ClubSiteCase):
         page = self.get("/awards/")
         self.assertContains(page, 'id="bap-chart-1"')
         self.assertContains(page, 'id="bap-chart-1-data"')
-        self.assertContains(page, "js/bap_chart.js")
+        self.assertContains(page, "js/bap_chart")
         self.assertContains(page, "Top Breeder")
         # Never an address in the legend: a member without a name is "A member".
         ClubMember.objects.create(club=self.club, email="nameless@example.com", bap_points=30)
@@ -3161,3 +3161,34 @@ class RoundFiveHeaderAndShareTests(ClubSiteCase):
         other = Club.objects.create(name=_label())
         self.assertEqual(club_sites.share_origin(other), f"https://{Site.objects.get_current().domain}")
         self.assertEqual(club_sites.share_origin(None), f"https://{Site.objects.get_current().domain}")
+
+
+class RoundFiveReviewTests(ClubSiteCase):
+    def test_shared_paths_are_open_to_link_previews_and_the_rest_of_the_app_is_not(self):
+        robots = self.get("/robots.txt").content.decode()
+        self.assertIn("Allow: /a/auctions/", robots)
+        self.assertIn("Disallow: /a/", robots)
+
+    def test_a_domain_that_went_elsewhere_is_not_shared(self):
+        from auctions.models import ClubSiteDomain
+
+        ClubSiteDomain.objects.create(site=self.site, hostname="club.example.org", verified=True, is_primary=True)
+        with mock.patch("auctions.club_domains.points_here", return_value=False):
+            self.assertIn(f"{self.site.subdomain}.{DOMAIN}/a", club_sites.share_origin(self.club))
+        with mock.patch("auctions.club_domains.points_here", return_value=True):
+            self.assertIn("club.example.org/a", club_sites.share_origin(self.club))
+
+    def test_alerts_that_say_text_dark_still_read_on_dark_themes(self):
+        self.site.theme = "dark"
+        css = club_sites.palette_css(self.site)
+        self.assertIn(".alert-warning.text-dark", css)
+
+    def test_page_ids_cannot_take_the_charts_or_the_tools(self):
+        from auctions.html_sanitize import sanitize_summernote_html
+
+        html = sanitize_summernote_html(
+            '<p id="bap-chart-1-data">x</p><div id="clubSidebar">y</div><p id="meetings">z</p>', keep_ids=True
+        )
+        self.assertNotIn("bap-chart", html)
+        self.assertNotIn("clubSidebar", html)
+        self.assertIn('id="meetings"', html)

@@ -412,7 +412,8 @@ def club_site_robots(request):
     site = _club_site_or_404(request)
     sitemap = f"{club_sites.site_url(site)}sitemap.xml"
     return HttpResponse(
-        f"User-agent: *\nDisallow: /a/\nDisallow: /sso/\nSitemap: {sitemap}\n", content_type="text/plain"
+        f"User-agent: *\nAllow: /a/auctions/\nAllow: /a/lots/\nDisallow: /a/\nDisallow: /sso/\nSitemap: {sitemap}\n",
+        content_type="text/plain",
     )
 
 

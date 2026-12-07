@@ -1722,6 +1722,7 @@ CONTRAST_SPECIMEN = "".join(
     f'<span class="badge text-bg-{kind}">Badge</span> <span class="text-{kind}">Text</span></p>'
     f'<div class="alert alert-{kind}">Alert <a href="#" class="alert-link">link</a> <a href="#">plain link</a> '
     f'<a class="btn btn-{kind}" href="#">Button</a></div>'
+    f'<div class="alert alert-{kind} text-dark">Dark-text alert <a href="#" class="alert-link">link</a></div>'
     for kind in ("primary", "secondary", "success", "info", "warning", "danger")
 ) + (
     '<p><a class="site-button" href="#">Club button</a> <button class="site-button">Club button</button> '

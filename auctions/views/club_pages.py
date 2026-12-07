@@ -119,7 +119,7 @@ class ClubDetailView(ClubViewMixin, TemplateView):
         from auctions import club_discord
 
         context["discord_href"] = (
-            club_discord.go_url(self.club)
+            club_discord.go_url(self.club, absolute=True)
             if club_discord.enabled_for(self.club) and self.club.discord_invite_link
             else ""
         )

@@ -594,7 +594,7 @@ class _Importer:
         return site_form
 
     def other_addresses(self, rows: list[dict]) -> list[str]:
-        """Addresses WordPress gives for itself: the REST root's ``url`` and ``home``, and each row's own."""
+        """Addresses WordPress gives for itself: the REST root's ``url`` and ``home``, and the ``guid``s it made."""
         found = []
         try:
             body, _type, _url = self.fetch(self.base + "/wp-json/", max_bytes=MAX_LISTING_BYTES)
@@ -603,9 +603,13 @@ class _Importer:
                 found += [root.get("url"), root.get("home")]
         except (ImportProblem, ValueError):
             pass
+        # A row's own link can be anywhere (a page that only redirects to Facebook), so it is never taken
+        # as the site's. A guid in WordPress's own form (?p=12, ?page_id=3) is the address it was made on.
         for row in rows:
             guid = row.get("guid")
-            found += [row.get("link"), guid.get("rendered") if isinstance(guid, dict) else guid]
+            guid = guid.get("rendered") if isinstance(guid, dict) else guid
+            if isinstance(guid, str) and re.search(r"[?&](p|page_id|attachment_id)=\d+", guid):
+                found.append(guid)
         return [address for address in found if isinstance(address, str)]
 
     # Pages, posts, home and menu.

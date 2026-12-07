@@ -337,6 +337,11 @@ def palette_css(site) -> str:
             f"color: {c['on_tint']}; background-color: {c['tint']}; border-color: {c['border']}; }}"
         )
         rules.append(f"{scope} .alert-{kind} a:not(.btn) {{ color: {c['on_tint']}; }}")
+        # Many alerts here also say text-dark, which is !important and right only on the vendor's bright fills.
+        rules.append(
+            f"{scope} :is(.alert-{kind}.text-dark, .alert-{kind} .text-dark, .alert-{kind} .alert-link) "
+            f"{{ color: {c['on_tint']} !important; }}"
+        )
         rules.append(f"{scope} {{ --bs-{kind}-rgb: {c['rgb']}; --bs-{kind}: {c['fill']}; }}")
     return mark_safe("\n".join(rules))  # noqa: S308 -- only hex colours that passed valid_color
 
@@ -1060,7 +1065,16 @@ def share_origin(club) -> str:
 
     site = site_for_club(club, create=False) if club and club.site_enabled else None
     if site:
-        return site_url(site).rstrip("/") + "/a"
+        host = primary_host(site)
+        if host:
+            from .club_domains import points_here
+
+            # A domain that no longer comes here is never handed out; the address here always works.
+            if points_here(host) is not True:
+                host = ""
+        host = host or f"{site.subdomain}.{site_domain()}"
+        scheme = "http" if settings.DEBUG else "https"
+        return f"{scheme}://{host}/a"
     return f"https://{Site.objects.get_current().domain}"
 
 
@@ -1343,7 +1357,10 @@ def chrome(request, site, can_edit: bool = False) -> dict:
             {
                 # On this host, through /a/: an editor stays on the club's own address.
                 "settings_url": reverse("club_site", kwargs={"slug": slug}),
-                "club_edit_url": reverse("club_edit", kwargs={"slug": slug}) + "#id_abbreviation",
+                # The short name is on the club's General page, which only its club editors open.
+                "club_edit_url": reverse("club_edit", kwargs={"slug": slug}) + "#id_abbreviation"
+                if can_manage(request.user, club)
+                else "",
                 # Everything the editing tools post to is on this host, through /a/, where the session is.
                 "menu_order_url": reverse("club_site_order", kwargs={"slug": slug, "what": "menu"}),
                 "footer_order_url": reverse("club_site_order", kwargs={"slug": slug, "what": "footer"}),
@@ -1534,7 +1551,10 @@ def organization_ld(site) -> dict:
     logo = logo_url(site)
     if logo:
         data["logo"] = logo
-    same_as = [link["url"] for link in social_links(site)]
+    # The club's own pages elsewhere: the invite itself, never the go address that sorts members from visitors.
+    same_as = [
+        site.club.discord_invite_link if link["label"] == "Discord" else link["url"] for link in social_links(site)
+    ]
     if same_as:
         data["sameAs"] = same_as
     return data

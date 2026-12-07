@@ -60,7 +60,10 @@
     if (short && short !== full) {
       name.textContent = short;
       name.setAttribute('title', full);
-      for (var bigger = 1.4; bigger >= 1 && !nameFits(); bigger -= 0.1) { name.style.fontSize = bigger.toFixed(1) + 'rem'; }
+      for (var bigger = 1.4; bigger >= 1; bigger -= 0.1) {
+        name.style.fontSize = bigger.toFixed(1) + 'rem';
+        if (nameFits()) { break; }
+      }
     }
     var url = name.getAttribute('data-short-name-url');
     var status = document.querySelector('.site-tools .site-wrap');

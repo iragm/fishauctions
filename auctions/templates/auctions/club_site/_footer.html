@@ -9,7 +9,7 @@
         {% if club_chrome.can_edit and editable %}<li class="site-edit-only"><button type="button" class="site-edit-button" data-dialog="link/?place=footer">+ Add a link</button></li>{% endif %}
       </ul>
       {% endif %}
-      {% for social in club_chrome.social_links %}<a class="site-footer-item" href="{{ social.url }}" rel="noopener noreferrer" target="_blank"><i class="bi bi-{{ social.icon }}" aria-hidden="true"></i> {{ social.label }}</a>{% endfor %}
+      {% for social in club_chrome.social_links %}<a class="site-footer-item" href="{{ social.url }}" rel="nofollow noopener noreferrer" target="_blank"><i class="bi bi-{{ social.icon }}" aria-hidden="true"></i> {{ social.label }}</a>{% endfor %}
       {% if club_chrome.calendar %}<a class="site-footer-item" href="{{ club_chrome.calendar.google }}" rel="noopener noreferrer" target="_blank" title="Add our events to Google Calendar"><i class="bi bi-google" aria-hidden="true"></i> Google Calendar</a><a class="site-footer-item" href="{{ club_chrome.calendar.subscribe }}" title="Add our events to Apple or Outlook"><i class="bi bi-calendar-plus" aria-hidden="true"></i> Apple or Outlook</a>{% endif %}
       <span class="site-footer-item site-footer-name">&copy; {% now "Y" %} {{ club_chrome.club.name }}</span>
       {% if club_chrome.can_edit and editable %}<button type="button" class="site-edit-button site-edit-only-inline" data-dialog="footer/">&#9998; Edit footer</button>{% endif %}

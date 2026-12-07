@@ -961,7 +961,9 @@ class AuctionInfo(FormFrictionMixin, FormMixin, DetailView, AuctionViewMixin):
         context["pickup_locations"] = self.auction.locations
         current_site = Site.objects.get_current()
         context["domain"] = current_site.domain
-        context["share_origin"] = club_sites.share_origin(self.auction.club)
+        # On the club's own website once it has one, so a shared auction keeps the club's look.
+        auction_path = reverse("auction_main", kwargs={"slug": self.auction.slug}, urlconf=settings.ROOT_URLCONF)
+        context["share_url"] = club_sites.share_origin(self.auction.club) + auction_path
         context["google_maps_api_key"] = settings.LOCATION_FIELD["provider.google.api_key"]
         # Posts to the club page's own "make current", so the same club permission as there.
         context["can_make_current_auction"] = bool(

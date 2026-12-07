@@ -251,5 +251,9 @@ class ClubSiteHostMiddleware:
 
                     if not request.path.startswith("/sso/") and club_domains.points_here(primary) is True:
                         scheme = "http" if settings.DEBUG else "https"
-                        return HttpResponsePermanentRedirect(f"{scheme}://{primary}{request.get_full_path()}")
+                        moved = HttpResponsePermanentRedirect(f"{scheme}://{primary}{request.get_full_path()}")
+                        # Permanent for search engines, but a browser checks again within ten minutes: a club
+                        # that changes its main domain mustn't leave visitors bouncing between old answers.
+                        moved["Cache-Control"] = "max-age=600"
+                        return moved
         return self.get_response(request)

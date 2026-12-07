@@ -192,7 +192,7 @@ class AddressBarTests(StandardTestCase):
     def test_share_links_carry_utm_source(self):
         self.client.force_login(self.user)
         html = self.client.get(self.online_auction.get_absolute_url()).content.decode()
-        self.assertIn(f"/?{self.online_auction.slug}&amp;utm_source=copied_link", html)
+        self.assertIn(f"/auctions/{self.online_auction.slug}/?utm_source=copied_link", html)
         self.assertIn("utm_source%3Dfacebook", html)
 
 
