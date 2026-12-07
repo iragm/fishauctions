@@ -134,7 +134,11 @@ class ClubDiscordTests(TestCase):
         Club.objects.filter(pk=self.club.pk).update(discord_invite_link="https://example.org/join")
         self.club.refresh_from_db()
         self.assertEqual(club_discord.site_link(self.club), "https://example.org/join")
-        self.assertEqual(self.client.get(self.url).status_code, 404)
+        self.assertEqual(urlsplit(self.client.get(self.url)["Location"]).path, f"/clubs/{self.club.slug}/")
+        for invite in ("/accounts/logout/", "https://discord.gg.example.org/x", "https://user@discord.gg/x"):
+            self.assertEqual(club_discord.on_discord(invite), "", invite)
+        for invite in ("https://Discord.gg/abc", "http://discord.gg/abc", "https://discord.gg:443/abc"):
+            self.assertEqual(club_discord.on_discord(invite), "https://discord.gg/abc", invite)
 
     def test_site_link_points_at_main_site_when_on(self):
         self.assertIn(f"/clubs/{self.club.slug}/discord/go/", club_discord.site_link(self.club))

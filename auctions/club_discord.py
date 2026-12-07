@@ -14,7 +14,7 @@ from __future__ import annotations
 import logging
 import secrets
 import time
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import urlencode, urlsplit, urlunsplit
 
 import requests
 from django.conf import settings
@@ -74,12 +74,13 @@ def safe_next(request, value, default: str = "/") -> str:
     value = (value or "").strip()
     if not value or "\\" in value or any(ord(char) < 32 for char in value):
         return default
-    allowed = {request.get_host()}
+    allowed = set()
     if not (value.startswith("/") and not value.startswith("//")):
         parts = urlsplit(value)
         host = parts.hostname or ""
         if parts.scheme not in ("http", "https") or not host:
             return default
+        allowed.add(request.get_host())
         if club_sites.site_for_host(host):
             allowed.add(parts.netloc)
     # Every answer passes Django's own check, a bare path included.
@@ -219,8 +220,13 @@ def banner_for(request, club) -> dict | None:
 
 
 def on_discord(url: str) -> str:
-    """``url`` if it is an https address on Discord itself, else ""."""
-    return url if url and url_has_allowed_host_and_scheme(url, allowed_hosts=DISCORD_HOSTS, require_https=True) else ""
+    """``url`` as an https address on Discord itself (any case, http upgraded), else ""."""
+    parts = urlsplit((url or "").strip())
+    host = (parts.hostname or "").lower()
+    if parts.scheme.lower() not in ("http", "https") or host not in DISCORD_HOSTS or parts.username or parts.password:
+        return ""
+    clean = urlunsplit(("https", host, parts.path, parts.query, ""))
+    return clean if url_has_allowed_host_and_scheme(clean, allowed_hosts=DISCORD_HOSTS, require_https=True) else ""
 
 
 def site_link(club) -> str:

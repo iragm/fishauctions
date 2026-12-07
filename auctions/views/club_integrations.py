@@ -1290,7 +1290,8 @@ def club_discord_go(request, slug):
     # Only ever on to Discord: the club's site links to any other invite address directly.
     invite = club_discord.on_discord(club_discord.invite_url(club))
     if not invite:
-        raise Http404
+        # An invite off Discord (or none): the club's page carries it as a plain link.
+        return redirect("club_detail", slug=club.slug)
     if not club_discord.enabled_for(club):
         return redirect(invite)
     state = club_discord.joined(request, club)
