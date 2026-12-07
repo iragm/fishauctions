@@ -18,6 +18,7 @@ from urllib.parse import urlencode, urlsplit
 
 import requests
 from django.conf import settings
+from django.core.cache import cache
 from django.urls import reverse
 from django.utils.http import url_has_allowed_host_and_scheme
 
@@ -143,8 +144,18 @@ def fetch_guilds(token: str) -> tuple[str, list[str]] | None:
     return str(me["id"]), [str(g["id"]) for g in guilds if isinstance(g, dict) and g.get("id")]
 
 
+def _user_key(user) -> str:
+    return f"club-discord-guilds:{user.pk}"
+
+
 def remember(request, discord_user_id: str, guild_ids: list[str]) -> None:
-    request.session[SESSION_KEY] = {"user": discord_user_id, "guilds": list(guild_ids), "at": int(time.time())}
+    data = {"user": discord_user_id, "guilds": list(guild_ids), "at": int(time.time())}
+    request.session[SESSION_KEY] = data
+    # Also by account: a club's website is another host with its own session, and its visitor is the
+    # same signed-in person there (club_site_sso_start), so the banner can be decided there too.
+    user = getattr(request, "user", None)
+    if user is not None and user.is_authenticated:
+        cache.set(_user_key(user), data, REFRESH_SECONDS)
 
 
 def mark_failed(request) -> None:
@@ -162,6 +173,9 @@ def recently_failed(request) -> bool:
 def known(request) -> dict | None:
     """The session's guild list if it is still fresh."""
     data = request.session.get(SESSION_KEY)
+    user = getattr(request, "user", None)
+    if not isinstance(data, dict) and user is not None and user.is_authenticated:
+        data = cache.get(_user_key(user))
     if not isinstance(data, dict) or not isinstance(data.get("guilds"), list):
         return None
     if time.time() - int(data.get("at") or 0) > REFRESH_SECONDS:

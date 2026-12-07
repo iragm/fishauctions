@@ -1760,9 +1760,10 @@ class ClubSiteContrastTests(LiveBrowserTestCase):
             for theme, *_ in ClubSite.THEME_CHOICES:
                 for primary, accent, more in self.COLOURS:
                     ClubSite.objects.filter(pk=site.pk).update(
-                        theme=theme, primary_color=primary, accent_color=accent, **{
-                            f"{kind}_color": more.get(f"{kind}_color", "") for kind in club_sites.BUTTON_KINDS[1:]
-                        }
+                        theme=theme,
+                        primary_color=primary,
+                        accent_color=accent,
+                        **{f"{kind}_color": more.get(f"{kind}_color", "") for kind in club_sites.BUTTON_KINDS[1:]},
                     )
                     club_sites.forget_site(site)
                     host = f"{site.subdomain}.{domain}"
@@ -1776,7 +1777,9 @@ class ClubSiteContrastTests(LiveBrowserTestCase):
         for (theme, primary, label), html in pages.items():
             # Drawn on this origin, so its stylesheets load from the live server; its scripts don't run.
             html = html.replace("<script", "<script type='text/x-skip'").replace(
-                "</head>", "<style>*, *::before, *::after { transition: none !important; animation: none !important; }</style></head>", 1
+                "</head>",
+                "<style>*, *::before, *::after { transition: none !important; animation: none !important; }</style></head>",
+                1,
             )
             driver.execute_script("document.open(); document.write(arguments[0]); document.close();", html)
             WebDriverWait(driver, 10).until(lambda d: d.execute_script("return !!document.body"))
@@ -1794,6 +1797,7 @@ class ClubSiteContrastTests(LiveBrowserTestCase):
                 for problem in driver.execute_script(CONTRAST_SCRIPT):
                     failures.append(f"{theme} {primary} {label} {mode}: {problem}")
         if failures and os.environ.get("CONTRAST_REPORT"):
-            with open(os.environ["CONTRAST_REPORT"], "w") as report:
-                report.write("\n".join(failures))
+            from pathlib import Path
+
+            Path(os.environ["CONTRAST_REPORT"]).write_text("\n".join(failures))
         self.assertEqual(failures, [], "\n".join(failures[:60]))

@@ -7,7 +7,7 @@ from urllib.parse import parse_qs, urlsplit
 from django.test import RequestFactory, TestCase, override_settings
 from django.urls import reverse
 
-from auctions import club_discord, club_sites
+from auctions import club_discord
 from auctions.models import Club, ClubSite
 
 DOMAIN = "auction.test"
@@ -80,7 +80,9 @@ class ClubDiscordTests(TestCase):
     def test_joined_visitor_goes_to_the_server(self):
         response = self._connect_with(["1", "987"])
         self.assertRedirects(response, self.url, fetch_redirect_response=False)
-        self.assertRedirects(self.client.get(self.url), "https://discord.com/channels/987", fetch_redirect_response=False)
+        self.assertRedirects(
+            self.client.get(self.url), "https://discord.com/channels/987", fetch_redirect_response=False
+        )
         stored = self.client.session[club_discord.SESSION_KEY]
         self.assertEqual(stored["guilds"], ["1", "987"])
         self.assertNotIn("t", stored)
@@ -102,7 +104,9 @@ class ClubDiscordTests(TestCase):
 
     def test_stale_list_is_ignored(self):
         request = RequestFactory().get("/")
-        request.session = {club_discord.SESSION_KEY: {"user": "1", "guilds": ["987"], "at": int(time.time()) - 13 * 3600}}
+        request.session = {
+            club_discord.SESSION_KEY: {"user": "1", "guilds": ["987"], "at": int(time.time()) - 13 * 3600}
+        }
         self.assertIsNone(club_discord.joined(request, self.club))
 
     def test_discord_error_falls_back_to_invite_without_looping(self):
@@ -127,3 +131,22 @@ class ClubDiscordTests(TestCase):
     def test_site_link_points_at_main_site_when_on(self):
         self.assertIn(f"/clubs/{self.club.slug}/discord/", club_discord.site_link(self.club))
         self.assertTrue(club_discord.site_link(self.club).startswith("http"))
+
+
+@override_settings(**ON)
+class ClubDiscordAcrossHostsTests(TestCase):
+    def test_a_club_website_knows_what_the_main_site_learned_for_the_same_account(self):
+        from django.contrib.auth.models import User
+        from django.contrib.sessions.backends.db import SessionStore
+
+        club = Club.objects.create(name="Example Hosts Club", discord_server_id="987", discord_invite_link=INVITE)
+        user = User.objects.create_user(username="hosts_member", password="x", email="hm@example.com")
+        main = RequestFactory().get("/")
+        main.user, main.session = user, SessionStore()
+        club_discord.remember(main, "55", ["111"])
+        elsewhere = RequestFactory().get("/", HTTP_HOST=f"club.{DOMAIN}")
+        elsewhere.user, elsewhere.session = user, SessionStore()
+        self.assertIs(club_discord.joined(elsewhere, club), False)
+        self.assertEqual(club_discord.banner_for(elsewhere, club)["url"], INVITE)
+        club_discord.remember(main, "55", ["987"])
+        self.assertIs(club_discord.joined(elsewhere, club), True)

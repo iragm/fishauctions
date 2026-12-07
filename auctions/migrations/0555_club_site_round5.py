@@ -4,40 +4,51 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
-
     dependencies = [
-        ('auctions', '0554_club_site_visits'),
+        ("auctions", "0554_club_site_visits"),
     ]
 
     operations = [
         migrations.AddField(
-            model_name='clubsite',
-            name='danger_color',
-            field=models.CharField(blank=True, default='', max_length=7),
+            model_name="clubsite",
+            name="danger_color",
+            field=models.CharField(blank=True, default="", max_length=7),
         ),
         migrations.AddField(
-            model_name='clubsite',
-            name='info_color',
-            field=models.CharField(blank=True, default='', max_length=7),
+            model_name="clubsite",
+            name="info_color",
+            field=models.CharField(blank=True, default="", max_length=7),
         ),
         migrations.AddField(
-            model_name='clubsite',
-            name='secondary_color',
-            field=models.CharField(blank=True, default='', max_length=7),
+            model_name="clubsite",
+            name="secondary_color",
+            field=models.CharField(blank=True, default="", max_length=7),
         ),
         migrations.AddField(
-            model_name='clubsite',
-            name='success_color',
-            field=models.CharField(blank=True, default='', max_length=7),
+            model_name="clubsite",
+            name="success_color",
+            field=models.CharField(blank=True, default="", max_length=7),
         ),
         migrations.AddField(
-            model_name='clubsite',
-            name='warning_color',
-            field=models.CharField(blank=True, default='', max_length=7),
+            model_name="clubsite",
+            name="warning_color",
+            field=models.CharField(blank=True, default="", max_length=7),
         ),
         migrations.AlterField(
-            model_name='sitepage',
-            name='kind',
-            field=models.CharField(choices=[('page', 'None'), ('news', 'News posts'), ('events', 'Auctions and Events'), ('board', 'Board'), ('sponsors', 'Sponsors'), ('bap', 'Breeder awards'), ('library', 'Library')], default='page', max_length=20),
+            model_name="sitepage",
+            name="kind",
+            field=models.CharField(
+                choices=[
+                    ("page", "None"),
+                    ("news", "News posts"),
+                    ("events", "Auctions and Events"),
+                    ("board", "Board"),
+                    ("sponsors", "Sponsors"),
+                    ("bap", "Breeder awards"),
+                    ("library", "Library"),
+                ],
+                default="page",
+                max_length=20,
+            ),
         ),
     ]

@@ -30,7 +30,7 @@ from django.views.generic.edit import (
     FormMixin,
 )
 
-from auctions import auction_survey
+from auctions import auction_survey, club_sites
 from auctions.form_friction import FormFrictionMixin
 from auctions.forms import (
     AuctionJoin,
@@ -961,6 +961,7 @@ class AuctionInfo(FormFrictionMixin, FormMixin, DetailView, AuctionViewMixin):
         context["pickup_locations"] = self.auction.locations
         current_site = Site.objects.get_current()
         context["domain"] = current_site.domain
+        context["share_origin"] = club_sites.share_origin(self.auction.club)
         context["google_maps_api_key"] = settings.LOCATION_FIELD["provider.google.api_key"]
         # Posts to the club page's own "make current", so the same club permission as there.
         context["can_make_current_auction"] = bool(

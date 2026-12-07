@@ -83,6 +83,8 @@ iframe { max-width: 100%; }
   .site-menu-toggle { display: block; }
   .site-menu { display: none; width: 100%; flex: 1 0 100%; flex-direction: column; align-items: stretch; overflow: visible; order: 3; }
   .site-menu-main { margin-left: 0 !important; }
+  .site-name { max-width: calc(100% - 3.5rem); }
+  .site-menu .site-club-tools button { flex: 1; width: 100%; text-align: left; padding: .6rem 0; border-bottom: 0; }
   .site-menu.open { display: flex; }
   .site-menu ul { flex-direction: column; align-items: stretch; gap: 0; }
   .site-menu li { display: flex; align-items: center; gap: .5rem; border-bottom: 1px solid rgba(127, 127, 127, .3); }
@@ -191,3 +193,11 @@ iframe { max-width: 100%; }
 .site-announcements { margin: 0 0 1.5rem; }
 .site-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem .75rem; }
 .bap-chart { margin: 0 0 1rem; max-width: 100%; }
+
+/* The club's tools on this site's pages: in the menu, as a link would be (club_site.js), and no button of their own.
+   At 992px and up the tools are a column beside the page, so the menu leaves them out. */
+.site-club-tools button { background: none; border: 0; padding: .25rem 0; margin: 0; color: inherit; font: inherit; line-height: inherit; cursor: pointer; border-bottom: 2px solid transparent; }
+.site-club-tools button:hover { border-bottom-color: var(--site-accent); }
+.site-menu-more .site-club-tools button { display: block; width: 100%; text-align: left; padding: .4rem 1rem; border: 0; }
+.site-has-club-tools [data-bs-target="#clubSidebar"].btn { display: none !important; }
+@media (min-width: 992px) { .site-club-tools { display: none !important; } }

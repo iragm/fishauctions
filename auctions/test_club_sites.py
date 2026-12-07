@@ -1713,7 +1713,10 @@ class DomainTests(_DomainCase):
         self.assertContains(self.client.get("/", HTTP_HOST=self.domain), "Hello fish")
         # Its subdomain sends visitors over; sign-in finishes where it started.
         self.assertRedirects(
-            self.get("/about/?x=1"), f"{scheme}://{self.domain}/about/?x=1", status_code=301, fetch_redirect_response=False
+            self.get("/about/?x=1"),
+            f"{scheme}://{self.domain}/about/?x=1",
+            status_code=301,
+            fetch_redirect_response=False,
         )
         self.assertNotEqual(self.get("/sso/callback/").status_code, 302)
         self.assertEqual(self.client.post(self.url, {"action": "check", "domain": "abc"}).status_code, 404)
@@ -3135,3 +3138,26 @@ class PaletteContrastTests(TestCase):
         self.assertEqual((site.secondary_color, site.success_color), ("", "#123456"))
         self.assertEqual(club_sites.button_colors(site)["secondary"], club_sites.BUTTON_DEFAULTS_DARK["secondary"])
         self.assertIn(".btn-success { --bs-btn-color: #ffffff; --bs-btn-bg: #123456", club_sites.palette_css(site))
+
+
+class RoundFiveHeaderAndShareTests(ClubSiteCase):
+    def test_the_short_name_is_set_on_the_general_page_and_the_header_carries_it(self):
+        from auctions.forms import ClubEditForm
+
+        form = ClubEditForm(instance=self.club)
+        self.assertEqual(form.fields["abbreviation"].label, "Short name")
+        Club.objects.filter(pk=self.club.pk).update(abbreviation="TC")
+        page = self.get("/").content.decode()
+        self.assertIn('data-short="TC"', page)
+        self.assertNotIn("data-short-name-url", page)
+        editor = Client()
+        editor.force_login(self.admin)
+        self.assertIn("data-short-name-url", self.get("/", client=editor).content.decode())
+
+    def test_a_shared_auction_link_starts_at_the_clubs_website(self):
+        from django.contrib.sites.models import Site
+
+        self.assertEqual(club_sites.share_origin(self.club), club_sites.site_url(self.site).rstrip("/") + "/a")
+        other = Club.objects.create(name=_label())
+        self.assertEqual(club_sites.share_origin(other), f"https://{Site.objects.get_current().domain}")
+        self.assertEqual(club_sites.share_origin(None), f"https://{Site.objects.get_current().domain}")

@@ -119,7 +119,9 @@ class ClubDetailView(ClubViewMixin, TemplateView):
         from auctions import club_discord
 
         context["discord_href"] = (
-            club_discord.go_url(self.club) if club_discord.enabled_for(self.club) and self.club.discord_invite_link else ""
+            club_discord.go_url(self.club)
+            if club_discord.enabled_for(self.club) and self.club.discord_invite_link
+            else ""
         )
         member = None
         if self.request.user.is_authenticated:
