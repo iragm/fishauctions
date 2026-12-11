@@ -287,7 +287,7 @@ class ReportTests(BlockerTestCase):
         wall = result["walls"][0]
         self.assertEqual(
             (wall["where"], wall["times"], wall["people"], wall["pages"]),
-            ("«auctions/views/x.py:9»", 2, 2, ["«/lots/<n>/»"]),
+            ("«auctions/views/x.py:9»", 2, 2, ["/lots/<n>/"]),
         )
         self.assertEqual(len(result["walls"]), 1)
         self.assertEqual(result["rejected_forms"][0]["fields"], "name:required")

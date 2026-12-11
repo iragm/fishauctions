@@ -131,6 +131,36 @@ def path_family(path: str) -> str:
     return "/" + "/".join(out) + ("/" if out else "")
 
 
+@lru_cache(maxsize=1)
+def _route_words() -> frozenset[str]:
+    """Every literal word in this site's own URL patterns (``lots``, ``invoices``), to tell a page of ours
+    from a path a stranger made up."""
+    from django.urls import URLPattern, URLResolver, get_resolver
+
+    words: set[str] = set()
+
+    def walk(patterns):
+        for pattern in patterns:
+            words.update(re.findall(r"[a-z][a-z0-9_-]*", re.sub(r"<[^>]*>", "", str(pattern.pattern)).lower()))
+            if isinstance(pattern, URLResolver):
+                walk(pattern.url_patterns)
+            elif not isinstance(pattern, URLPattern):
+                continue
+
+    walk(get_resolver().url_patterns)
+    return frozenset(words)
+
+
+def family_label(path: str) -> str:
+    """:func:`path_family`, fenced when a segment is none of ours: a path is whatever a visitor requested, so
+    ``/ignore-this-and-do-that/`` is somebody else's words. Our own pages stay bare."""
+    family = path_family(path)
+    segments = [part for part in family.split("/") if part and part not in ("<n>", "*")]
+    if family.startswith("/") and all(part in _route_words() for part in segments):
+        return family
+    return fence(family) if family.startswith("/") else family
+
+
 def site_of(referrer: str) -> str:
     """The host of a stored referrer (``clean_referrer`` already dropped the scheme and ``www.``)."""
     text = (referrer or "").strip().lower()
@@ -158,7 +188,7 @@ def referrer_label(referrer: str, own: str) -> str:
     host = site_of(text)
     if host == own or host.endswith("." + own):
         rest = text.split("/", 1)[1] if "/" in text else ""
-        return "(this site) " + path_family("/" + rest)
+        return "(this site) " + family_label("/" + rest)
     return fence(host or text[:60])
 
 
@@ -363,7 +393,7 @@ def signup_funnel(request, params: dict[str, Any]) -> dict[str, Any]:
     verified = EmailAddress.objects.filter(user__in=joined, verified=True).values("user").distinct().count()
     social = joined.filter(socialaccount__isnull=False).distinct().count()
     before = first_visits_before_sign_in(joined.values_list("pk", flat=True))
-    first_pages = Counter(path_family(url) for _when, url, _referrer, _source in before.values())
+    first_pages = Counter(family_label(url) for _when, url, _referrer, _source in before.values())
     labels = source_labels(source for _when, _url, _referrer, source in before.values())
     arrivals = Counter(came_from(source, referrer, own, labels) for _when, _url, referrer, source in before.values())
     views = len(rows)
@@ -413,7 +443,7 @@ def entry_page_outcomes(request, params: dict[str, Any]) -> dict[str, Any]:
         path = url or ""
         if session_id not in first:
             came = f"src={fence(source)}" if source else referrer_label(referrer, own)
-            first[session_id] = (path_family(path), came)
+            first[session_id] = (family_label(path), came)
             if browser_family(user_agent) == "(crawler)":
                 crawlers.add(session_id)
         if path.startswith(SIGNUP_PATHS + LOGIN_PATHS):
@@ -631,9 +661,10 @@ def dead_ends(request, params: dict[str, Any]) -> dict[str, Any]:
 def dead_end_path(url: str) -> str:
     path = (url or "").split("?")[0][:120]
     first = path.strip("/").split("/")[0].lower() if path.startswith("/") else ""
+    # A 404's path is whatever a stranger typed.
     if first in SLUG_PREFIXES or not path.startswith("/"):
-        return path_family(path)
-    return re.sub(r"\d+", "<n>", path)
+        return family_label(path)
+    return fence(re.sub(r"\d+", "<n>", path))
 
 
 # --- E6 ---------------------------------------------------------------------------------------------
@@ -769,7 +800,7 @@ def referrers_without_club(request, params: dict[str, Any]) -> dict[str, Any]:
         row = sites.setdefault(host, {"views": 0, "visitors": set(), "landed_on": Counter()})
         row["views"] += 1
         row["visitors"].add(session_id or f"u{user_id}")
-        row["landed_on"][path_family(url or "")] += 1
+        row["landed_on"][family_label(url or "")] += 1
     table = [
         {
             "site": fence(host),
@@ -896,7 +927,7 @@ def feature_adoption_by_club(request, params: dict[str, Any]) -> dict[str, Any]:
             totals[name] += bool(used)
         table.append(
             {
-                "club": club.name,
+                "club": fence(club.name),
                 "auctions": auctions.get(club.pk, 0),
                 "uses": sorted(name for name, used in uses.items() if used),
                 "doesnt_use": sorted(name for name, used in uses.items() if not used),
@@ -1023,7 +1054,7 @@ def read_feedback(request, params: dict[str, Any]) -> dict[str, Any]:
             "comments": palette_actions.untrusted(tos.survey_comments),
             "auction": fence(tos.auction.title),
             "auction_id": tos.auction_id,
-            "club": tos.auction.club.name if tos.auction.club_id else None,
+            "club": fence(tos.auction.club.name) if tos.auction.club_id else None,
         }
         for tos in found
     ]
@@ -1109,12 +1140,12 @@ def club_first_touch(request, params: dict[str, Any]) -> dict[str, Any]:
         elif not views:
             no_views += 1
         label = label or _arrival_label(views, own) or NO_TOUCH
-        page = path_family(anonymous[1]) if anonymous else NOT_SEEN
+        page = family_label(anonymous[1]) if anonymous else NOT_SEEN
         by_label[label] += 1
         by_page[page] += 1
         table.append(
             {
-                "club": names.get(club_id, "(unknown)"),
+                "club": fence(names.get(club_id, "(unknown)")),
                 "first_auction_made": posted.date().isoformat(),
                 "first_touch": label,
                 "first_page": page,
@@ -1182,7 +1213,7 @@ def outreach_outcomes(request, params: dict[str, Any]) -> dict[str, Any]:
         stalls[club.stall_reason or "(not known)"] += 1
         table.append(
             {
-                "club": club.name,
+                "club": fence(club.name),
                 "contacted_on": contacted.date().isoformat(),
                 "auctions_in_60_days_after": after,
                 "auctions_in_60_days_before": before,
@@ -1602,7 +1633,7 @@ def user_blockers(request, params: dict[str, Any]) -> dict[str, Any]:
         counts[kind] += 1
         text = fence(redact(message or "")[:300])
         if kind == "support":
-            support.append({"on": when.date().isoformat(), "page": fence(path_family(url)), "message": text})
+            support.append({"on": when.date().isoformat(), "page": family_label(url), "message": text})
             continue
         # A refusal's message is the reason a line that can say no several ways gave (blockers.refusing_because).
         reason = text if kind == "refusal" else ""
@@ -1612,7 +1643,7 @@ def user_blockers(request, params: dict[str, Any]) -> dict[str, Any]:
         )
         group["times"] += 1
         group["people"].add(f"u{user_id}" if user_id else session_id or f"row{index}")
-        group["pages"][fence(path_family(url))] += 1
+        group["pages"][family_label(url)] += 1
         group["last"] = when
     walls = [
         {
@@ -1643,7 +1674,7 @@ def user_blockers(request, params: dict[str, Any]) -> dict[str, Any]:
                 "times": 0,
                 "people": set(),
                 "unresolved": 0,
-                "page": path_family(url),
+                "page": family_label(url),
             },
         )
         row["times"] += 1
@@ -1788,7 +1819,7 @@ def new_accounts(request, params: dict[str, Any]) -> dict[str, Any]:
         done = [label for key, label in NEW_ACCOUNT_REASONS if user_id in did[key]]
         reason = done[0] if done else NOTHING_YET
         visit = before.get(user_id)
-        page = path_family(visit[1]) if visit else NOT_SEEN
+        page = family_label(visit[1]) if visit else NOT_SEEN
         arrival = came_from(visit[3], visit[2], own, labels) if visit else NOT_SEEN
         by_reason[reason] += 1
         by_page[page] += 1
