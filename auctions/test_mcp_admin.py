@@ -1230,6 +1230,34 @@ class SpeciesUpkeepTests(AdminEndpointCase):
                 response = self.rpc("tools/call", {"name": action.name, "arguments": {}}, key=self.owner_key, url=url)
                 self.assertIn("error", json.loads(response.content), action.name)
 
+    def test_a_common_name_is_taken_off_one_species_by_proposal(self):
+        from auctions.models import SpeciesCommonName, SpeciesSearchCache
+
+        self.tropheus.common_name = "Tetra"
+        self.tropheus.save()
+        SpeciesCommonName.objects.create(species=self.tropheus, name="Tetra", source="manual")
+        SpeciesCommonName.objects.create(species=self.tropheus, name="Duboisi", source="manual")
+        SpeciesCommonName.objects.create(species=self.chindongo, name="Tetra", source="manual")
+        SpeciesSearchCache.objects.create(search_text="tetra", species=self.tropheus, source="llm")
+        arguments = {"species": self.tropheus.pk, "name": "Tetra"}
+        self.assertFalse(self.propose("forget_species_common_name", arguments)["isError"])
+        self.assertIn("«Tetra»", admin.describe_step("forget_species_common_name", arguments))
+        self.assertTrue(SpeciesCommonName.objects.filter(species=self.tropheus, name="Tetra").exists())
+        self.approve()
+        self.tropheus.refresh_from_db()
+        self.assertEqual(self.tropheus.common_name, "")
+        self.assertEqual(self.tropheus.scientific_name, "Tropheus duboisi")
+        kept = sorted(self.tropheus.common_names.values_list("name", flat=True))
+        self.assertEqual(kept, ["Duboisi", "White spotted cichlid"])
+        self.assertTrue(self.chindongo.common_names.filter(name="Tetra").exists())
+        self.assertFalse(SpeciesSearchCache.objects.filter(search_text="tetra", species=self.tropheus).exists())
+
+    def test_a_common_name_the_species_does_not_carry_is_refused_when_proposed(self):
+        result = self.propose("forget_species_common_name", {"species": self.tropheus.pk, "name": "Tetra"})
+        self.assertTrue(result["isError"])
+        self.assertIn("forget_species_common_name", [a.name for a in admin_species.APPROVAL_ONLY])
+        self.assertIn("forget_species_common_name", self.listed()["propose_change"]["description"])
+
     def test_every_section_reads_without_writing(self):
         for section in admin_species.SECTIONS:
             with self.subTest(section=section):
