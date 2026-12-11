@@ -1175,6 +1175,7 @@ class ClubSiteDomainsView(_SiteEditorMixin, View):
             domain.usable = club_mail.usable(domain)
             # The badge already says a domain isn't pointed here yet.
             domain.show_problem = "" if domain.problem.endswith("doesn't point here yet.") else domain.problem
+            domain.forget_note = club_domains.forget_note(domain)
             if not domain.usable and (club_domains.enabled() or domain.mail_only):
                 domain.steps = club_domains.steps(self.site, domain.hostname, domain.mail_only)
                 domain.steps_text = club_domains.steps_text(domain.hostname, domain.steps, domain.mail_only)

@@ -1812,12 +1812,49 @@ class DomainTests(_DomainCase):
         self.assertTrue(domain.is_primary)
         # Once proved, nobody else can have it.
         self.assertIn("Another club", club_domains.add(other, self.domain)[1])
-        self.assertFalse(club_domains.make_primary(club_domains.add(self.site, f"{_label()}.example")[0]))
+        self.assertFalse(club_domains.make_primary(club_domains.add(self.site, self.domain.removeprefix("www."))[0]))
         with override_settings(CLOUDFLARE_SAAS_API_TOKEN=""):
             self.assertIn("aren't set up", club_domains.add(self.site, f"{_label()}.example")[1])
-        for n in range(club_domains.MAX_DOMAINS):
-            club_domains.add(self.site, f"{_label()}.example")
-        self.assertIn("Remove one", club_domains.add(self.site, f"{_label()}.example")[1])
+        with mock.patch("auctions.club_mail.enabled", return_value=True):
+            for n in range(club_domains.MAX_DOMAINS):
+                club_domains.add(self.site, f"{_label()}.example", mail_only=True)
+            self.assertIn("Remove one", club_domains.add(self.site, f"{_label()}.example", mail_only=True)[1])
+
+    def test_a_club_gets_one_website_domain_and_its_www(self):
+        from auctions import club_domains
+
+        base = f"{_label()}.example"
+        self.assertFalse(club_domains.add(self.site, base)[1])
+        self.assertFalse(club_domains.add(self.site, f"www.{base}")[1])
+        self.assertIn("one website domain", club_domains.add(self.site, f"{_label()}.example")[1])
+        self.assertIn("one website domain", club_domains.add(self.site, f"www.{_label()}.example")[1])
+        self.assertEqual(self.site.domains.count(), 2)
+
+    def test_the_www_variant_may_come_first(self):
+        from auctions import club_domains
+
+        base = f"{_label()}.example"
+        self.assertFalse(club_domains.add(self.site, f"www.{base}")[1])
+        self.assertFalse(club_domains.add(self.site, base)[1])
+
+    def test_email_only_domains_do_not_count_against_the_limit(self):
+        from auctions import club_domains
+
+        self.assertFalse(club_domains.add(self.site, f"{_label()}.example")[1])
+        with mock.patch("auctions.club_mail.enabled", return_value=True):
+            self.assertFalse(club_domains.add(self.site, f"{_label()}.example", mail_only=True)[1])
+
+    def test_an_unconnected_domain_says_it_is_removed_after_a_month_once_a_day_old(self):
+        from datetime import timedelta
+
+        from auctions import club_domains
+
+        self.client.force_login(self.admin)
+        self.client.post(self.url, {"action": "add", "hostname": self.domain})
+        note = f"removed after {club_domains.FORGET_DAYS} days."
+        self.assertNotContains(self.client.get(self.url), note)
+        self.site.domains.update(created_on=timezone.now() - timedelta(hours=25))
+        self.assertContains(self.client.get(self.url), note)
 
     def test_only_settings_editors_reach_domains(self):
         self.client.force_login(self.member)
