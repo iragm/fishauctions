@@ -17,7 +17,7 @@ from django.utils.functional import cached_property
 from django.utils.html import format_html, format_html_join, strip_tags
 from django.utils.safestring import mark_safe
 
-from . import donations, logistics
+from . import logistics
 from .filters import buying_status
 from .helper_functions import static_html
 from .models import (
@@ -1496,7 +1496,6 @@ class DonationVendorHTMxTable(tables.Table):
     )
     last_contact = tables.Column(accessor="last_contact", verbose_name="Last contact", default="—")
     followup_due = tables.Column(accessor="followup_due", verbose_name="Follow-up", default="—")
-    contact = tables.Column(accessor="pk", verbose_name="Contact", orderable=False)
 
     #: Badge background per status.
     STATUS_BADGES = {
@@ -1514,11 +1513,6 @@ class DonationVendorHTMxTable(tables.Table):
         model = DonationVendor
         template_name = "tables/bootstrap_htmx.html"
         fields = ()
-
-    def __init__(self, *args, **kwargs):
-        # Counted once by the view rather than per row.
-        self.quota = kwargs.pop("quota", None)
-        super().__init__(*args, **kwargs)
 
     def render_name(self, value, record):
         """The vendor's name, under the icon for however they're reached: one shop icon on every row
@@ -1580,29 +1574,6 @@ class DonationVendorHTMxTable(tables.Table):
                 formatted,
             )
         return format_html("<span title='{}'>{}</span>", record.followup_due, formatted)
-
-    def render_contact(self, value, record):
-        """A button that opens the right dialog, or explains why the vendor can't be contacted.
-
-        Two dialogs: the email one for a vendor we can write to, and the dossier for a vendor whose own
-        form, phone or counter is where the asking happens.
-        """
-        reason = donations.contact_blocked_reason(record, self.quota)
-        if reason:
-            # The toast handler is delegated from club_donation_vendors.html, surviving htmx swaps.
-            return format_html(
-                "<button type='button' class='btn btn-sm btn-primary donation-contact-blocked' "
-                "data-reason='{}'><i class='bi bi-envelope-slash me-1'></i>Contact</button>",
-                reason,
-            )
-        off_site = record.contacted_off_site
-        return format_html(
-            "<button type='button' class='btn btn-sm btn-primary' hx-get='{}' "
-            "hx-target='#modals-here' hx-trigger='click'>"
-            "<i class='bi {} me-1'></i>Contact</button>",
-            reverse("club_donation_dossier" if off_site else "club_donation_contact", kwargs={"pk": record.pk}),
-            "bi-clipboard-check" if off_site else "bi-envelope",
-        )
 
 
 def natural_sort_key(text):

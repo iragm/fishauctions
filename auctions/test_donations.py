@@ -365,148 +365,6 @@ class IncomingStatusRulesTests(DonationTestMixin, TestCase):
 
 @isolated_cache("donations")
 @override_settings(**ROUTING_SETTINGS)
-class DraftingTests(DonationTestMixin, TestCase):
-    def setUp(self):
-        super().setUp()
-        self.provider = self.use_provider(
-            FakeProvider({"subject": "Donation request", "body": "Dear Pat,\n\nWould you donate?"})
-        )
-
-    def test_a_draft_comes_back_as_subject_and_body(self):
-        subject, body = donations.draft_request(self.vendor, context="They sell tanks")
-        self.assertEqual(subject, "Donation request")
-        self.assertIn("Dear Pat", body)
-
-    def test_the_prompt_carries_the_club_and_vendor_context(self):
-        donations.draft_request(self.vendor, context="They sold us tanks last year")
-        prompt = self.provider.calls[0]["messages"][0]["content"]
-        self.assertIn("Fishy Business", prompt)
-        self.assertIn("Pat Smith", prompt)
-        self.assertIn("501(c)(3) #12-3456789", prompt)
-        self.assertIn("1 Main St", prompt)
-        self.assertIn("They sold us tanks last year", prompt)
-
-    def test_a_long_last_email_is_truncated_before_it_is_sent(self):
-        donations.draft_request(self.vendor, last_email="word " * 5000)
-        prompt = self.provider.calls[0]["messages"][0]["content"]
-        self.assertIn("[truncated]", prompt)
-        self.assertLess(len(prompt), donations.LAST_EMAIL_LIMIT + donations.CONTEXT_LIMIT + 2000)
-
-    def test_an_off_contract_reply_is_rejected(self):
-        self.use_provider(FakeProvider({"subject": "Only a subject"}))
-        with self.assertRaises(LLMError):
-            donations.draft_request(self.vendor)
-
-    def test_the_daily_draft_budget_is_capped(self):
-        for _ in range(donations.MAX_DONATION_EMAILS_PER_DAY):
-            donations.draft_request(self.vendor)
-        with self.assertRaises(LLMError):
-            donations.draft_request(self.vendor)
-
-    def test_the_draft_and_summary_budgets_are_separate(self):
-        for _ in range(donations.MAX_DONATION_EMAILS_PER_DAY):
-            donations.draft_request(self.vendor)
-        # The incoming budget is untouched, so a reply arriving now is still summarized.
-        self.assertTrue(donations.check_rate_limit(self.club, "incoming"))
-
-    def test_a_draft_spends_the_clubs_daily_allowance(self):
-        """Nothing was sent, but the call was made and paid for."""
-        donations.draft_request(self.vendor)
-        self.assertEqual(donations.donation_email_quota(self.club).used, 1)
-
-    def test_a_draft_that_is_then_sent_is_only_counted_once(self):
-        donations.draft_request(self.vendor)
-        donations.send_request(self.vendor, subject="Hello", body="Please donate", user=self.admin)
-        self.assertEqual(donations.donation_email_quota(self.club).used, 1)
-
-    def test_a_failed_draft_still_counts(self):
-        """The tokens are spent by the time the model falls over."""
-        self.use_provider(FakeProvider(error=LLMError("model is down")))
-        with self.assertRaises(LLMError):
-            donations.draft_request(self.vendor)
-        self.assertEqual(donations.donation_email_quota(self.club).used, 1)
-
-    def test_a_site_with_no_model_configured_charges_nothing(self):
-        self.use_provider(FakeProvider(payload={"subject": "s", "body": "b"}, configured=False))
-        with self.assertRaises(LLMError):
-            donations.draft_request(self.vendor)
-        self.assertEqual(donations.donation_email_quota(self.club).used, 0)
-
-    def test_drafting_stops_once_the_day_is_spent_on_sending(self):
-        for index in range(donations.MAX_DONATION_EMAILS_PER_DAY):
-            DonationEmail.objects.create(
-                vendor=self.vendor,
-                direction=DonationEmail.DIRECTION_OUTGOING,
-                subject=f"Request {index}",
-                body="Please donate",
-            )
-        with self.assertRaises(LLMError) as caught:
-            donations.draft_request(self.vendor)
-        self.assertIn("limit", str(caught.exception))
-
-    def test_a_follow_up_to_our_own_email_is_prompted_as_a_nudge(self):
-        donations.draft_request(self.vendor, last_email="Our first request", last_email_is_outgoing=True)
-        prompt = self.provider.calls[0]["messages"][0]["content"]
-        self.assertIn("The last email the club sent this vendor", prompt)
-        self.assertIn("Our first request", prompt)
-
-    def test_a_reply_from_the_vendor_is_prompted_as_a_reply(self):
-        donations.draft_request(self.vendor, last_email="What did you have in mind?")
-        prompt = self.provider.calls[0]["messages"][0]["content"]
-        self.assertIn("Their last message to the club", prompt)
-
-    def test_the_three_kinds_of_email_are_told_apart(self):
-        self.assertEqual(donations.draft_mode(), donations.DRAFT_MODE_FIRST)
-        self.assertEqual(donations.draft_mode("   "), donations.DRAFT_MODE_FIRST)
-        self.assertEqual(donations.draft_mode("ours", last_email_is_outgoing=True), donations.DRAFT_MODE_FOLLOWUP)
-        self.assertEqual(donations.draft_mode("theirs"), donations.DRAFT_MODE_REPLY)
-
-    def test_a_reply_is_not_briefed_as_a_donation_request(self):
-        """A reply isn't briefed as a donation request: one first-approach system prompt for all three emails
-        made "sure, what's the next step?" come back as a fresh solicitation.
-        """
-        donations.draft_request(self.vendor, last_email="Sure, what's the next step?")
-        system = self.provider.calls[0]["system"]
-        self.assertIn("NOT a donation request", system)
-        self.assertIn("Answer what they actually asked", system)
-        self.assertNotIn("Make one clear, modest ask", system)
-        self.assertNotIn("what the business gets: their name in front of", system)
-
-    def test_a_first_approach_still_gets_the_pitch(self):
-        donations.draft_request(self.vendor)
-        system = self.provider.calls[0]["system"]
-        self.assertIn("Make one clear, modest ask", system)
-        self.assertIn("first approach", system)
-
-    def test_a_nudge_is_briefed_as_a_nudge(self):
-        donations.draft_request(self.vendor, last_email="Our first request", last_email_is_outgoing=True)
-        system = self.provider.calls[0]["system"]
-        self.assertIn("nudge, not a second pitch", system)
-        self.assertNotIn("Make one clear, modest ask", system)
-
-    def test_every_kind_keeps_the_contract_and_the_footer_rule(self):
-        """The shared contract and footer rule, per mode; the tax rule has its own test in SendingTests."""
-        for mode in (donations.DRAFT_MODE_FIRST, donations.DRAFT_MODE_FOLLOWUP, donations.DRAFT_MODE_REPLY):
-            system = donations.draft_system_prompt(mode)
-            with self.subTest(mode=mode):
-                self.assertIn('"subject"', system)
-                self.assertIn('"body"', system)
-                self.assertIn("unsubscribe line in the body", system)
-
-    def test_a_reply_may_put_the_address_in_the_body_and_a_first_approach_may_not(self):
-        """A vendor asking what happens next is answered in the body, not in the fine print."""
-        donations.draft_request(self.vendor, last_email="Sure, what's the next step?")
-        reply_prompt = self.provider.calls[0]["messages"][0]["content"]
-        self.assertIn("Put it in the body", reply_prompt)
-        self.assertIn("1 Main St", reply_prompt)
-
-        donations.draft_request(self.vendor)
-        first_prompt = self.provider.calls[1]["messages"][0]["content"]
-        self.assertIn("Do not repeat it in the body", first_prompt)
-
-
-@isolated_cache("donations")
-@override_settings(**ROUTING_SETTINGS)
 class SendingTests(DonationTestMixin, TestCase):
     def test_sending_records_an_outgoing_email_and_schedules_a_followup(self):
         donations.send_request(self.vendor, subject="Hello", body="Please donate", user=self.admin)
@@ -529,9 +387,29 @@ class SendingTests(DonationTestMixin, TestCase):
     def test_the_sent_message_carries_an_address_and_an_opt_out(self):
         donations.send_request(self.vendor, subject="Hello", body="Please donate", user=self.admin)
         email = DonationEmail.objects.get(vendor=self.vendor)
-        self.assertIn("1 Main St", email.body)
         self.assertIn(self.vendor.unsubscribe_url, email.body)
-        self.assertIn("Test Aquarium Society", email.body)
+        # The postal address is the writer's to put in a first email, not appended to every one.
+        self.assertNotIn("1 Main St", email.body)
+
+    def test_the_unsubscribe_link_is_a_club_setting(self):
+        self.club.donation_unsubscribe_link = False
+        self.club.save()
+        donations.send_request(self.vendor, subject="Hello", body="Please donate", user=self.admin)
+        email = DonationEmail.objects.get(vendor=self.vendor)
+        self.assertEqual(email.body.strip(), "Please donate")
+        self.assertNotIn(self.vendor.unsubscribe_url, email.body)
+
+    def test_a_club_with_no_address_still_cannot_send(self):
+        self.club.mailing_address = ""
+        self.club.save()
+        with self.assertRaises(donations.DonationSendError):
+            donations.send_request(self.vendor, subject="Hello", body="Please donate", user=self.admin)
+
+    def test_the_footer_is_cut_off_stored_mail_whichever_wording_it_has(self):
+        sent = donations.compose_email_text(self.vendor, "Please donate")
+        self.assertEqual(donations.strip_donation_footer(sent), "Please donate")
+        old = "Please donate\n---\nThis message is a donation request from:\nTest Club\n1 Main St\n"
+        self.assertEqual(donations.strip_donation_footer(old), "Please donate")
 
     def test_it_is_sent_from_the_vendors_own_tracked_address(self):
         donations.send_request(self.vendor, subject="Hello", body="Please donate", user=self.admin)
@@ -597,51 +475,10 @@ class SendingTests(DonationTestMixin, TestCase):
         self.assertIn("Test Aquarium Society", queued.from_email)
         self.assertIn(self.vendor.reply_to_address, queued.from_email)
 
-    def test_the_message_says_it_is_a_donation_request(self):
-        donations.send_request(self.vendor, subject="Hi", body="Please donate", user=self.admin)
-        email = DonationEmail.objects.get(vendor=self.vendor)
-        self.assertIn("This message is a donation request from:", email.body)
-        self.assertIn("Test Aquarium Society", email.body)
-
-    def test_a_club_named_in_its_own_address_is_not_named_twice(self):
-        """Most clubs type their name at the top of the address, and it read as a stutter."""
-        self.club.mailing_address = "Test Aquarium Society\n1 Main St\nSpringfield, IL 62701"
-        self.club.save()
-        self.vendor.refresh_from_db()
-        footer = donations.unsubscribe_footer(self.vendor)
-        self.assertEqual(footer.count("Test Aquarium Society"), 1)
-        self.assertIn("Test Aquarium Society\n1 Main St", footer)
-
-    def test_a_club_missing_from_its_own_address_is_still_named(self):
-        self.club.mailing_address = "1 Main St\nSpringfield, IL 62701"
-        self.club.save()
-        self.vendor.refresh_from_db()
-        footer = donations.unsubscribe_footer(self.vendor)
-        self.assertIn("Test Aquarium Society\n1 Main St", footer)
-
-    def test_the_draft_prompt_keeps_the_address_out_of_the_body(self):
-        """The draft prompt keeps the address out of the body, since it's already in the footer.
-
-        Only while nobody has asked: a vendor who wants to know what happens next is answered in the body.
-        """
-        for mode in (donations.DRAFT_MODE_FIRST, donations.DRAFT_MODE_FOLLOWUP):
-            with self.subTest(mode=mode):
-                self.assertIn("Do not put the club's mailing address in the body", donations.draft_system_prompt(mode))
-        prompt = donations.build_draft_prompt(self.vendor)
-        self.assertIn("Do not repeat it in the body", prompt)
-
-    def test_a_copied_request_still_carries_the_address_and_opt_out(self):
-        """Copy/paste mode has no postal-address gate, but the text it hands over still has both."""
+    def test_a_copied_request_still_carries_the_opt_out(self):
         donations.record_copied_request(self.vendor, subject="Hi", body="Please donate", user=self.admin)
         email = DonationEmail.objects.get(vendor=self.vendor)
-        self.assertIn("1 Main St", email.body)
         self.assertIn(self.vendor.unsubscribe_url, email.body)
-
-    def test_the_draft_prompt_forbids_claiming_tax_deductibility(self):
-        """In all three briefs: a rule that only covers the first email is not a rule."""
-        for mode in (donations.DRAFT_MODE_FIRST, donations.DRAFT_MODE_FOLLOWUP, donations.DRAFT_MODE_REPLY):
-            with self.subTest(mode=mode):
-                self.assertIn("tax deductible", donations.draft_system_prompt(mode))
 
     def test_sending_is_written_to_club_history(self):
         donations.send_request(self.vendor, subject="Hi", body="Please donate", user=self.admin)
@@ -855,88 +692,11 @@ class DonationViewAccessTests(DonationTestMixin, TestCase):
 
 @isolated_cache("donations")
 @override_settings(**ROUTING_SETTINGS)
-class ContactDialogTests(DonationTestMixin, TestCase):
-    def setUp(self):
-        super().setUp()
-        self.url = reverse("club_donation_contact", kwargs={"pk": self.vendor.pk})
-        self.provider = self.use_provider(
-            FakeProvider({"subject": "A donation for our spring auction", "body": "Dear Pat,\n\nWould you help?"})
-        )
-        self.client.force_login(self.admin)
-
-    def test_step_one_asks_for_context(self):
-        response = self.client.get(self.url)
-        self.assertEqual(response.status_code, 200)
-        self.assertContains(response, "better context, better results", status_code=200)
-
-    def test_generating_returns_an_editable_draft(self):
-        response = self.client.post(self.url, {"step": "generate", "context": "They sell tanks", "last_email": ""})
-        self.assertEqual(response.status_code, 200)
-        self.assertContains(response, "A donation for our spring auction")
-        self.assertContains(response, "Would you help?")
-
-    def test_the_typed_context_is_saved_on_the_vendor(self):
-        self.client.post(self.url, {"step": "generate", "context": "They sell tanks", "last_email": ""})
-        self.vendor.refresh_from_db()
-        self.assertEqual(self.vendor.context, "They sell tanks")
-
-    def test_sending_records_the_email_and_closes_the_dialog(self):
-        response = self.client.post(
-            self.url,
-            {"step": "send", "subject": "Hello", "body": "Please donate", "context": "", "last_email": ""},
-        )
-        self.assertEqual(response.status_code, 200)
-        self.assertTrue(DonationEmail.objects.filter(vendor=self.vendor).exists())
-        self.vendor.refresh_from_db()
-        self.assertEqual(self.vendor.status, DonationVendor.STATUS_EMAIL_SENT)
-
-    def test_a_model_failure_is_shown_rather_than_crashing(self):
-        self.use_provider(FakeProvider(error=LLMError("model is down")))
-        response = self.client.post(self.url, {"step": "generate", "context": "", "last_email": ""})
-        self.assertEqual(response.status_code, 200)
-        self.assertContains(response, "model is down")
-
-    def test_a_model_failure_keeps_the_context_that_was_typed(self):
-        """Making them retype what they told the model, because the model went down, is the worst of both."""
-        self.use_provider(FakeProvider(error=LLMError("model is down")))
-        response = self.client.post(
-            self.url,
-            {"step": "generate", "context": "They sold us tanks last year", "last_email": ""},
-        )
-        self.assertContains(response, "model is down")
-        self.assertContains(response, "They sold us tanks last year")
-
-    def test_an_unsubscribed_vendor_cannot_be_contacted(self):
-        donations.unsubscribe_vendor(self.vendor)
-        self.assertEqual(self.client.get(self.url).status_code, 403)
-
-    def test_an_outsider_cannot_open_the_dialog(self):
-        self.client.force_login(self.outsider)
-        self.assertEqual(self.client.get(self.url).status_code, 403)
-
-    def test_opening_the_dialog_costs_nothing(self):
-        """Only asking for a draft spends the allowance; looking at the form doesn't."""
-        self.client.get(self.url)
-        self.assertEqual(donations.donation_email_quota(self.club).used, 0)
-
-    def test_a_draft_the_admin_walks_away_from_is_still_counted(self):
-        """There is no Cancel button to press in a test: closing the modal posts nothing at all."""
-        self.client.post(self.url, {"step": "generate", "context": "", "last_email": ""})
-        self.assertEqual(donations.donation_email_quota(self.club).used, 1)
-        self.assertFalse(DonationEmail.objects.filter(vendor=self.vendor).exists())
-
-
-@isolated_cache("donations")
-@override_settings(**ROUTING_SETTINGS)
 class FollowUpEmailTests(DonationTestMixin, TestCase):
     """The second email to a vendor: what it is written from, and what it is called."""
 
     def setUp(self):
         super().setUp()
-        self.url = reverse("club_donation_contact", kwargs={"pk": self.vendor.pk})
-        self.provider = self.use_provider(
-            FakeProvider({"subject": "A brand new subject line", "body": "Dear Pat,\n\nAny thoughts?"})
-        )
         self.client.force_login(self.admin)
 
     def send_first_request(self):
@@ -953,63 +713,6 @@ class FollowUpEmailTests(DonationTestMixin, TestCase):
             body="What did you have in mind?",
             message_id=message_id,
         )[0]
-
-    def open_dialog(self):
-        return self.client.get(self.url)
-
-    def test_the_email_we_already_sent_prefills_the_last_email_box(self):
-        """The commonest follow-up of all: they never wrote back, so our own request is the context."""
-        self.send_first_request()
-        self.assertContains(self.open_dialog(), "Please donate")
-
-    def test_our_own_footer_is_not_fed_back_in(self):
-        self.send_first_request()
-        response = self.open_dialog()
-        self.assertNotContains(response, donations.FOOTER_MARKER)
-
-    def test_a_reply_from_the_vendor_wins_over_our_own_email(self):
-        self.send_first_request()
-        self.receive_reply()
-        response = self.open_dialog()
-        self.assertContains(response, "What did you have in mind?")
-        self.assertContains(response, "Their last message")
-
-    def test_the_box_says_which_way_the_last_email_went(self):
-        self.send_first_request()
-        response = self.open_dialog()
-        self.assertContains(response, "The last email you sent them")
-        self.assertContains(response, f'value="{DonationEmail.DIRECTION_OUTGOING}"')
-
-    def test_our_own_email_is_prompted_as_a_nudge_not_a_first_approach(self):
-        self.send_first_request()
-        self.client.post(
-            self.url,
-            {
-                "step": "generate",
-                "context": "",
-                "last_email": "Please donate",
-                "last_email_direction": DonationEmail.DIRECTION_OUTGOING,
-            },
-        )
-        prompt = self.provider.calls[0]["messages"][0]["content"]
-        self.assertIn("The last email the club sent this vendor", prompt)
-
-    def test_a_second_email_keeps_the_subject_of_the_first(self):
-        self.send_first_request()
-        response = self.client.post(self.url, {"step": "generate", "context": "", "last_email": "Please donate"})
-        self.assertContains(response, "RE: A donation for our spring auction")
-        self.assertNotContains(response, "A brand new subject line")
-
-    def test_a_reply_does_not_stack_up_re_prefixes(self):
-        self.send_first_request()
-        self.receive_reply()
-        response = self.client.post(self.url, {"step": "generate", "context": "", "last_email": "Anything?"})
-        self.assertContains(response, "RE: A donation for our spring auction")
-        self.assertNotContains(response, "RE: Re:")
-
-    def test_a_first_email_keeps_the_subject_the_model_wrote(self):
-        response = self.client.post(self.url, {"step": "generate", "context": "", "last_email": ""})
-        self.assertContains(response, "A brand new subject line")
 
     def test_a_follow_up_is_threaded_onto_the_vendors_own_message(self):
         from post_office.models import Email
@@ -1291,176 +994,6 @@ class DonationPermissionHelpTextTests(DonationTestMixin, TestCase):
 
         form = ClubEmailSettingsForm(instance=self.club, show_email_routing=False)
         self.assertNotIn("donation_email_member", form.fields)
-
-
-@isolated_cache("donations")
-@override_settings(**ROUTING_SETTINGS)
-class DailyEmailLimitTests(DonationTestMixin, TestCase):
-    """The cap on donation emails a club may send in one day."""
-
-    def fill_the_day(self, count=None):
-        """Record *count* outgoing emails today without going through the sending path."""
-        count = donations.MAX_DONATION_EMAILS_PER_DAY if count is None else count
-        for index in range(count):
-            DonationEmail.objects.create(
-                vendor=self.vendor,
-                direction=DonationEmail.DIRECTION_OUTGOING,
-                subject=f"Request {index}",
-                body="Please donate",
-            )
-
-    def test_the_quota_counts_what_went_out_today(self):
-        self.fill_the_day(3)
-        quota = donations.donation_email_quota(self.club)
-        self.assertEqual(quota.used, 3)
-        self.assertEqual(quota.remaining, donations.MAX_DONATION_EMAILS_PER_DAY - 3)
-        self.assertFalse(quota.exhausted)
-
-    def test_yesterdays_emails_do_not_count(self):
-        self.fill_the_day()
-        DonationEmail.objects.update(date=timezone.now() - datetime.timedelta(days=1))
-        self.assertEqual(donations.donation_email_quota(self.club).used, 0)
-
-    def test_incoming_replies_do_not_count(self):
-        DonationEmail.objects.create(
-            vendor=self.vendor, direction=DonationEmail.DIRECTION_INCOMING, subject="Re:", body="Sure"
-        )
-        self.assertEqual(donations.donation_email_quota(self.club).used, 0)
-
-    def test_another_clubs_emails_do_not_count(self):
-        other_club = Club.objects.create(name="Other Club", enable_donation_tracking=True)
-        other_vendor = DonationVendor.objects.create(club=other_club, name="Elsewhere", email="e@example.com")
-        DonationEmail.objects.create(
-            vendor=other_vendor, direction=DonationEmail.DIRECTION_OUTGOING, subject="Hi", body="Please"
-        )
-        self.assertEqual(donations.donation_email_quota(self.club).used, 0)
-
-    def test_sending_past_the_limit_is_refused(self):
-        self.fill_the_day()
-        with self.assertRaises(donations.DonationSendError) as caught:
-            donations.send_request(self.vendor, subject="Hi", body="Please donate", user=self.admin)
-        self.assertIn("limit", str(caught.exception))
-        self.assertEqual(
-            DonationEmail.objects.filter(direction=DonationEmail.DIRECTION_OUTGOING).count(),
-            donations.MAX_DONATION_EMAILS_PER_DAY,
-        )
-
-    def test_copy_paste_mode_is_held_to_the_same_limit(self):
-        """Copying a request out is still asking a vendor for something, so it counts."""
-        self.club.donation_email_mode = Club.DONATION_EMAIL_MODE_COPY
-        self.club.save()
-        self.vendor.refresh_from_db()
-        self.fill_the_day()
-        with self.assertRaises(donations.DonationSendError):
-            donations.record_copied_request(self.vendor, subject="Hi", body="Please donate", user=self.admin)
-
-    def test_the_contact_dialog_closes_itself_instead_of_offering_a_send(self):
-        self.fill_the_day()
-        self.client.force_login(self.admin)
-        response = self.client.get(reverse("club_donation_contact", kwargs={"pk": self.vendor.pk}))
-        self.assertEqual(response.status_code, 200)
-        self.assertContains(response, "limit")
-        self.assertNotContains(response, 'hx-vals=\'{"step": "send"}\'')
-
-    def test_the_dialog_will_not_send_even_when_posted_to_directly(self):
-        self.fill_the_day()
-        self.client.force_login(self.admin)
-        response = self.client.post(
-            reverse("club_donation_contact", kwargs={"pk": self.vendor.pk}),
-            {"step": "send", "subject": "Hello", "body": "Please donate", "context": "", "last_email": ""},
-        )
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(
-            DonationEmail.objects.filter(direction=DonationEmail.DIRECTION_OUTGOING).count(),
-            donations.MAX_DONATION_EMAILS_PER_DAY,
-        )
-
-    def test_the_table_button_says_when_the_limit_lifts(self):
-        self.fill_the_day()
-        self.client.force_login(self.admin)
-        response = self.client.get(reverse("club_donation_vendors", kwargs={"slug": self.club.slug}))
-        self.assertContains(response, "donation-contact-blocked")
-        self.assertContains(response, "Try again")
-
-    def test_the_vendor_page_shows_how_much_is_left(self):
-        self.fill_the_day(4)
-        self.client.force_login(self.admin)
-        response = self.client.get(reverse("club_donation_vendors", kwargs={"slug": self.club.slug}))
-        # From this site: what somebody sends from their own mailbox isn't on the bar, nor counted.
-        self.assertContains(response, "Donation emails from this site today")
-        self.assertContains(response, f"4 of {donations.MAX_DONATION_EMAILS_PER_DAY}")
-
-    def test_a_blocked_vendor_still_says_what_is_wrong_with_the_vendor(self):
-        """Both kinds of "no" exist at once; the one about this vendor is the more useful."""
-        self.fill_the_day()
-        self.vendor.email = ""
-        self.vendor.save()
-        self.assertEqual(donations.contact_blocked_reason(self.vendor), "Add an email address for this vendor first")
-
-    def test_the_bar_never_runs_past_its_track(self):
-        self.fill_the_day(donations.MAX_DONATION_EMAILS_PER_DAY + 10)
-        quota = donations.donation_email_quota(self.club)
-        self.assertEqual(quota.percent_used, 100)
-        self.assertEqual(quota.remaining, 0)
-
-
-@isolated_cache("donations")
-@override_settings(**ROUTING_SETTINGS)
-class ReviewStepButtonsTests(DonationTestMixin, TestCase):
-    """The buttons on the drafted-email step, which is where an email is actually committed."""
-
-    def setUp(self):
-        super().setUp()
-        self.url = reverse("club_donation_contact", kwargs={"pk": self.vendor.pk})
-        self.client.force_login(self.admin)
-        self.use_provider(FakeProvider({"subject": "A donation for our auction", "body": "Dear Pat,"}))
-
-    def review(self):
-        return self.client.post(self.url, {"step": "generate", "context": "", "last_email": ""})
-
-    def test_a_club_that_sends_from_here_gets_a_send_button(self):
-        response = self.review()
-        self.assertContains(response, 'hx-vals=\'{"step": "send"}\'')
-        self.assertContains(response, "Send")
-
-    def test_a_copy_paste_club_gets_a_record_button_instead(self):
-        self.club.donation_email_mode = Club.DONATION_EMAIL_MODE_COPY
-        self.club.save()
-        response = self.review()
-        self.assertContains(response, 'hx-vals=\'{"step": "send"}\'')
-        self.assertContains(response, "Copy &amp; record")
-
-    def test_there_is_no_separate_copy_button_or_rewrite(self):
-        """One way to commit an email, in either mode: send it, or copy-and-record it."""
-        for mode in (Club.DONATION_EMAIL_MODE_ROUTED, Club.DONATION_EMAIL_MODE_COPY):
-            self.club.donation_email_mode = mode
-            self.club.save()
-            response = self.review()
-            self.assertNotContains(response, "Copy to clipboard", msg_prefix=mode)
-            self.assertNotContains(response, "Rewrite", msg_prefix=mode)
-            self.assertNotContains(response, 'hx-vals=\'{"step": "generate"}\'', msg_prefix=mode)
-
-    def test_the_footer_is_not_clipped_out_of_a_scrollable_modal(self):
-        """The buttons are in a <form> inside .modal-content, which Bootstrap alone hides.
-
-        See the .modal-dialog-scrollable rule in auction_site.css: without it a long email crops the footer.
-        """
-        response = self.review()
-        self.assertContains(response, "modal-dialog-scrollable")
-        self.assertContains(response, '<div class="modal-footer flex-wrap">')
-
-    def test_a_step_that_makes_no_sense_keeps_what_was_typed(self):
-        response = self.client.post(self.url, {"context": "They sell tanks", "last_email": ""})
-        self.assertEqual(response.status_code, 200)
-        self.assertContains(response, "They sell tanks")
-
-    def test_an_edited_email_is_what_gets_recorded(self):
-        self.client.post(
-            self.url,
-            {"step": "send", "subject": "Hello", "body": "Please donate a tank", "context": "", "last_email": ""},
-        )
-        email = DonationEmail.objects.get(vendor=self.vendor)
-        self.assertIn("Please donate a tank", email.body)
 
 
 @isolated_cache("donations")
@@ -1888,12 +1421,6 @@ class DonationSkillTests(DonationTestMixin, TestCase):
         self.assertIn("pending", result["error"])
         self.assertIn("do_not_contact", result["error"])
 
-    def test_the_list_says_whats_left_of_todays_allowance(self):
-        donations.send_request(self.vendor, subject="Hi", body="Please donate", user=self.admin)
-        result = self._run("list_donation_vendors")
-        self.assertEqual(result["emails_sent_today"], 1)
-        self.assertEqual(result["emails_left_today"], donations.MAX_DONATION_EMAILS_PER_DAY - 1)
-
     def test_a_vendors_last_reply_rides_on_their_row_fenced(self):
         email = donations.record_incoming(
             self.vendor, sender=self.vendor.email, recipients="x@y.z", subject="Re: hello", body="Sure, we can help"
@@ -1957,7 +1484,6 @@ class DonationSkillTests(DonationTestMixin, TestCase):
     def test_adding_a_vendor_sends_nothing(self):
         self._run("add_donation_vendor", {"name": "Corner Pet Shop", "email": "shop@example.com"})
         self.assertEqual(DonationEmail.objects.count(), 0)
-        self.assertEqual(self._run("list_donation_vendors")["emails_sent_today"], 0)
 
     def test_a_vendor_can_be_added_as_somebody_who_already_donated(self):
         result = self._run("add_donation_vendor", {"name": "Old Friend", "status": "donated"})
@@ -1977,16 +1503,6 @@ class DonationSkillTests(DonationTestMixin, TestCase):
         self.assertTrue(vendor.unsubscribed)
         self.assertEqual(vendor.status, DonationVendor.STATUS_DO_NOT_CONTACT)
         self.assertFalse(vendor.can_be_contacted)
-
-    def test_there_is_no_way_to_add_more_than_one_at_a_time(self):
-        """No CSV and no list: the point of the feature is that it is not a mailing tool. A spreadsheet is
-        one confirmed write a row, which is friction on purpose.
-        """
-        action = palette_actions.get_action("add_donation_vendor")
-        for spelling in ("vendors", "csv", "rows", "file", "list", "names", "emails"):
-            self.assertFalse(action.accepts(spelling), spelling)
-        result = self._run("add_donation_vendor", {"vendors": "a, b, c"})
-        self.assertIn("error", result)
 
     # --- updating ------------------------------------------------------------
 
@@ -2034,7 +1550,6 @@ class DonationSkillTests(DonationTestMixin, TestCase):
         self.assertEqual(email.sent_by, self.admin)
         # The caller wrote the message; the site wrote the rest, and cannot be talked out of it.
         self.assertIn("Would you donate a gift card?", email.body)
-        self.assertIn("1 Main St", email.body)
         self.assertIn(self.vendor.unsubscribe_url, email.body)
         self.assertEqual(email.sender, self.vendor.reply_to_address)
         self.vendor.refresh_from_db()
@@ -2066,20 +1581,6 @@ class DonationSkillTests(DonationTestMixin, TestCase):
         result = self._run("contact_donation_vendor", {"vendor": "Fishy", "subject": "Hi", "body": "Please donate"})
         self.assertIn("email address", result["error"])
         self.assertEqual(DonationEmail.objects.count(), 0)
-
-    def test_an_agent_draws_on_the_same_daily_allowance_as_the_website(self):
-        """One allowance, not one each: the cap is what keeps this from being a mailing tool, and it is
-        counted off the stored messages rather than off who asked.
-        """
-        for index in range(donations.MAX_DONATION_EMAILS_PER_DAY):
-            vendor = DonationVendor.objects.create(
-                club=self.club, name=f"Shop {index}", email=f"shop{index}@example.com"
-            )
-            donations.send_request(vendor, subject="Hi", body="Please donate", user=self.admin)
-        result = self._run("contact_donation_vendor", {"vendor": "Fishy", "subject": "Hi", "body": "Please donate"})
-        self.assertIn("limit", result["error"])
-        self.assertFalse(DonationEmail.objects.filter(vendor=self.vendor).exists())
-        self.assertEqual(self._run("list_donation_vendors")["emails_left_today"], 0)
 
     def test_half_a_message_is_a_question_not_an_empty_email(self):
         for params in ({"subject": "Hi"}, {"body": "Please donate"}):
@@ -2125,9 +1626,6 @@ class WebformVendorTests(DonationTestMixin, TestCase):
             contact_method=DonationVendor.CONTACT_WEBFORM,
             contact_url="https://bigbox.example/donations",
         )
-
-    def dossier_url(self, vendor=None):
-        return reverse("club_donation_dossier", kwargs={"pk": (vendor or self.chain).pk})
 
     # --- contactability ------------------------------------------------------
 
@@ -2175,29 +1673,6 @@ class WebformVendorTests(DonationTestMixin, TestCase):
 
     # --- the allowance -------------------------------------------------------
 
-    def test_a_form_submission_does_not_spend_the_email_allowance(self):
-        donations.record_offsite_contact(self.chain, note="A gift card", user=self.admin)
-        quota = donations.donation_email_quota(self.club)
-        self.assertEqual(quota.used, 0)
-        self.assertEqual(quota.remaining, donations.MAX_DONATION_EMAILS_PER_DAY)
-        # It is still recorded, and on the right channel.
-        row = DonationEmail.objects.get(vendor=self.chain)
-        self.assertEqual(row.channel, DonationEmail.CHANNEL_WEBFORM)
-        self.assertEqual(row.direction, DonationEmail.DIRECTION_OUTGOING)
-
-    def test_a_club_out_of_email_for_the_day_can_still_use_a_form(self):
-        for index in range(donations.MAX_DONATION_EMAILS_PER_DAY):
-            vendor = DonationVendor.objects.create(
-                club=self.club, name=f"Shop {index}", email=f"shop{index}@example.com"
-            )
-            donations.send_request(vendor, subject="Hi", body="Please donate", user=self.admin)
-        self.assertTrue(donations.donation_email_quota(self.club).exhausted)
-        self.assertEqual(donations.contact_blocked_reason(self.chain), "")
-        donations.record_offsite_contact(self.chain, user=self.admin)
-        self.assertTrue(DonationEmail.objects.filter(vendor=self.chain).exists())
-        # And the email vendors are still blocked, so the cap didn't leak.
-        self.assertIn("limit", donations.contact_blocked_reason(self.vendor))
-
     def test_recording_it_starts_the_same_clock_a_send_does(self):
         donations.record_offsite_contact(self.chain, note="A gift card", user=self.admin)
         self.chain.refresh_from_db()
@@ -2216,15 +1691,11 @@ class WebformVendorTests(DonationTestMixin, TestCase):
         self.assertEqual(DonationEmail.objects.count(), 0)
 
     def test_an_email_vendor_cannot_be_filed_as_an_off_site_contact(self):
-        """The dossier dialog is reachable by URL for any vendor. Recording an email vendor there
-        would spend the daily allowance on a row that reads as a sent message with no message in it.
+        """Recording an email vendor as off-site would leave a row that reads as a sent message with no
+        message in it.
         """
         with self.assertRaises(donations.DonationSendError):
             donations.record_offsite_contact(self.vendor, note="I called them", user=self.admin)
-        self.assertEqual(DonationEmail.objects.count(), 0)
-        response = self.client.post(self.dossier_url(self.vendor), {"note": "I called them"})
-        self.assertEqual(response.status_code, 200)
-        self.assertContains(response, "sends itself")
         self.assertEqual(DonationEmail.objects.count(), 0)
 
     # --- the dossier ---------------------------------------------------------
@@ -2245,15 +1716,6 @@ class WebformVendorTests(DonationTestMixin, TestCase):
         self.assertEqual(response.status_code, 200)
         for field in ("donation_tax_id", "donation_tax_status", "donation_contact_name", "donation_phone"):
             self.assertContains(response, field)
-
-    def test_donation_staff_without_club_settings_cannot_edit_the_dossier(self):
-        staff = User.objects.create_user(username="don_only", password="pw", email="d@example.com")
-        ClubMember.objects.create(club=self.club, user=staff, permission_manage_donations=True)
-        self.client.force_login(staff)
-        url = reverse("club_donation_settings", kwargs={"slug": self.club.slug})
-        self.assertEqual(self.client.get(url).status_code, 403)
-        # They can still read it where they need it, on the vendor they are about to contact.
-        self.assertContains(self.client.get(self.dossier_url()), "12-3456789")
 
     def test_the_dossier_is_saved_from_the_settings_page(self):
         url = reverse("club_donation_settings", kwargs={"slug": self.club.slug})
@@ -2289,43 +1751,8 @@ class WebformVendorTests(DonationTestMixin, TestCase):
         # The club's own name when no separate legal name was given.
         self.assertEqual(rows["Organization"], self.club.name)
 
-    def test_the_name_on_the_form_is_the_person_filling_it_in(self):
-        """A form asks who is requesting, not who works at the vendor."""
-        self.club.donation_contact_name = ""
-        self.club.save()
-        self.admin.first_name, self.admin.last_name = "Sam", "Volunteer"
-        self.admin.save()
-        response = self.client.get(self.dossier_url())
-        self.assertContains(response, "Sam Volunteer")
-        self.assertEqual(dict(self.club.donation_dossier(asked_by=self.admin))["Contact name"], "Sam Volunteer")
-
     def test_a_name_the_club_pinned_still_wins(self):
         self.assertEqual(dict(self.club.donation_dossier(asked_by=self.admin))["Contact name"], "Pat Officer")
-
-    def test_the_vendors_own_contact_is_not_offered_to_a_form(self):
-        """Nothing on a donation form asks who works there; on the phone it is the first thing you say."""
-        self.chain.contact_name = "Community Team"
-        self.chain.save()
-        self.assertNotContains(self.client.get(self.dossier_url()), "Ask for")
-        self.chain.contact_method = DonationVendor.CONTACT_PHONE
-        self.chain.save()
-        response = self.client.get(self.dossier_url())
-        self.assertContains(response, "Ask for")
-        self.assertContains(response, "Community Team")
-
-    def test_a_club_with_no_tracked_address_is_told_what_it_costs(self):
-        """No alias to hand over means their reply lands in somebody's own inbox and never arrives here."""
-        self.club.donation_email_mode = Club.DONATION_EMAIL_MODE_COPY
-        self.club.save()
-        response = self.client.get(self.dossier_url())
-        self.assertNotContains(response, self.chain.reply_to_address)
-        self.assertContains(response, "no tracked")
-        self.assertContains(response, "by hand")
-
-    def test_a_routed_club_is_handed_the_address_and_not_the_warning(self):
-        response = self.client.get(self.dossier_url())
-        self.assertContains(response, self.chain.reply_to_address)
-        self.assertNotContains(response, "no tracked")
 
     def test_the_status_no_longer_claims_every_request_was_an_email(self):
         """A form submission and a phone call set the same status a send does."""
@@ -2389,42 +1816,6 @@ class WebformVendorTests(DonationTestMixin, TestCase):
         self.club.donation_website = "https://tas.example"
         self.club.save()
         self.assertIn("Website", dict(self.club.donation_dossier()))
-
-    def test_the_dialog_offers_their_form_and_our_answers(self):
-        response = self.client.get(self.dossier_url())
-        self.assertEqual(response.status_code, 200)
-        self.assertContains(response, "https://bigbox.example/donations")
-        self.assertContains(response, "12-3456789")
-        self.assertContains(response, "dossier-copy")
-        self.assertContains(response, "Mark contacted")
-
-    def test_the_address_they_are_given_is_the_vendors_own(self):
-        """Not a member's inbox: the alias is what brings their answer back onto this row."""
-        response = self.client.get(self.dossier_url())
-        self.assertContains(response, self.chain.reply_to_address)
-
-    def test_a_copy_paste_club_is_not_offered_an_address_that_tracks_nothing(self):
-        self.club.donation_email_mode = Club.DONATION_EMAIL_MODE_COPY
-        self.club.save()
-        response = self.client.get(self.dossier_url())
-        self.assertNotContains(response, self.chain.reply_to_address)
-
-    def test_marking_it_contacted_records_it(self):
-        response = self.client.post(self.dossier_url(), {"note": "Asked for a gift card"})
-        self.assertEqual(response.status_code, 200)
-        row = DonationEmail.objects.get(vendor=self.chain)
-        self.assertIn("Asked for a gift card", row.body)
-        self.assertEqual(row.channel, DonationEmail.CHANNEL_WEBFORM)
-
-    def test_the_contact_button_opens_the_dialog_that_fits(self):
-        response = self.client.get(reverse("club_donation_vendors", kwargs={"slug": self.club.slug}))
-        self.assertContains(response, self.dossier_url())
-        self.assertContains(response, reverse("club_donation_contact", kwargs={"pk": self.vendor.pk}))
-
-    def test_an_outsider_cannot_read_the_clubs_dossier(self):
-        self.client.force_login(self.outsider)
-        self.assertEqual(self.client.get(self.dossier_url()).status_code, 403)
-        self.assertEqual(self.client.post(self.dossier_url(), {}).status_code, 403)
 
     # --- a reply changes how they're contacted from then on ------------------
 
@@ -2582,7 +1973,7 @@ class WebformSkillTests(DonationTestMixin, TestCase):
         result = self._run("describe_donation_vendor", {"vendor": "Big Box"})
         asks = result["what_their_form_asks_for"]
         self.assertEqual(asks["Tax ID"], "12-3456789")
-        self.assertEqual(asks["Email for their reply"], self.chain.reply_to_address)
+        self.assertNotIn("Email for their reply", asks)
         self.assertEqual(result["contact_url"], "https://bigbox.example/donations")
         self.assertIn("not from this site", result["summary"])
 
@@ -2595,14 +1986,6 @@ class WebformSkillTests(DonationTestMixin, TestCase):
         self.assertIn("record_donation_contact", result["error"])
         self.assertEqual(result["their_form"], "https://bigbox.example/donations")
         self.assertEqual(DonationEmail.objects.count(), 0)
-
-    def test_recording_it_costs_nothing_at_the_mailbox(self):
-        result = self._run("record_donation_contact", {"vendor": "Big Box", "note": "Asked for a gift card"})
-        self.assertTrue(result["ok"], result)
-        self.assertEqual(result["emails_sent_today"], 0)
-        self.assertEqual(result["emails_left_today"], donations.MAX_DONATION_EMAILS_PER_DAY)
-        row = DonationEmail.objects.get(vendor=self.chain)
-        self.assertIn("Asked for a gift card", row.body)
 
     def test_recording_an_email_vendor_points_at_the_tool_that_does_both(self):
         result = self._run("record_donation_contact", {"vendor": "Fishy"})
@@ -2645,21 +2028,6 @@ class OwnMailboxTests(DonationTestMixin, TestCase):
         self.assertLess(abs((first - second).total_seconds()), 1, f"{first} is not {second}")
 
     # --- the allowance -------------------------------------------------------
-
-    def test_mail_in_your_own_mailbox_spends_none_of_the_allowance(self):
-        result = self._record(direction="sent", subject="Our raffle", body="Would you donate?", message_id="m1")
-        self.assertTrue(result["ok"], result)
-        self.assertEqual(DonationEmail.objects.get(vendor=self.vendor).channel, DonationEmail.CHANNEL_OWN_EMAIL)
-        self.assertEqual(donations.donation_email_quota(self.club).used, 0)
-        self.assertEqual(self._run("list_donation_vendors")["emails_sent_today"], 0)
-
-    def test_a_club_out_of_email_for_the_day_still_records_its_own(self):
-        for index in range(donations.MAX_DONATION_EMAILS_PER_DAY):
-            vendor = DonationVendor.objects.create(club=self.club, name=f"Shop {index}", email=f"s{index}@example.com")
-            donations.send_request(vendor, subject="Hi", body="Please donate", user=self.admin)
-        self.assertTrue(donations.donation_email_quota(self.club).exhausted)
-        result = self._record(direction="sent", body="Would you donate?")
-        self.assertTrue(result["ok"], result)
 
     def test_nothing_is_sent_and_no_model_of_ours_reads_it(self):
         from post_office.models import Email as QueuedEmail
@@ -2874,8 +2242,20 @@ class OwnMailboxTests(DonationTestMixin, TestCase):
     def test_describing_a_vendor_hands_over_the_footer_every_email_ends_with(self):
         footer = self._run("describe_donation_vendor", {"vendor": "Fishy"})["email_footer"]
         self.assertEqual(footer, donations.unsubscribe_footer(self.vendor).strip())
-        self.assertIn("1 Main St", footer)
         self.assertIn(self.vendor.unsubscribe_url, footer)
+
+    def test_no_footer_when_the_club_turned_the_unsubscribe_link_off(self):
+        self.club.donation_unsubscribe_link = False
+        self.club.save()
+        self.assertIsNone(self._run("describe_donation_vendor", {"vendor": "Fishy"})["email_footer"])
+
+    def test_describing_a_vendor_hands_over_the_address_and_tax_id_for_a_first_email(self):
+        self.club.donation_tax_id = "12-3456789"
+        self.club.save()
+        result = self._run("describe_donation_vendor", {"vendor": "Fishy"})
+        self.assertEqual(result["club_tax_id"], "12-3456789")
+        self.assertIn("1 Main St", result["club_mailing_address"])
+        self.assertIn("first email", result["about_the_address_and_tax_id"])
 
     def test_there_is_no_footer_for_a_vendor_nobody_may_email(self):
         donations.unsubscribe_vendor(self.vendor)
@@ -3012,3 +2392,113 @@ class OwnMailboxTests(DonationTestMixin, TestCase):
     def test_the_tools_that_send_or_record_name_this_one(self):
         self.assertIn("record_donation_email", palette_actions.get_action("contact_donation_vendor").description)
         self.assertIn("record_donation_email", self._run("record_donation_contact", {"vendor": "Fishy"})["error"])
+
+
+@isolated_cache("donations")
+@override_settings(**ROUTING_SETTINGS)
+class SpreadsheetTests(DonationTestMixin, TestCase):
+    """The vendor list as a spreadsheet: import a CSV, and no Contact button, quota or reply address on the page."""
+
+    def setUp(self):
+        super().setUp()
+        self.page = reverse("club_donation_vendors", kwargs={"slug": self.club.slug})
+        self.import_url = reverse("club_donation_vendor_import", kwargs={"slug": self.club.slug})
+        self.client.force_login(self.admin)
+
+    def post_csv(self, text, user=None):
+        from django.core.files.uploadedfile import SimpleUploadedFile
+
+        return self.client.post(self.import_url, {"file": SimpleUploadedFile("v.csv", text.encode())}, follow=True)
+
+    def test_the_page_has_an_import_button_and_no_contact_button_or_limit(self):
+        response = self.client.get(self.page)
+        self.assertContains(response, "Import CSV")
+        self.assertContains(response, "Add vendor")
+        self.assertNotContains(response, "Contact</button>")
+        self.assertNotContains(response, "progress-bar")
+
+    def test_the_panel_shows_no_reply_address_and_no_contact_button(self):
+        response = self.client.get(reverse("club_donation_vendor", kwargs={"pk": self.vendor.pk}))
+        self.assertNotContains(response, "Replies to")
+        self.assertNotContains(response, "bi-envelope me-1")
+
+    def test_a_csv_adds_vendors_with_the_model_columns(self):
+        csv_text = (
+            "name,contact name,email,contact_method,status,followup_due,context\n"
+            "Corner Pet Shop,Sam,sam@shop.example,email,interested,2031-05-04,Sells fish\n"
+            "Big Chain,,,webform,new,,\n"
+        )
+        response = self.post_csv(csv_text)
+        self.assertContains(response, "Added 1")
+        shop = DonationVendor.objects.get(club=self.club, name="Corner Pet Shop")
+        self.assertEqual(shop.contact_name, "Sam")
+        self.assertEqual(shop.status, DonationVendor.STATUS_INTERESTED)
+        self.assertEqual(timezone.localtime(shop.followup_due).date(), datetime.date(2031, 5, 4))
+        self.assertEqual(DonationEmail.objects.count(), 0)
+
+    def test_duplicates_by_name_or_email_are_skipped_and_counted(self):
+        csv_text = (
+            "name,email\n"
+            "fishy business,\n"
+            "Another Name,PAT@fishybusiness.example\n"
+            "New Shop,new@shop.example\n"
+            "New Shop,\n"
+        )
+        response = self.post_csv(csv_text)
+        self.assertContains(response, "Added 1, skipped 3")
+        self.assertEqual(DonationVendor.objects.filter(club=self.club).count(), 2)
+
+    def test_a_bad_row_is_reported_not_fatal(self):
+        response = self.post_csv("name,email\nGood Shop,good@shop.example\nBad Shop,not-an-email\n")
+        self.assertContains(response, "Added 1")
+        self.assertContains(response, "couldn")
+        self.assertFalse(DonationVendor.objects.filter(name="Bad Shop").exists())
+
+    def test_a_file_without_a_name_column_is_refused(self):
+        response = self.post_csv("email\nx@shop.example\n")
+        self.assertContains(response, "column called name")
+
+    def test_only_donation_staff_may_import(self):
+        self.client.force_login(self.outsider)
+        response = self.client.post(self.import_url, {})
+        self.assertEqual(response.status_code, 403)
+
+
+@isolated_cache("donations")
+@override_settings(**ROUTING_SETTINGS)
+class EveryFieldOverMCPTests(DonationTestMixin, TestCase):
+    def run_action(self, name, params):
+        request = RequestFactory().post("/")
+        request.user = self.admin
+        request.palette_page = {}
+        return palette_actions.run_action(request, name, params)
+
+    def test_every_field_including_the_next_due_date_can_be_edited(self):
+        result = self.run_action(
+            "update_donation_vendor",
+            {
+                "vendor": "Fishy",
+                "new_name": "Fishy Ltd",
+                "contact_name": "Lee",
+                "email": "lee@fishy.example",
+                "contact_method": "email",
+                "status": "interested",
+                "context": "Likes gift cards",
+                "followup_due": "2031-02-03",
+            },
+        )
+        self.assertTrue(result["ok"], result)
+        vendor = DonationVendor.objects.get(pk=self.vendor.pk)
+        self.assertEqual((vendor.name, vendor.contact_name, vendor.email), ("Fishy Ltd", "Lee", "lee@fishy.example"))
+        self.assertEqual(timezone.localtime(vendor.followup_due).date(), datetime.date(2031, 2, 3))
+
+    def test_a_field_can_be_cleared(self):
+        result = self.run_action("update_donation_vendor", {"vendor": "Fishy", "contact_name": ""})
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(DonationVendor.objects.get(pk=self.vendor.pk).contact_name, "")
+
+    def test_a_vendor_can_be_added_with_a_due_date(self):
+        result = self.run_action("add_donation_vendor", {"name": "Dated", "followup_due": "2031-02-03"})
+        self.assertTrue(result["ok"], result)
+        due = DonationVendor.objects.get(name="Dated").followup_due
+        self.assertEqual(timezone.localtime(due).date(), datetime.date(2031, 2, 3))

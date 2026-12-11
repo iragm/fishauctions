@@ -1517,8 +1517,7 @@ EXCLUDED: dict[str, str] = {
     # Donation modals needing a vendor or email; the two real pages are in the catalog.
     "club_donation_vendor": _API,
     "club_donation_vendor_create": _API,
-    "club_donation_contact": _API,
-    "club_donation_dossier": _API,
+    "club_donation_vendor_import": "POST-only, from the Import CSV button on the donation vendor list.",
     "club_donation_email": _API,
     "club_donation_vendor_delete": _ACTION_ONLY,
     "club_announcement_retract": (

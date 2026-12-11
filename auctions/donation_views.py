@@ -1,4 +1,4 @@
-"""Donation tracking views: the vendor table, the vendor panel, and the contact dialog.
+"""Donation tracking views: the vendor table, the vendor panel and the CSV import.
 
 Uses the same building blocks as ``views.py``: :class:`~auctions.views.ClubViewMixin`,
 :class:`~auctions.views.HTMxTableView` and the ``#modals-here`` modal machinery. The public
@@ -17,7 +17,7 @@ from django.core.exceptions import PermissionDenied
 from django.db import transaction
 from django.db.models import F, OuterRef, Subquery
 from django.http import Http404
-from django.shortcuts import get_object_or_404, render
+from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.utils import timezone
 from django.views import View
@@ -27,16 +27,12 @@ from rest_framework.response import Response
 from rest_framework.views import APIView as DRFAPIView
 
 from . import donations
-from .donations import DonationSendError
 from .email_routing import email_routing_enabled, resolve_donation_alias
 from .filters import DonationVendorFilter
 from .forms import (
     ClubDonationSettingsForm,
-    DonationContactForm,
-    DonationEmailEditForm,
     DonationVendorForm,
 )
-from .llm import LLMError, assist_enabled
 from .models import Club, ClubHistory, DonationEmail, DonationVendor
 from .tables import DonationVendorHTMxTable
 from .views import (
@@ -98,24 +94,18 @@ class ClubDonationVendorsView(LoginRequiredMixin, DonationPermissionMixin, HTMxT
         )
 
     def get_table_kwargs(self, **kwargs):
-        # Counted once for the page: every Contact button asks the same question.
-        kwargs = super().get_table_kwargs(**kwargs)
-        kwargs["quota"] = donations.donation_email_quota(self.club)
-        return kwargs
+        return super().get_table_kwargs(**kwargs)
 
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
         context["club"] = self.club
         context["can_send"] = self.club.sends_donation_email
-        context["assist_enabled"] = assist_enabled()
-        context["quota"] = donations.donation_email_quota(self.club)
         # Not self.get_queryset(): counting through the annotation would run the latest-reply
         # subquery per vendor.
         context["followup_due_count"] = DonationVendor.objects.filter(
             club=self.club, is_deleted=False, followup_due__lte=timezone.now()
         ).count()
-        # Sending is blocked without a postal address (donations.send_request); say so here rather
-        # than at the end of the dialog.
+        # Sending is blocked without a postal address (donations.send_request).
         context["needs_mailing_address"] = self.club.sends_donation_email and not self.club.can_send_email
         # The status menu is written by the header template, not crispy.
         selected_status = (self.request.GET.get("status") or "").strip()
@@ -150,7 +140,6 @@ class ClubDonationSettingsView(LoginRequiredMixin, ClubViewMixin, UpdateView):
         context = super().get_context_data(**kwargs)
         context["club"] = self.club
         context["routing_enabled"] = email_routing_enabled()
-        context["assist_enabled"] = assist_enabled()
         context["email_domain"] = settings.EMAIL_ROUTING_DOMAIN
         context["donation_contact"] = self.club.donation_email_recipient
         return context
@@ -204,19 +193,7 @@ class DonationVendorPanelView(LoginRequiredMixin, DonationPermissionMixin, View)
             "editing": editing or vendor is None,
             "emails": vendor.emails.all() if vendor else [],
             "modal_title": vendor.name if vendor else "Add vendor",
-            "can_send": self.club.sends_donation_email,
-            # Whichever dialog this vendor's method needs: the email one, or the dossier.
-            "contact_url": self._contact_dialog_url(vendor),
-            "cannot_contact_reason": donations.contact_blocked_reason(vendor) if vendor else "",
-            "reply_to_address": vendor.reply_to_address if vendor else "",
         }
-
-    @staticmethod
-    def _contact_dialog_url(vendor):
-        if not vendor:
-            return ""
-        route = "club_donation_dossier" if vendor.contacted_off_site else "club_donation_contact"
-        return reverse(route, kwargs={"pk": vendor.pk})
 
     def get(self, request, slug=None, pk=None):
         self._load(request, slug=slug, pk=pk)
@@ -258,6 +235,32 @@ class DonationVendorPanelView(LoginRequiredMixin, DonationPermissionMixin, View)
         return render(request, "auctions/donation_vendor_panel.html", self._context(request, form, editing=True))
 
 
+class DonationVendorImportView(LoginRequiredMixin, DonationPermissionMixin, View):
+    """Add vendors from an uploaded CSV, skipping the ones already listed, and say how many of each."""
+
+    def post(self, request, slug):
+        self.get_club(slug)
+        self.check_donation_permission()
+        upload = request.FILES.get("file")
+        back = redirect("club_donation_vendors", slug=self.club.slug)
+        if not upload:
+            messages.error(request, "Pick a CSV file to import.")
+            return back
+        result = donations.import_vendors_csv(self.club, upload.read(donations.IMPORT_MAX_BYTES + 1), user=request.user)
+        if result["added"] == 0 and result["problem"] and not result["skipped"] and not result["invalid"]:
+            messages.error(request, result["problem"])
+            return back
+        summary = f"Added {result['added']}, skipped {result['skipped']} already on the list"
+        if result["invalid"]:
+            first = ", ".join(f"row {number} ({reason})" for number, reason in result["invalid"][:3])
+            summary += f", and couldn't read {len(result['invalid'])}: {first}"
+        summary += "."
+        if result["problem"]:
+            summary += f" {result['problem']}"
+        messages.success(request, summary)
+        return back
+
+
 class DonationVendorDeleteView(LoginRequiredMixin, DonationPermissionMixin, View):
     """Soft-delete a vendor. Their email history goes with them from the club's view."""
 
@@ -274,238 +277,6 @@ class DonationVendorDeleteView(LoginRequiredMixin, DonationPermissionMixin, View
             applies_to="DONATIONS",
         )
         messages.success(request, f"{self.vendor.name} removed.")
-        return close_modal_response("reload-page")
-
-
-class DonationContactView(LoginRequiredMixin, DonationPermissionMixin, View):
-    """The write-an-email dialog, in three steps within one modal.
-
-    ``GET`` is step 1 (context and last email), ``POST step=generate`` step 2 (the editable draft), and
-    ``POST step=send`` commits.
-    """
-
-    def _load(self, request, pk):
-        self.vendor = get_object_or_404(DonationVendor.objects.select_related("club"), pk=pk, is_deleted=False)
-        self.club = self.vendor.club
-        self.check_donation_permission()
-        if not self.vendor.can_be_contacted:
-            raise PermissionDenied(self.vendor.cannot_contact_reason)
-        self.quota = donations.donation_email_quota(self.club)
-
-    def _previous_email(self):
-        """The last message in this conversation, in either direction: their reply is something to answer, and
-        our own unanswered request is something to nudge about.
-        """
-        return self.vendor.emails.first()
-
-    def _last_email_initial(self, previous):
-        """Prefill for the 'last email' box: the previous message, without our own footer."""
-        if not previous:
-            return {"last_email": "", "last_email_direction": ""}
-        return {
-            "last_email": donations.strip_donation_footer(previous.body),
-            "last_email_direction": previous.direction,
-        }
-
-    def _missing_address_context(self):
-        """The dialog replaced by "set your address first".
-
-        Composing needs the footer, and the footer needs a postal address (see
-        ``donations.MissingMailingAddress``), so this is refused before the admin writes anything
-        rather than after.
-        """
-        return {
-            "club": self.club,
-            "vendor": self.vendor,
-            "step": "no_address",
-            "modal_title": f"Contact {self.vendor.name}",
-            "error": "Your club needs a mailing address before it can send donation email.",
-            "settings_url": reverse("club_edit", kwargs={"slug": self.club.slug}),
-        }
-
-    def _blocked_context(self):
-        """The dialog replaced by "not today", when the daily allowance is gone."""
-        return {
-            "club": self.club,
-            "vendor": self.vendor,
-            "step": "blocked",
-            "modal_title": f"Contact {self.vendor.name}",
-            "error": self.quota.exhausted_message,
-            "quota": self.quota,
-        }
-
-    def _step_one_context(self, form):
-        return {
-            "club": self.club,
-            "vendor": self.vendor,
-            "form": form,
-            "step": "context",
-            "modal_title": f"Contact {self.vendor.name}",
-            "post_url": reverse("club_donation_contact", kwargs={"pk": self.vendor.pk}),
-            "assist_enabled": assist_enabled(),
-        }
-
-    def _step_two_context(self, form, error=""):
-        return {
-            "club": self.club,
-            "vendor": self.vendor,
-            "form": form,
-            "step": "review",
-            "modal_title": f"Contact {self.vendor.name}",
-            "post_url": reverse("club_donation_contact", kwargs={"pk": self.vendor.pk}),
-            "can_send": self.club.sends_donation_email,
-            "footer_preview": donations.unsubscribe_footer(self.vendor),
-            "error": error,
-        }
-
-    def get(self, request, pk):
-        self._load(request, pk)
-        if not self.club.can_send_email:
-            return render(request, "auctions/donation_contact_modal.html", self._missing_address_context())
-        if self.quota.exhausted:
-            return render(request, "auctions/donation_contact_modal.html", self._blocked_context())
-        form = DonationContactForm(
-            initial={
-                "context": self.vendor.context,
-                **self._last_email_initial(self._previous_email()),
-            }
-        )
-        return render(request, "auctions/donation_contact_modal.html", self._step_one_context(form))
-
-    def post(self, request, pk):
-        self._load(request, pk)
-        step = request.POST.get("step")
-        if not self.club.can_send_email:
-            return render(request, "auctions/donation_contact_modal.html", self._missing_address_context())
-        if self.quota.exhausted and step != "send":
-            # Nothing may be written past the limit, so don't offer a screen that ends in a refusal.
-            # Sending a draft already paid for is checked on the send itself (donations._check_daily_quota).
-            return render(request, "auctions/donation_contact_modal.html", self._blocked_context())
-        if step == "generate":
-            return self._generate(request)
-        if step == "send":
-            return self._send(request)
-        # No recognised step: land on the review screen with the draft intact, never a send nobody
-        # asked for.
-        form = DonationEmailEditForm(request.POST)
-        form.is_valid()
-        if form.is_bound and form.data.get("body"):
-            return render(request, "auctions/donation_contact_modal.html", self._step_two_context(form))
-        # Step 1 again, bound, so their typing is still on screen.
-        return render(
-            request, "auctions/donation_contact_modal.html", self._step_one_context(DonationContactForm(request.POST))
-        )
-
-    def _remember_context(self, context):
-        """Keep what the admin said about this vendor, so the next email doesn't start blank."""
-        if context.strip() and context.strip() != self.vendor.context.strip():
-            self.vendor.context = context.strip()
-            self.vendor.save(update_fields=["context"])
-
-    def _generate(self, request):
-        # Only reached from step 1, so a failure lands them there with their typing.
-        form = DonationContactForm(request.POST)
-        if not form.is_valid():
-            return render(request, "auctions/donation_contact_modal.html", self._step_one_context(form))
-        context = form.cleaned_data["context"]
-        last_email = form.cleaned_data["last_email"]
-        self._remember_context(context)
-        try:
-            subject, body = donations.draft_request(
-                self.vendor,
-                context=context,
-                last_email=last_email,
-                last_email_is_outgoing=form.cleaned_data["last_email_direction"] == DonationEmail.DIRECTION_OUTGOING,
-                user=request.user,
-            )
-        except LLMError as error:
-            step_one = self._step_one_context(form)
-            step_one["error"] = str(error)
-            return render(request, "auctions/donation_contact_modal.html", step_one)
-        previous = self._previous_email()
-        if previous:
-            # Anything after the first email belongs to the running thread, so it goes out as a reply.
-            subject = donations.followup_subject(previous.subject, subject) or subject
-        return render(
-            request,
-            "auctions/donation_contact_modal.html",
-            self._step_two_context(DonationEmailEditForm(initial={"subject": subject, "body": body})),
-        )
-
-    def _send(self, request):
-        form = DonationEmailEditForm(request.POST)
-        if not form.is_valid():
-            return render(request, "auctions/donation_contact_modal.html", self._step_two_context(form))
-        subject = form.cleaned_data["subject"]
-        body = form.cleaned_data["body"]
-        try:
-            if self.club.sends_donation_email:
-                donations.send_request(self.vendor, subject=subject, body=body, user=request.user)
-                toast = f"Donation request sent to {self.vendor.name}."
-            else:
-                donations.record_copied_request(self.vendor, subject=subject, body=body, user=request.user)
-                toast = f"Recorded a donation request for {self.vendor.name}."
-        except DonationSendError as error:
-            return render(request, "auctions/donation_contact_modal.html", self._step_two_context(form, str(error)))
-        messages.success(request, toast)
-        return close_modal_response("reload-page")
-
-
-class DonationDossierView(LoginRequiredMixin, DonationPermissionMixin, View):
-    """The Contact dialog for a vendor this site cannot write to: their own form, a phone call, a visit.
-
-    ``GET`` hands over the club's answers with a copy button each, plus a link to the vendor's form.
-    ``POST`` records that it was done (``donations.record_offsite_contact``), which costs nothing
-    against the daily email allowance -- a person filled the form in, on somebody else's website.
-    """
-
-    def _load(self, request, pk):
-        self.vendor = get_object_or_404(DonationVendor.objects.select_related("club"), pk=pk, is_deleted=False)
-        self.club = self.vendor.club
-        self.check_donation_permission()
-
-    def _context(self, error=""):
-        vendor = self.vendor
-        # The person at the keyboard answers "contact name" when the club hasn't pinned one: a form
-        # asks who is requesting, not who works at the vendor.
-        rows = list(self.club.donation_dossier(asked_by=self.request.user))
-        next_event = self.club.next_donation_event
-        if next_event:
-            rows.append(("Event", next_event))
-        # The vendor's own tracked address, not a member's: their answer then lands on this row, and
-        # the conversation moves to email by itself (``donations.adopt_replying_address``).
-        reply_to = vendor.reply_to_address if self.club.sends_donation_email else ""
-        if reply_to:
-            rows.append(("Email for their reply", reply_to))
-        if vendor.contact_name and vendor.contact_method != DonationVendor.CONTACT_WEBFORM:
-            # Who to ask for on the phone or at the counter. A form has no field for it.
-            rows.append(("Ask for", vendor.contact_name))
-        return {
-            "club": self.club,
-            "vendor": vendor,
-            "rows": rows,
-            "reply_to_address": reply_to,
-            "is_webform": vendor.contact_method == DonationVendor.CONTACT_WEBFORM,
-            "modal_title": f"Contact {vendor.name}",
-            "post_url": reverse("club_donation_dossier", kwargs={"pk": vendor.pk}),
-            "settings_url": reverse("club_donation_settings", kwargs={"slug": self.club.slug}),
-            "can_edit_settings": self.user_has_club_permission("permission_edit_club"),
-            "error": error,
-        }
-
-    def get(self, request, pk):
-        self._load(request, pk)
-        return render(request, "auctions/donation_dossier_modal.html", self._context())
-
-    def post(self, request, pk):
-        self._load(request, pk)
-        try:
-            donations.record_offsite_contact(
-                self.vendor, note=(request.POST.get("note") or "").strip(), user=request.user
-            )
-        except DonationSendError as error:
-            return render(request, "auctions/donation_dossier_modal.html", self._context(str(error)))
-        messages.success(request, f"Recorded a donation request to {self.vendor.name}.")
         return close_modal_response("reload-page")
 
 

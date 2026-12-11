@@ -6474,6 +6474,7 @@ class ClubDonationSettingsForm(forms.ModelForm):
             "donation_email_mode",
             "donation_followup_days",
             "donation_context",
+            "donation_unsubscribe_link",
             # The dossier, for vendors whose donation request form is on their own site.
             "donation_legal_name",
             "donation_tax_id",
@@ -6537,7 +6538,7 @@ class ClubDonationSettingsForm(forms.ModelForm):
         settings_link = reverse("club_edit", kwargs={"slug": club.slug}) if club and club.pk else ""
         if club and club.can_send_email:
             mailing_address_note = format_html(
-                '<p class="small">Mailing address, in the footer of every donation email: {} '
+                '<p class="small">Mailing address, put in your first email to each vendor: {} '
                 '<a href="{}">Change it in club settings</a></p>',
                 club.mailing_address_one_line,
                 settings_link,
@@ -6561,13 +6562,12 @@ class ClubDonationSettingsForm(forms.ModelForm):
             "donation_email_mode",
             "donation_followup_days",
             "donation_context",
+            "donation_unsubscribe_link",
             LiteralHTML(mailing_address_note),
             Fieldset(
                 "Your details, for their form",
                 HTML(
-                    '<p class="text-muted">Some vendors only take donation requests through a form on '
-                    "their own site. Fill these in once and the Contact button hands them to you with a "
-                    "copy button each, so you aren't hunting for your tax ID every time.</p>"
+                    '<p class="text-muted">The answers a vendor\'s request form asks for, kept once.</p>'
                 ),
                 "donation_legal_name",
                 "donation_tax_id",
@@ -6804,70 +6804,3 @@ class DonationVendorForm(forms.ModelForm):
         if commit:
             vendor.save()
         return vendor
-
-
-class DonationContactForm(forms.Form):
-    """Step one of the contact dialog: what the model should know before it writes."""
-
-    #: Directions a prefilled "last email" can have.
-    KNOWN_DIRECTIONS = (DonationEmail.DIRECTION_INCOMING, DonationEmail.DIRECTION_OUTGOING)
-
-    context = forms.CharField(
-        required=False,
-        widget=forms.Textarea(attrs={"rows": 4}),
-        label="Context",
-        help_text=(
-            "Information about what this vendor does, any history of donations, or relevant "
-            "information. This will be passed to the LLM; better context, better results."
-        ),
-    )
-    last_email = forms.CharField(
-        required=False,
-        widget=forms.Textarea(attrs={"rows": 6}),
-        label="Last email",
-        help_text="Paste their last message here if you've been emailing them outside this site.",
-    )
-    #: The prefilled message's direction: a reply to answer vs a request to nudge. Unknown means typed
-    #: by hand, never an error (the field is hidden).
-    last_email_direction = forms.CharField(required=False, widget=forms.HiddenInput())
-
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs)
-        # Label the box by where its text came from.
-        direction = self._direction()
-        if direction == DonationEmail.DIRECTION_INCOMING:
-            self.fields["last_email"].label = "Their last message"
-            self.fields["last_email"].help_text = "From this vendor's history. The email will reply to it."
-        elif direction == DonationEmail.DIRECTION_OUTGOING:
-            self.fields["last_email"].label = "The last email you sent them"
-            self.fields[
-                "last_email"
-            ].help_text = "From this vendor's history — they haven't replied. The email will follow it up."
-        add_bootstrap_classes(self)
-
-    def _direction(self):
-        source = self.data if self.is_bound else self.initial
-        value = (source.get("last_email_direction") or "").strip()
-        return value if value in self.KNOWN_DIRECTIONS else ""
-
-    def clean_last_email_direction(self):
-        return self._direction()
-
-
-class DonationEmailEditForm(forms.Form):
-    """Step two: the generated email, before it is sent or copied."""
-
-    subject = forms.CharField(max_length=200, widget=forms.TextInput())
-    # Seven rows keep the dialog's buttons on screen.
-    body = forms.CharField(widget=forms.Textarea(attrs={"rows": 7}))
-
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs)
-        add_bootstrap_classes(self)
-
-    def clean_body(self):
-        body = (self.cleaned_data.get("body") or "").strip()
-        if not body:
-            msg = "The email can't be empty"
-            raise forms.ValidationError(msg)
-        return body

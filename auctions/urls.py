@@ -1431,6 +1431,11 @@ urlpatterns = [
         name="club_donation_vendor_create",
     ),
     path(
+        "clubs/<slug:slug>/donations/import/",
+        donation_views.DonationVendorImportView.as_view(),
+        name="club_donation_vendor_import",
+    ),
+    path(
         "donations/vendor/<int:pk>/",
         donation_views.DonationVendorPanelView.as_view(),
         name="club_donation_vendor",
@@ -1439,16 +1444,6 @@ urlpatterns = [
         "donations/vendor/<int:pk>/delete/",
         donation_views.DonationVendorDeleteView.as_view(),
         name="club_donation_vendor_delete",
-    ),
-    path(
-        "donations/vendor/<int:pk>/contact/",
-        donation_views.DonationContactView.as_view(),
-        name="club_donation_contact",
-    ),
-    path(
-        "donations/vendor/<int:pk>/dossier/",
-        donation_views.DonationDossierView.as_view(),
-        name="club_donation_dossier",
     ),
     path(
         "donations/email/<int:pk>/",

@@ -7188,12 +7188,9 @@ def award_points(request, params: dict[str, Any]) -> dict[str, Any]:
 #   record_donation_contact    a request made on their own form, by phone or at the counter
 #   record_donation_email      a message in the caller's own mailbox, either way
 #
-# Adding a row sends nothing. What is rationed is contacting, and it already was:
-# ``donations.MAX_DONATION_EMAILS_PER_DAY`` a club a day, counted off the stored messages, so a call
-# here and the site's own dialog draw on one allowance. There is deliberately no bulk add and no
-# import -- a list of four hundred strangers is four hundred confirmed writes, and it buys nothing,
-# since this site's mailbox is what is bounded and not the address book. The caller's own mailbox is
-# not this site's to ration: ``record_donation_email`` files what went through it, and spends nothing.
+# Adding a row sends nothing. Nothing rations contacting either: the club's own staff and their
+# assistants write the mail. ``record_donation_email`` files what went out of the caller's own mailbox.
+# There is no bulk add here; the donation page's Import CSV button is the importer.
 
 
 def _donation_club_or_problem(request, params: dict[str, Any], key: str = "club"):
@@ -7253,24 +7250,12 @@ def _vendor_row(vendor, *, latest_reply=None) -> dict[str, Any]:
         "last_contact": vendor.last_contact.strftime("%Y-%m-%d") if vendor.last_contact else None,
         "followup_due": timezone.localtime(vendor.followup_due).strftime("%Y-%m-%d") if vendor.followup_due else None,
         "followup_overdue": bool(vendor.is_followup_due),
+        "website": vendor.website or None,
+        "last_donated_on": vendor.last_donated_on.isoformat() if vendor.last_donated_on else None,
+        "show_on_site": bool(vendor.show_on_site),
         "latest_reply": untrusted(latest_reply) if latest_reply else None,
         "can_be_contacted": bool(vendor.can_be_contacted),
         "cannot_contact_reason": vendor.cannot_contact_reason or None,
-    }
-
-
-def _quota_block(club) -> dict[str, Any]:
-    """What is left of the club's daily donation-email allowance. On every donation answer, because it is
-    what decides whether the next send is refused.
-    """
-    from . import donations
-
-    quota = donations.donation_email_quota(club)
-    return {
-        "emails_sent_today": quota.used,
-        "emails_left_today": quota.remaining,
-        "daily_email_limit": quota.limit,
-        "allowance_resets": quota.resets_in_words,
     }
 
 
@@ -7312,15 +7297,12 @@ def _dossier_block(club, vendor, asked_by=None) -> dict[str, Any]:
     """The club's answers to what a vendor's request form asks, for a vendor this site can't write to.
 
     ``Club.donation_dossier`` is the one list, shared with the dialog a person uses, so a tool and a
-    copy button can't disagree about the club's tax ID. The reply address is the vendor's own, which is
-    what turns a form submission into a tracked conversation.
+    copy button can't disagree about the club's tax ID.
     """
     rows = dict(club.donation_dossier(asked_by=asked_by))
     event = club.next_donation_event
     if event:
         rows["Event"] = event
-    if club.sends_donation_email and vendor.reply_to_address:
-        rows["Email for their reply"] = vendor.reply_to_address
     return rows
 
 
@@ -7328,15 +7310,15 @@ def _email_footer(vendor) -> str | None:
     """What an email to *vendor* written in the caller's own mailbox has to end with, or ``None`` when no
     email may be written to them.
 
-    ``donations.unsubscribe_footer``, the same text this site appends to its own: the club's postal
-    address and the vendor's unsubscribe link don't stop being owed because the mail went another way.
+    ``donations.unsubscribe_footer``, the same text this site appends to its own: the vendor's unsubscribe
+    link, when the club keeps it on, doesn't stop being owed because the mail went another way.
     """
     from . import donations
 
     if vendor.contacted_off_site or not vendor.can_be_contacted:
         return None
     try:
-        return donations.unsubscribe_footer(vendor).strip()
+        return donations.unsubscribe_footer(vendor).strip() or None
     except donations.MissingMailingAddress:
         return None
 
@@ -7397,7 +7379,6 @@ def list_donation_vendors(request, params: dict[str, Any]) -> dict[str, Any]:
         "count": total,
         "showing": len(page),
         "offset": offset,
-        **_quota_block(club),
         "summary": f"{total} of {club.name}'s donation vendors {label}.{_showing(total, limit, offset)}",
         "followups": _donation_followups(club),
         **_about(club=club),
@@ -7464,6 +7445,11 @@ def describe_donation_vendor(request, params: dict[str, Any]) -> dict[str, Any]:
         "club_sends_the_email": bool(club.sends_donation_email),
         "club_donation_context": club.donation_context.strip() or None,
         "club_mailing_address": club.mailing_address.strip() or None,
+        "club_tax_id": club.donation_tax_id.strip() or None,
+        "about_the_address_and_tax_id": (
+            "When you write an email to a vendor, put club_mailing_address and club_tax_id in it only in "
+            "the first email to them, or when they ask for them. Leave them out of follow-ups and replies."
+        ),
         "club_next_event": club.next_donation_event or None,
         "email_footer": _email_footer(vendor),
         # Only where it is the thing needed: for an email vendor it is a second copy of the club's
@@ -7471,7 +7457,6 @@ def describe_donation_vendor(request, params: dict[str, Any]) -> dict[str, Any]:
         "what_their_form_asks_for": (
             _dossier_block(club, vendor, asked_by=request.user) if vendor.contacted_off_site else None
         ),
-        **_quota_block(club),
         "summary": summary,
         "followups": _donation_followups(club),
         **_about(club=club),
@@ -7525,6 +7510,11 @@ def add_donation_vendor(request, params: dict[str, Any]) -> dict[str, Any]:
             "contact_url": _str(params, "contact_url") or _str(params, "url"),
             "status": status,
             "context": _str(params, "context") or _str(params, "notes"),
+            "website": _str(params, "website"),
+            "last_donated_on": _str(params, "last_donated_on"),
+            "show_on_site": ("true" if _flag(params, "show_on_site") else "false")
+            if _flag(params, "show_on_site") is not None
+            else "",
         },
     )
     if not form.is_valid():
@@ -7532,6 +7522,15 @@ def add_donation_vendor(request, params: dict[str, Any]) -> dict[str, Any]:
     # ``save(commit=False)`` already sets the club and starts the follow-up clock.
     vendor = form.save(commit=False)
     vendor.createdby = request.user
+    if _str(params, "followup_due"):
+        from datetime import datetime, time
+
+        from django.utils.dateparse import parse_date
+
+        day = parse_date(_str(params, "followup_due"))
+        if day is None:
+            return _error(f"I couldn't read “{_str(params, 'followup_due')}” as a date. Use YYYY-MM-DD.")
+        vendor.followup_due = timezone.make_aware(datetime.combine(day, time.min), timezone.get_current_timezone())
     vendor.save()
     ClubHistory.objects.create(
         club=club,
@@ -7572,11 +7571,16 @@ def update_donation_vendor(request, params: dict[str, Any]) -> dict[str, Any]:
     if problem:
         return problem
     changes: dict[str, Any] = {}
+
+    def given(*keys):
+        """The first of these keys the caller sent, even if blank: sending "" clears a field."""
+        return next((key for key in keys if params.get(key) is not None), None)
+
     for key in ("contact_name", "email"):
-        if _str(params, key):
+        if given(key):
             changes[key] = _str(params, key)
-    if _str(params, "contact_url") or _str(params, "url"):
-        changes["contact_url"] = _str(params, "contact_url") or _str(params, "url")
+    if given("contact_url", "url"):
+        changes["contact_url"] = _str(params, given("contact_url", "url"))
     if _str(params, "contact_method"):
         method = _contact_method(_str(params, "contact_method"))
         if method is None:
@@ -7589,18 +7593,18 @@ def update_donation_vendor(request, params: dict[str, Any]) -> dict[str, Any]:
         # Somebody went and found their form for a vendor with no address: the method has to follow, or
         # the answer sits on a row that still says it can't be contacted.
         changes["contact_method"] = DonationVendor.CONTACT_WEBFORM
-    if _str(params, "context") or _str(params, "notes"):
-        changes["context"] = _str(params, "context") or _str(params, "notes")
+    if given("context", "notes"):
+        changes["context"] = _str(params, given("context", "notes"))
     if _str(params, "new_name"):
         changes["name"] = _str(params, "new_name")
     if "website" in params:
         changes["website"] = _str(params, "website")
-    if _str(params, "last_donated_on"):
+    if "last_donated_on" in params:
         changes["last_donated_on"] = _str(params, "last_donated_on")
     if _flag(params, "show_on_site") is not None:
         changes["show_on_site"] = "true" if _flag(params, "show_on_site") else "false"
-    if _str(params, "followup_due") or _str(params, "date"):
-        changes["followup_due"] = _str(params, "followup_due") or _str(params, "date")
+    if given("followup_due", "date"):
+        changes["followup_due"] = _str(params, given("followup_due", "date"))
     if _str(params, "status"):
         status = _vendor_status(_str(params, "status"))
         if status is None:
@@ -7610,8 +7614,8 @@ def update_donation_vendor(request, params: dict[str, Any]) -> dict[str, Any]:
         return _error(f"{club.name} has no website to thank sponsors on.")
     if not changes:
         return _need(
-            f"What should I change about {vendor.name}? Their status, email, contact name, the notes on "
-            "them, or when to follow up."
+            f"What should I change about {vendor.name}? Any of their details: name, status, email, contact "
+            "name, how to contact them, the notes on them, website, last donation, or when to follow up."
         )
     if vendor.unsubscribed and ({"status", "email"} & set(changes)):
         # The form disables both fields for an unsubscribed vendor, so it would keep the old value and
@@ -7659,10 +7663,10 @@ def contact_donation_vendor(request, params: dict[str, Any]) -> dict[str, Any]:
     """Send a donation email the caller wrote, through ``donations.send_request`` -- or file it through
     ``donations.record_copied_request`` for a club that sends its own donation mail.
 
-    Those two add everything that isn't the message: the club's postal address, the unsubscribe link,
-    the per-vendor reply address that lands the answer back on this row, the follow-up clock, and the
-    daily allowance. Only the subject and body are the caller's, which is the part this site was
-    writing for itself before.
+    Those two add everything that isn't the message: the unsubscribe link (when the club keeps it on),
+    the per-vendor reply address that lands the answer back on this row, and the follow-up clock. The
+    postal address and tax ID are the caller's to put in a first email: describe_donation_vendor hands
+    them over.
     """
     from . import donations
     from .donations import DonationSendError
@@ -7690,9 +7694,8 @@ def contact_donation_vendor(request, params: dict[str, Any]) -> dict[str, Any]:
     body = _str(params, "body") or _str(params, "message")
     if not subject or not body:
         return _need(f"What should the email to {vendor.name} say? I need a subject line and a body.")
-    blocked = donations.contact_blocked_reason(vendor)
-    if blocked:
-        return _error(blocked)
+    if not vendor.can_be_contacted:
+        return _error(vendor.cannot_contact_reason or f"{vendor.name} can't be contacted.")
     try:
         if club.sends_donation_email:
             donations.send_request(vendor, subject=subject[:200], body=body, user=request.user)
@@ -7713,7 +7716,6 @@ def contact_donation_vendor(request, params: dict[str, Any]) -> dict[str, Any]:
         vendor=vendor.name,
         club=club.name,
         vendor_status=vendor.get_status_display(),
-        **_quota_block(club),
         followups=_donation_followups(club),
         **_about(club=club),
     )
@@ -7721,10 +7723,9 @@ def contact_donation_vendor(request, params: dict[str, Any]) -> dict[str, Any]:
 
 def record_donation_contact(request, params: dict[str, Any]) -> dict[str, Any]:
     """Write down a donation request that was made somewhere this site can't reach, through
-    ``donations.record_offsite_contact`` -- the body of the Mark contacted button on ``DonationDossierView``.
+    ``donations.record_offsite_contact`` -- what is written down after somebody fills in a vendor's own form.
 
-    Spends none of the daily email allowance: the person did the asking, on the vendor's own website or
-    over the phone, and no mail left here. It sets the same follow-up clock and status a send does, so a
+    The person did the asking, on the vendor's own website or over the phone, and no mail left here. It sets the same follow-up clock and status a send does, so a
     vendor asked through their form still comes up for a nudge.
     """
     from . import donations
@@ -7758,7 +7759,6 @@ def record_donation_contact(request, params: dict[str, Any]) -> dict[str, Any]:
         vendor=vendor.name,
         club=club.name,
         vendor_status=vendor.get_status_display(),
-        **_quota_block(club),
         followups=_donation_followups(club),
         **_about(club=club),
     )
@@ -7828,8 +7828,7 @@ def record_donation_email(request, params: dict[str, Any]) -> dict[str, Any]:
 
     For a club working its list from somebody's own email, with an assistant connected to that mailbox:
     this is the record a reply to the vendor's tracked alias, or a request sent from this site, would
-    have made by itself. Nothing is sent and no model of ours reads anything, so neither of the club's
-    daily allowances is spent.
+    have made by itself. Nothing is sent and no model of ours reads anything.
     """
     from . import donations
 
@@ -16104,9 +16103,9 @@ register(
             "them, and the emails to and from them with the newest first. This is what their "
             "last message actually said, which list_donation_vendors only summarizes in a line. "
             "It also returns the club's own donation details — its standing description, its "
-            "postal address, its next event, and whether this site sends the mail or the club "
-            "copies it out — and the email_footer that an email to them written in your own "
-            "mailbox has to end with. Club donation staff only."
+            "postal address and tax ID (for the first email only), its next event, and whether this "
+            "site sends the mail or the club copies it out — and the email_footer, if any, that an "
+            "email to them written in your own mailbox has to end with. Club donation staff only."
         ),
         params={
             "vendor": "string, required. The business name, their contact's name, or their email address.",
@@ -16126,7 +16125,8 @@ register(
         description=(
             "Put one business on a club's donation list: a shop to ask, or one that has already "
             "given something. Adding a row sends nothing — contact_donation_vendor does that. "
-            "One business a call; there is no import. Club donation staff only."
+            "One business a call; the donation page has an Import CSV button for a list. Club donation "
+            "staff only."
         ),
         params={
             "name": "string, required. The business name.",
@@ -16146,6 +16146,10 @@ register(
                 "it goes to whoever writes the email, so it is the difference between a good "
                 "request and a generic one."
             ),
+            "followup_due": "string, optional. YYYY-MM-DD, the day they first come up for a nudge. Default today.",
+            "website": "string, optional. Their website.",
+            "last_donated_on": "string, optional. YYYY-MM-DD of their latest donation.",
+            "show_on_site": "boolean, optional. Thank them on the club website's sponsors page.",
             "club": "string, optional. Club name. See my_context.",
         },
         danger=DANGER_CONFIRM,
@@ -16164,8 +16168,9 @@ register(
     Action(
         name="update_donation_vendor",
         description=(
-            "Change one donation vendor: their status, email, contact name, the notes on them, or "
-            "when to chase them again. Recording that a donation actually arrived is this — "
+            "Change any detail of one donation vendor: name, status, email, contact name, how to "
+            "contact them, the notes on them, website, last donation, or when to chase them next "
+            "(followup_due). Send an empty string to clear a field. Recording that a donation actually arrived is this — "
             "'received' is the one status nothing infers from an email, because somebody has to "
             "have the thing in their hands. Club donation staff only."
         ),
@@ -16211,8 +16216,7 @@ register(
             "Write down that somebody asked a donation vendor whose requests don't go by email — "
             "filled in the form on their own site, phoned them, or asked at the counter. This site "
             "can't do any of those, so this is the record that it happened: it moves the vendor to "
-            "'initial email sent' and starts the follow-up clock, and it spends none of the club's "
-            "daily email allowance. Club donation staff only."
+            "'initial email sent' and starts the follow-up clock. Club donation staff only."
         ),
         params={
             "vendor": "string, required. The business name, their contact's name, or their email address.",
@@ -16237,18 +16241,19 @@ register(
         open_world=True,
         description=(
             "Email one donation vendor a message you wrote, and record it against them. The site "
-            "adds the club's postal address, the unsubscribe link and a reply address that brings "
+            "adds the unsubscribe link (if the club keeps it on) and a reply address that brings "
             "their answer back onto their row. A club set up to send its own donation mail gets "
-            "the message filed to copy out instead of sent. Counts against the club's daily "
-            "donation-email allowance, which every donation read reports; an email sent from your "
-            "own mailbox is record_donation_email's, and spends none of it. Club donation staff only."
+            "the message filed to copy out instead of sent. Put the club's mailing address and tax "
+            "ID (describe_donation_vendor has both) in the first email to a vendor, or when they ask; "
+            "leave them out of later ones. An email sent from your own mailbox is "
+            "record_donation_email's. Club donation staff only."
         ),
         params={
             "vendor": "string, required. The business name, their contact's name, or their email address.",
             "subject": "string, required. The subject line.",
             "body": (
                 "string, required. The message as plain text, signed off from the club. No "
-                "unsubscribe line and no postal address: both are appended."
+                "unsubscribe line: it is appended."
             ),
             "club": "string, optional. Club name. See my_context.",
         },
@@ -16269,8 +16274,8 @@ register(
             "Record one email from your own mailbox against a donation vendor: one the club sent "
             "them, or their reply. This is how a club that writes to vendors from its own email, "
             "through a mail connector such as Gmail's, keeps the list current: it moves the vendor's "
-            "status and follow-up date the way mail through this site does, and it never counts "
-            "against the daily donation-email allowance, because nothing is sent from here. A "
+            "status and follow-up date the way mail through this site does; nothing is sent from "
+            "here. A "
             "message_id already on file is not recorded again. Club donation staff only."
         ),
         params={
@@ -17825,7 +17830,7 @@ _FIND_THE_FIELD = (
 )
 _DONATION_DESK = (
     "Chasing sponsors is a spreadsheet job done sitting down: the thread you are answering, the "
-    "status you are correcting and the daily allowance you are spending are all on the donations "
+    "status you are correcting are all on the donations "
     "page, and none of them fit in a one-line box. The email itself is worse -- it goes to a "
     "stranger in the club's name and somebody reads it before it leaves."
 )
@@ -18016,8 +18021,6 @@ SKILLS: dict[str, str] = {
     # The donation desk. One panel serves add and edit, so ``update_donation_vendor`` rides on the
     # same page as its twin.
     "DonationVendorPanelView": "add_donation_vendor",
-    "DonationContactView": "contact_donation_vendor",
-    "DonationDossierView": "record_donation_contact",
     "ClubDonationSettingsView": "update_club_setting",
     # The account pages. Password, email and social sign-in stay pages (allauth, verification email).
     "UserLocationUpdate": "update_contact_info",
@@ -18189,6 +18192,10 @@ NOT_A_SKILL: dict[str, str] = {
     "ClubSiteDialogView": (
         "The small forms behind edit mode's pencils on the club's own site; save_site_menu_link, "
         "save_site_officer and save_site_page change the same things for an agent."
+    ),
+    "DonationVendorImportView": (
+        "Takes a spreadsheet file from the computer it is on; an assistant adds vendors one at a time with "
+        "add_donation_vendor."
     ),
     "ClubSiteSponsorView": ("A sponsor typed in by hand; add_donation_vendor records a donor for an agent."),
     "ClubEventAutocomplete": _MACHINE,
