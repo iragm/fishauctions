@@ -190,7 +190,7 @@ iframe { max-width: 100%; }
 /* On this site's pages under /a/ and the auction.fish style, Bootstrap's coloured buttons, badges, alerts
    and text take the club's colours from club_sites.palette_css, each with text worked out to read on it. */
 .club-site-app { --bs-link-color: var(--site-link); --bs-link-hover-color: var(--site-link); --bs-link-color-rgb: var(--site-link-rgb); --bs-link-hover-color-rgb: var(--site-link-rgb); }
-.club-site-app .alert .btn { color: var(--bs-btn-color); text-decoration: none; }
+:is(.club-site-app, .theme-app) .alert .btn { color: var(--bs-btn-color); text-decoration: none; }
 
 .visually-hidden { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
 
