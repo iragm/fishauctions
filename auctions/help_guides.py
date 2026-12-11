@@ -521,12 +521,15 @@ class HelpContext:
 
     @cached_property
     def ai_duplicates(self) -> list[dict]:
-        """AI agents the reader has connected more than once, as ``{"name", "count"}``.
+        """AI agents the reader has connected more than once at the same endpoint, as ``{"name", "count"}``,
+        one entry per agent and endpoint.
 
-        Counts ``mcp.auth.connected_apps``' live connections by the client's name, not its row:
-        Claude's connector is one client however many times it's added, but a client that registers
-        itself each time (DCR) is a new row per connection. The admin endpoint is counted apart, so a
-        superuser's admin connector beside the ordinary one isn't a duplicate.
+        Counts ``mcp.auth.connected_apps``' connections that are still in use (a refresh token family that
+        refreshed lately: expired sign-ins, and the several tokens one grant rotates through, are not
+        extra connections), summed by the client's name, not its row: Claude's connector is one client
+        however many times it's added, but a client that registers itself each time (DCR) is a new row
+        per connection. The admin endpoint is counted apart, so a superuser's admin connector beside the
+        ordinary one isn't a duplicate, and its name carries ``(admin)``.
         """
         if not self.signed_in:
             return []
@@ -536,8 +539,12 @@ class HelpContext:
 
         counts = Counter()
         for app in connected_apps(self.user):
-            counts[(app["name"], app["admin"])] += app["connections"]
-        return [{"name": name, "count": count} for (name, _admin), count in counts.items() if count > 1]
+            counts[(app["name"], app["admin"])] += app["in_use"]
+        return [
+            {"name": f"{name} (admin)" if admin else name, "count": count}
+            for (name, admin), count in counts.items()
+            if count > 1
+        ]
 
     @cached_property
     def club_active_members(self) -> int:

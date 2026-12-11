@@ -337,6 +337,11 @@ def _for_admin(resource) -> bool:
     return any(is_admin_path(urlsplit(str(uri)).path) for uri in resource or [])
 
 
+#: A connection whose live refresh token is older than this has not refreshed lately, so it is not doing
+#: anything: a client that reconnected leaves its old grant behind, and that one is not a duplicate.
+IN_USE_DAYS = 7
+
+
 def connected_apps(user) -> list[dict]:
     """What ``user`` has signed in from, one row per application and endpoint, newest first.
 
@@ -344,7 +349,7 @@ def connected_apps(user) -> list[dict]:
     a refresh token family: rotation adds a row to the family and revokes the one before, so one
     connection holds one live refresh token however often it refreshes. Access tokens last an hour;
     one that has run out says nothing, because the next call refreshes it. ``live`` is a connection
-    that can still refresh (or an access token still good), and ``connections`` counts those. The
+    that can still refresh (or an access token still good), and ``connections`` counts those, and ``in_use`` the ones that refreshed within :data:`IN_USE_DAYS`. The
     admin endpoint is its own row: a connector to ``/mcp/admin/`` beside one to ``/mcp/`` is two
     connectors, not one twice. ``connected`` is the newest token, so roughly the last time it was used.
     """
@@ -355,6 +360,7 @@ def connected_apps(user) -> list[dict]:
 
     now = timezone.now()
     refresh_cutoff = now - datetime.timedelta(seconds=oauth2_settings.REFRESH_TOKEN_EXPIRE_SECONDS or 0)
+    in_use_cutoff = now - datetime.timedelta(days=IN_USE_DAYS)
     rows = {}
 
     def row_for(token):
@@ -369,6 +375,7 @@ def connected_apps(user) -> list[dict]:
                 "live": False,
                 "writes": False,
                 "connections": set(),
+                "in_use": set(),
                 "scope_from": None,
             },
         )
@@ -392,8 +399,11 @@ def connected_apps(user) -> list[dict]:
         if not oauth2_settings.REFRESH_TOKEN_EXPIRE_SECONDS or token.created > refresh_cutoff:
             row["live"] = True
             row["connections"].add(token.token_family or token.pk)
+            if token.created > in_use_cutoff:
+                row["in_use"].add(token.token_family or token.pk)
     for row in rows.values():
         row["connections"] = len(row["connections"])
+        row["in_use"] = len(row["in_use"])
         del row["scope_from"]
     return sorted(rows.values(), key=lambda row: row["connected"], reverse=True)
 
