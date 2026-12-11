@@ -53,7 +53,7 @@ from auctions.form_friction import (
     read_abandon_token,
 )
 from auctions.friction_models import BID_STAGE_ORDER
-from auctions.lot_feedback import FeedbackRefused, clean_source, set_feedback
+from auctions.lot_feedback import NEGATIVE_NEEDS_COMMENT, FeedbackRefused, clean_source, set_feedback
 from auctions.models import (
     AbandonedBid,
     Auction,
@@ -296,8 +296,9 @@ class Feedback(APIView):
                 rating=None if rating is None else int(rating),
                 text=data.get("text"),
             )
-        except FeedbackRefused as error:
-            return HttpResponse(str(error), status=400)
+        except FeedbackRefused:
+            # The only refusal; its fixed wording, never the exception's text.
+            return HttpResponse(NEGATIVE_NEEDS_COMMENT, status=400)
         return HttpResponse("Success")
 
 
