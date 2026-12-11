@@ -292,9 +292,62 @@ def private(value: Any) -> Any:
     return value
 
 
+#: A club name this short is more often a word in a sentence than a name.
+MIN_CLUB_NAME_CHARS = 5
+
+
+def club_names() -> list[str]:
+    """Every club's name and abbreviation, longest first, for :func:`fence_club_names`. Anybody who sets up a
+    club types these, and dozens of the shared reads put one in a sentence (``summary``, an error)."""
+    from auctions.models import Club
+
+    names = set()
+    for name, abbreviation in Club.objects.values_list("name", "abbreviation"):
+        for typed in (name, abbreviation):
+            typed = (typed or "").strip()
+            if len(typed) >= MIN_CLUB_NAME_CHARS:
+                names.add(typed)
+    return sorted(names, key=len, reverse=True)
+
+
+_FENCE_SPAN = re.compile(
+    f"{palette_actions.UNTRUSTED_MARK_OPEN}[^{palette_actions.UNTRUSTED_CLOSE}]*{palette_actions.UNTRUSTED_CLOSE}"
+)
+
+
+def fence_club_names(value: Any, names: list[str] | None = None) -> Any:
+    """``value`` with every club name in any string put inside the fence, outside text already fenced. The
+    shared resolvers say a club's name in prose and in a ``club`` field without one; on this endpoint a
+    stranger's club is somebody else's words too."""
+    if names is None:
+        names = club_names()
+    if not names:
+        return value
+    if isinstance(value, dict):
+        return {key: item if key == CLUB_CONTACT_KEY else fence_club_names(item, names) for key, item in value.items()}
+    if isinstance(value, list):
+        return [fence_club_names(item, names) for item in value]
+    if not isinstance(value, str) or not any(name in value for name in names):
+        return value
+    pattern = re.compile("|".join(re.escape(name) for name in names))
+
+    def fenced(text: str) -> str:
+        return pattern.sub(lambda found: palette_actions.untrusted_short(found.group(0)), text)
+
+    pieces, last = [], 0
+    for span in _FENCE_SPAN.finditer(value):
+        pieces += [fenced(value[last : span.start()]), span.group(0)]
+        last = span.end()
+    pieces.append(fenced(value[last:]))
+    return "".join(pieces)
+
+
 #: The one tool whose pictures leave this endpoint: the scans the owner's routine transcribes. Nothing
 #: can scrub a picture, so no other tool's do.
 PICTURE_TOOLS = frozenset({"read_waiting_page"})
+
+#: Tools whose own rows already fence what they name, or whose text is ours: ``read_source`` is our own code.
+CLUB_NAME_FENCE_SKIPPED = frozenset({"read_source"})
 
 
 def private_result(result: dict[str, Any], tool: str = "") -> dict[str, Any]:
@@ -306,6 +359,8 @@ def private_result(result: dict[str, Any], tool: str = "") -> dict[str, Any]:
     ]
     if isinstance(structured, dict):
         structured = _with_club_contact(tool, structured)
+        if tool not in CLUB_NAME_FENCE_SKIPPED:
+            structured = fence_club_names(structured)
         contacts = _club_contacts(tool, structured)
         structured = _restore_club_contacts(tool, private(structured), contacts)
         result = {**result, "structuredContent": structured}
@@ -462,7 +517,9 @@ def read_admin_page(request, params: dict[str, Any]) -> dict[str, Any]:
     text = redact(text)
     offset = max(0, _int(params, "offset", 0) or 0)
     chunk = text[offset : offset + PAGE_CHARS]
-    result = {"page": key, "characters": len(text), "text": chunk}
+    # Every dashboard is tables of what members typed (lot names, paths, searches, proposals), so a page is
+    # fenced whole, and the fence can't be closed from inside it.
+    result = {"page": key, "characters": len(text), "text": palette_actions.untrusted(chunk)}
     if view is None:
         result["url"] = path
     if offset + PAGE_CHARS < len(text):
@@ -826,7 +883,7 @@ def read_logs(request, params: dict[str, Any]) -> dict[str, Any]:
         # Whole groups, oldest dropped first: half a traceback is worse than one fewer.
         while len(parts) > 1 and sum(map(len, parts)) > LOG_CHARS:
             parts.pop()
-        return _ok(summary, log=name, text="".join(parts)[:LOG_CHARS])
+        return _ok(summary, log=name, text=palette_actions.untrusted("".join(parts)[:LOG_CHARS]))
     merged: list[tuple[str, str]] = []
     for target in targets:
         # Each log's newest ``count`` hold the newest ``count`` of them all, so memory stays bounded.
@@ -849,7 +906,11 @@ def read_logs(request, params: dict[str, Any]) -> dict[str, Any]:
         records.pop(0)
     body = "".join(records)[-LOG_CHARS:]
     label = "all logs" if name == "all" else f"{name}.log"
-    return _ok(f"{len(records)} record{'s' if len(records) != 1 else ''} from {label}.", log=name, text=body)
+    return _ok(
+        f"{len(records)} record{'s' if len(records) != 1 else ''} from {label}.",
+        log=name,
+        text=palette_actions.untrusted(body),
+    )
 
 
 def log_coverage() -> dict[str, Any]:
@@ -992,8 +1053,9 @@ def _kind_row(group: dict[str, Any]) -> dict[str, Any]:
     return {
         "fingerprint": group["fingerprint"],
         "log": group["log"],
-        "error": group["kind"],
-        **({"exception": group["exception"]} if group["exception"] else {}),
+        # The first line of a record often carries a path or a value a visitor chose.
+        "error": palette_actions.untrusted_short(group["kind"]),
+        **({"exception": palette_actions.untrusted_short(group["exception"])} if group["exception"] else {}),
         "times": group["times"],
         "last": group["last"],
     }
@@ -1117,7 +1179,7 @@ def _slow_requests() -> dict[str, Any]:
             continue
         total += 1
         seconds, status, method, path = float(found.group(1)), found.group(2), found.group(3), found.group(4)
-        key = f"{method} {_PATH_ID.sub('/<id>', path)[:120]}"
+        key = palette_actions.untrusted_short(f"{method} {_PATH_ID.sub('/<id>', path)[:120]}")
         row = paths.setdefault(key, {"request": key, "times": 0, "slowest_seconds": 0.0, "statuses": {}})
         row["times"] += 1
         row["slowest_seconds"] = max(row["slowest_seconds"], seconds)

@@ -147,7 +147,7 @@ class ClubTests(Helpers):
         invoice, _ = Invoice.objects.get_or_create(auctiontos_user=nobody, auction=self.online_auction)
         Invoice.objects.filter(pk=invoice.pk).update(opened=True)
         result = self.run_report("unclaimed_people")
-        row = next(row for row in result["clubs"] if row["club"] == "Typed-in club")
+        row = next(row for row in result["clubs"] if row["club"] == "«Typed-in club»")
         self.assertEqual((row["people"], row["opened_an_invoice_link"]), (1, 1))
         self.assertNotIn("elsewhere.test", json.dumps(result).lower())
 
@@ -191,7 +191,7 @@ class ClubTests(Helpers):
         Lot.objects.create(lot_name="plant", auction=loose, user=self.user_with_no_lots, quantity=1)
         result = self.run_report("seller_reach")
         row = next(row for row in result["sellers"] if row["user"] == self.user_with_no_lots.pk)
-        self.assertEqual(row["clubs"], ["Club one", "Club two"])
+        self.assertEqual(row["clubs"], ["«Club one»", "«Club two»"])
         self.assertEqual(row["club_less_auctions"], [loose.slug])
         self.assertNotIn("Unfiled swap", json.dumps(result))
         self.assertNotIn("no_lots", json.dumps(result))
@@ -206,7 +206,7 @@ class ClubTests(Helpers):
             date_end=timezone.now() - datetime.timedelta(days=2),
         )
         result = self.run_report("feature_adoption_by_club")
-        row = next(row for row in result["clubs"] if row["club"] == "BAP club")
+        row = next(row for row in result["clubs"] if row["club"] == "«BAP club»")
         self.assertIn("breeder_award_program", row["uses"])
         self.assertIn("square", row["doesnt_use"])
 
@@ -445,8 +445,8 @@ class AcquisitionTests(Helpers):
         self.club_with_first_auction("Silent club", self.user_who_does_not_join)
         result = self.run_report("club_first_touch")
         labels = {row["club"]: row["first_touch"] for row in result["per_club"]}
-        self.assertEqual(labels["Touch club"], PageView.SOURCE_LABELS["qr"])
-        self.assertEqual(labels["Silent club"], admin_reports.NO_TOUCH)
+        self.assertEqual(labels["«Touch club»"], PageView.SOURCE_LABELS["qr"])
+        self.assertEqual(labels["«Silent club»"], admin_reports.NO_TOUCH)
         self.assertEqual(result["clubs_whose_creator_has_no_page_views"], 1)
 
     def test_first_touch_falls_back_to_the_referrer_and_ignores_our_own_site(self):
@@ -455,7 +455,7 @@ class AcquisitionTests(Helpers):
         self.view("/", user=self.user_with_no_lots, referrer=f"{own}/lots/", minutes_ago=50)
         self.view("/", user=self.user_with_no_lots, referrer="reefclub.example/forum", minutes_ago=40)
         result = self.run_report("club_first_touch")
-        row = next(row for row in result["per_club"] if row["club"] == "Referred club")
+        row = next(row for row in result["per_club"] if row["club"] == "«Referred club»")
         self.assertEqual(row["first_touch"], "«reefclub.example»")
         self.assertNotIn(self.user_with_no_lots.username, json.dumps(result))
 
@@ -500,10 +500,10 @@ class AcquisitionTests(Helpers):
         self.assertEqual((result["contacted"], result["moved"], result["share_moved"]), (2, 1, 50))
         self.assertEqual(result["real_auctions_in_60_days_before_contact"], 1)
         rows = {row["club"]: row for row in result["per_club"]}
-        self.assertEqual(rows["Mover club"]["auctions_in_60_days_after"], 1)
-        self.assertEqual(rows["Tester club"]["auctions_in_60_days_after"], 0)
-        self.assertEqual(rows["Mover club"]["stage_now"], "new")
-        self.assertEqual(rows["Tester club"]["stage_now"], "(no health row)")
+        self.assertEqual(rows["«Mover club»"]["auctions_in_60_days_after"], 1)
+        self.assertEqual(rows["«Tester club»"]["auctions_in_60_days_after"], 0)
+        self.assertEqual(rows["«Mover club»"]["stage_now"], "new")
+        self.assertEqual(rows["«Tester club»"]["stage_now"], "(no health row)")
         self.assertNotIn("Too recent", rows)
 
     def test_tools_vs_retention_buckets(self):
@@ -654,7 +654,7 @@ class BeforeSignInTests(Helpers):
             date_end=timezone.now() + datetime.timedelta(days=6),
         )
         result = self.run_report("club_first_touch")
-        row = next(row for row in result["per_club"] if row["club"] == "Stitched club")
+        row = next(row for row in result["per_club"] if row["club"] == "«Stitched club»")
         self.assertEqual((row["first_touch"], row["first_page"]), ("«reefclub.example»", "/about/"))
         self.assertEqual(result["clubs_traced_to_before_sign_in"], 1)
 

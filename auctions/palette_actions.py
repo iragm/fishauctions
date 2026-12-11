@@ -9945,11 +9945,54 @@ def _unchanged_form_data(form) -> dict[str, Any]:
     return {name: ("" if value is None else value) for name, value in data.items()}
 
 
+_MOST_CHOICES_LISTED = 15
+
+
+def _choices_text(form_field) -> str:
+    """A choice field's allowed values as ``value (label)``, for an error or a description. Blank for a field
+    with none to list; long lists (a model choice field) are cut, saying so."""
+    choices = [(value, label) for value, label in getattr(form_field, "choices", ()) if value not in (None, "")]
+    if not choices:
+        return ""
+    shown = choices[:_MOST_CHOICES_LISTED]
+    text = ", ".join(str(value) if str(value) == str(label) else f"{value} ({label})" for value, label in shown)
+    return text + (", and more" if len(choices) > _MOST_CHOICES_LISTED else "")
+
+
+def _with_choices(problem: dict[str, Any], form, names) -> dict[str, Any]:
+    """*problem*'s error with the allowed values of each rejected choice field in *names* on the end."""
+    if "error" not in problem:
+        return problem
+    said = []
+    for name in names:
+        field = form.fields.get(name)
+        if name in form.errors and isinstance(field, forms.ChoiceField) and not isinstance(field, forms.BooleanField):
+            choices = _choices_text(field)
+            if choices:
+                said.append(f"Allowed values for {name}: {choices}.")
+    if said:
+        problem["error"] = f"{problem['error']} {' '.join(said)}"
+    return problem
+
+
+def _auction_setting_choices() -> str:
+    """The auction settings that take one of a few named values, for the tool's description."""
+    from .models import Auction
+
+    parts = []
+    for field in Auction._meta.get_fields():
+        choices = getattr(field, "choices", None)
+        if choices and field.name not in _AUCTION_SETTINGS_NOT_SPOKEN:
+            values = ", ".join(str(value) for value, _label in choices if value not in (None, ""))
+            parts.append(f"{field.name}: {values}")
+    return "; ".join(parts)
+
+
 def _auction_form_problem(auction, form, touched) -> dict[str, Any]:
     """``_form_problem`` for an ``AuctionEditForm``, naming any field outside ``touched`` whose broken rule
     blocks the change: the form validates the whole auction.
     """
-    problem = _form_problem(form)
+    problem = _with_choices(_form_problem(form), form, touched)
     elsewhere = [name for name in form.errors if name not in touched and name in form.fields]
     if elsewhere and "error" in problem:
         labels = ", ".join(str(form.fields[name].label or name.replace("_", " ")) for name in elsewhere)
@@ -10087,7 +10130,7 @@ def _set_one_lot_field_setting(request, auction, field_name: str, params: dict[s
         data[field_name] = str(raw)
     form = _lot_field_settings_form(auction, data)
     if not form.is_valid():
-        return _form_problem(form)
+        return _with_choices(_form_problem(form), form, [field_name])
     auction = form.save()
     auction.create_history(applies_to="RULES", user=user, action=f"Edited {via(request)}", form=form)
     label = str(form_field.label or field_name.replace("_", " "))
@@ -15527,7 +15570,10 @@ register(
         ),
         params={
             "setting": "string, required. Which setting, by its name on the auction's rules page.",
-            "value": "string or boolean, required. What to set it to. On/off for a checkbox.",
+            "value": (
+                "string or boolean, required. What to set it to. On/off for a checkbox; a setting that takes "
+                "one of a few values needs one of them exactly (" + _auction_setting_choices() + ")."
+            ),
             "auction": "string, optional. Auction slug or title. See my_context.",
         },
         danger=DANGER_CONFIRM,
