@@ -244,6 +244,21 @@ class PublicSiteTests(ClubSiteCase):
         self.assertNotEqual(getattr(response.wsgi_request, "urlconf", None), "auctions.club_site_urls")
 
 
+class WwwRedirectTests(ClubSiteCase):
+    def test_www_goes_to_the_apex_keeping_path_and_query(self):
+        response = self.client.get("/lots/?q=fish", HTTP_HOST=f"www.{DOMAIN}")
+        self.assertEqual(response.status_code, 301)
+        self.assertEqual(response["Location"], f"https://{DOMAIN}/lots/?q=fish")
+
+    def test_the_main_domain_is_the_one_setting(self):
+        with override_settings(SITE_DOMAIN="staging.example.org"):
+            response = self.client.get("/", HTTP_HOST="www.staging.example.org")
+        self.assertEqual(response["Location"], "https://staging.example.org/")
+
+    def test_other_www_hosts_are_not_redirected(self):
+        self.assertEqual(self.client.get("/", HTTP_HOST=f"www.{self.host}").status_code, 400)
+
+
 class SignInTests(ClubSiteCase):
     def _start(self, club_client, next_url="/"):
         # First a page saying where they're going, so the trip to another site isn't a surprise.
