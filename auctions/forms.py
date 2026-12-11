@@ -2444,11 +2444,9 @@ class CreateAuctionForm(forms.ModelForm):
         self.helper.form_id = "auction-form"
         self.helper.form_class = "form"
         self.helper.form_tag = True
-        self.helper.layout = Layout(
-            "is_online",
-            "cloned_from",
-            "date_start",
-            "title",
+        # ?copy= names an auction this user may copy: copying it is then the only choice offered.
+        copy_only = bool(self.cloned_from and self.auction and str(self.auction.slug).lower() == self.cloned_from.lower())
+        type_choices = [
             HTML("<div id='auction_type_fields'><h5>What kind of auction is this?</h5>"),
             Submit(
                 "online",
@@ -2472,6 +2470,13 @@ class CreateAuctionForm(forms.ModelForm):
                     "<span class='text-muted'><ul><li>You or your auctioneer will manually set the winners of lots.</li><li>All lots will be brought to your auction's location before bidding starts.</li></ul></span></div>"
                 ),
             ),
+        ]
+        self.helper.layout = Layout(
+            "is_online",
+            "cloned_from",
+            "date_start",
+            "title",
+            *([] if copy_only else type_choices),
             Submit(
                 "clone",
                 "Copy " + last_auction,

@@ -1491,6 +1491,25 @@ def club_needs_an_auction(club, now=None):
     return not current.exists()
 
 
+#: How recently a club's auction must have been made to be offered as the one to copy.
+COPY_WINDOW = timedelta(days=548)
+
+
+def club_auctions_to_copy(user, club, now=None) -> dict:
+    """The club's last online and last in-person auction made in the past 18 months (one *user* may copy),
+    as ``{"online": auction or None, "in_person": auction or None}``."""
+    since = (now or timezone.now()) - COPY_WINDOW
+    found = {"online": None, "in_person": None}
+    recent = Auction.objects.filter(club=club, is_deleted=False, date_posted__gte=since).order_by("-date_posted")
+    for auction in recent[:20]:
+        key = "online" if auction.is_online else "in_person"
+        if found[key] is None and auction.permission_check(user):
+            found[key] = auction
+        if all(found.values()):
+            break
+    return found
+
+
 def can_start_club_auction(user, club) -> bool:
     """Whether *user* may create an auction for *club*: the create page's gate and the club's own."""
     from .views.base import check_club_permission
