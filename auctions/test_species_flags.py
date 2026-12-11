@@ -348,6 +348,15 @@ class ClubAuctionBannerTests(StandardTestCase):
         self.assertIn("auction-copy", copying)
         self.assertIn(f"Copy {self.online_auction}", copying)
 
+    def test_the_auction_list_shows_the_clubs_icon_beside_the_name(self):
+        Club.objects.filter(pk=self.club.pk).update(icon="club_icons/icon.png")
+        Auction.objects.filter(pk=self.online_auction.pk).update(club=self.club)
+        Auction.objects.filter(pk=self.in_person_auction.pk).update(club=None)
+        self.client.force_login(self.user)
+        page = self.client.get(reverse("auctions"), {"query": ""}).content.decode()
+        self.assertEqual(page.count("rounded-1 flex-shrink-0 me-1"), 1)
+        self.assertIn("width='18' height='18' class='rounded-1", page)
+
     def test_a_slug_naming_online_or_clone_doesnt_change_the_auction_type(self):
         from django.test import RequestFactory as Factory
 

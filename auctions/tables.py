@@ -399,6 +399,15 @@ class AuctionHTMxTable(tables.Table):
         auction = record
         # auction.title is public input.
         result = format_html("<a href='{}'>{}</a><br class='d-md-none'>", auction.get_absolute_url(), auction.title)
+        club = auction.club
+        if club and club.icon:
+            # Sized and styled like the club icons in the menu's club list.
+            result = format_html(
+                "<img src='{}' alt='' width='18' height='18' class='rounded-1 flex-shrink-0 me-1' "
+                "style='object-fit:cover;vertical-align:text-bottom;'>{}",
+                club.icon_thumbnail_url,
+                result,
+            )
         if auction.is_last_used:
             result += static_html(" <span class='ms-1 badge bg-success text-dark'>Your last auction</span>")
         if auction.is_online and not auction.in_progress:
