@@ -578,7 +578,7 @@ def clean_body(html: str | None) -> str:
         sizes = [f"{name}:{tag[name]}px" for name in names if str(tag.get(name, "")).strip().isdigit()]
         if sizes:
             tag["style"] = ";".join([*sizes, tag.get("style", "")]).strip(";")
-    cleaned = sanitize_summernote_html(str(soup), allowed_tags=SITE_TAGS, keep_ids=True)
+    cleaned = sanitize_summernote_html(str(soup), allowed_tags=SITE_TAGS, keep_ids=True, bootstrap_classes=True)
     soup = BeautifulSoup(cleaned, "html.parser")
     for tag in soup.find_all("iframe"):
         if not _embed_allowed(tag.get("src", "")):
@@ -760,7 +760,9 @@ def save_post(site, *, post=None, title: str, body: str, published_on, slug: str
 
 
 def sponsors(club):
-    """Donors the club thanks on its website: opted in, and given within the last ``SPONSOR_DAYS``."""
+    """Donors the club thanks on its website: ``show_on_site`` ticked, and given within the last
+    ``SPONSOR_DAYS``. The embed on somebody else's site also needs ``Club.donation_sponsors_embed``.
+    """
     import datetime
 
     from django.utils import timezone

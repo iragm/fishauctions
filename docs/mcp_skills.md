@@ -57,16 +57,12 @@ view or service it goes through. This file keeps only choices that look like mis
 
 ## Donation vendors
 
-- **The address book is not what is rationed; this site's mailbox is.** There is no CSV import and no
-  bulk add, and a club with four hundred sponsors in a spreadsheet loads them one confirmed write at a
-  time. That is friction on purpose, not a security bound: the bound is
-  `donations.MAX_DONATION_EMAILS_PER_DAY` a club a day, counted off the stored `DonationEmail` rows
-  rather than off who asked, so an agent and the site's own dialog spend one allowance. Adding a row
-  sends nothing.
+- **Nothing rations sending, and the page can't send.** The donation page is a spreadsheet (Add vendor,
+  Import CSV, edit); only an agent over `/mcp/` writes and sends the mail, as the club's staff. Adding
+  a row sends nothing.
 - **Mail in somebody's own mailbox is recorded, never rationed.** `record_donation_email` files a
   message an assistant read through the caller's own mail connector (Gmail's, say), either way, as
-  `CHANNEL_OWN_EMAIL`, which `donation_email_quota` doesn't count: no mail left here and no model of
-  ours was paid, the same argument as a webform. It is filed days late and in any order, so the
+  `CHANNEL_OWN_EMAIL`. It is filed days late and in any order, so the
   message's own date decides what it does — only the newest message moves `last_contact` and the
   follow-up clock, only the newest reply moves the status — and its `message_id` is that mailbox's
   own id, recorded once per vendor, which is what makes going over a mailbox twice harmless. That id
@@ -75,12 +71,11 @@ view or service it goes through. This file keeps only choices that look like mis
   that also forwards replies would otherwise get each one twice, and its contact and auction forwards
   aren't donation mail. The rest of the mailbox is the prompt's to leave alone: nothing here can tell
   a vendor's receipt from their reply. `describe_donation_vendor` hands the
-  caller `email_footer`, `unsubscribe_footer`'s own text: the postal address and the unsubscribe link
-  are owed whichever way the mail goes, and the `work_donation_list` prompt says to end every draft
-  with it.
+  caller `email_footer`, `unsubscribe_footer`'s own text (empty when the club turned the link off),
+  and the club's mailing address and tax ID with an instruction to put them only in the first email.
 - `contact_donation_vendor` takes a subject and body the **caller** wrote, which is the only part
   this site was writing for itself before. Everything else is still the server's and cannot be
-  argued out of it: the club's postal address, the unsubscribe link, the per-vendor reply address
+  argued out of it: the unsubscribe link (a club setting, on by default), the per-vendor reply address
   that lands the answer back on the row, the follow-up clock, the history line. It is `destructive`
   — email to a stranger in the club's name.
 - `update_donation_vendor` reaches `received` and `do_not_contact`, which are exactly the two
@@ -95,11 +90,6 @@ view or service it goes through. This file keeps only choices that look like mis
   `DonationVendor.contact_method` is `email` / `webform` / `phone` / `in_person`, and
   `can_be_contacted` is per method: a webform vendor needs `contact_url`, not an email address. An
   unsubscribe still stops every method — it is the vendor saying stop, not a fact about their inbox.
-- **A form submission spends none of the daily email allowance.** `donation_email_quota` counts
-  `DonationEmail.channel == CHANNEL_EMAIL` rows only, which is the whole reason the column exists: a
-  person typed into somebody else's website, no mail left here and no tokens were bought. A club out of
-  email for the day can still work its webform vendors, and `contact_blocked_reason` doesn't quote the
-  quota at them.
 - **`Club.donation_dossier()` is the one list** behind the dialog's copy buttons and
   `describe_donation_vendor`'s `what_their_form_asks_for`, so a tool and a copy button can't disagree
   about the club's tax ID. Text only, no uploads: the 501(c)(3) determination letter is not held here.
@@ -114,7 +104,7 @@ view or service it goes through. This file keeps only choices that look like mis
   vendor's address), for an address another vendor of the club holds (the uniqueness rule
   `DonationVendorForm.clean_email` applies and this path has no form to apply it), and only the first
   address is taken. The unsubscribe floor still applies to the address just learned.
-- `record_donation_contact` is `DonationDossierView`'s Mark contacted button. `contact_donation_vendor`
+- `record_donation_contact` records a request made off-site (their form, phone or counter). `contact_donation_vendor`
   refuses an off-site vendor and names it, with their form's address alongside; each points at the
   other, because the model reaches for the nearest tool it has.
 - The word **donation** is in `palette_assist._TOO_GENERAL`. Every lot has a donation flag, so

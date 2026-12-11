@@ -30,9 +30,6 @@ $( document ).ready(function() {
     if ($('#auction-copy').hasClass('disabled')) {
         $('#auction-copy').prop('disabled', true);
     }
-    {% if view.cloned_from %} {# you can only copy an auction if you pass ?copy= #}
-    $('#auction_type_fields').hide();
-    {% endif %}
 });
 
 $(".submit-button").click(function(event){

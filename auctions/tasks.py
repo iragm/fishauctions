@@ -13,7 +13,9 @@ from django.conf import settings
 from django.contrib.sites.models import Site
 from django.core.management import call_command
 from django.db import connections
+from django.db.models import Q
 from django.template.loader import render_to_string
+from django.utils import timezone
 from django.utils.safestring import mark_safe
 from django_celery_beat.models import ClockedSchedule, PeriodicTask
 from post_office import mail
@@ -27,6 +29,9 @@ STATS_UPDATE_LOCK_MINUTES = 5  # Minutes to lock auction before recalculation to
 STATS_UPDATE_MAX_DELAY_SECONDS = 3600  # Maximum delay (1 hour) before checking for new auctions
 STATS_UPDATE_FALLBACK_DELAY_SECONDS = 3600  # Fallback delay when no auctions need updates
 AUCTION_STATS_TASK_NAME = "auction_stats_update"  # Name for the one-off scheduled task
+
+# How long after an invoice is paid a winner is emailed a gift card lot's code.
+GIFT_CARD_DELAY_SECONDS = 3600
 
 # Constants for BAP recalculation scheduling
 BAP_RECALCULATION_TASK_PREFIX = "bap_recalculation_club_"
@@ -536,6 +541,72 @@ def copy_club_site_media(self, site_pk, token):
         return
     if site_import.copy_batch(site, token):
         transaction.on_commit(lambda: copy_club_site_media.delay(site_pk, token))
+
+
+@shared_task(bind=True, ignore_result=True, max_retries=4)
+def send_gift_card_codes(self, invoice_pk):
+    """Email the winner the code of each gift card lot on a paid invoice, once (``Lot.gift_card_code_sent_on``)."""
+    from auctions.models import Invoice, Lot
+
+    invoice = Invoice.objects.select_related("auctiontos_user__user").filter(pk=invoice_pk).first()
+    tos = invoice.auctiontos_user if invoice else None
+    if not invoice or invoice.status != "PAID" or not tos:
+        return
+    winner = Q(auctiontos_winner_id=tos.pk)
+    if tos.user_id:
+        winner |= Q(winner_id=tos.user_id)
+    lots = Lot.objects.filter(
+        winner, auction_id=invoice.auction_id, is_deleted=False, gift_card_code_sent_on__isnull=True
+    )
+    recipient = (tos.user.email if tos.user_id and tos.user.email else tos.email) or ""
+    domain = Site.objects.get_current().domain
+    for lot in lots.exclude(gift_card_code=""):
+        if not recipient:
+            continue
+        # Claim the lot first, so two runs can't both send it.
+        claimed = Lot.objects.filter(pk=lot.pk, gift_card_code_sent_on__isnull=True).update(
+            gift_card_code_sent_on=timezone.now(), gift_card_code_sent_to=recipient
+        )
+        if not claimed:
+            continue
+        try:
+            email = mail.send(
+                recipient,
+                template="gift_card_code",
+                context={
+                    "lot_name": lot.lot_name,
+                    "code": lot.gift_card_code,
+                    "lot_url": f"https://{domain}{lot.lot_link}",
+                    "first_name": tos.user.first_name if tos.user_id else "",
+                },
+            )
+        except Exception as exc:
+            # Release the claim so the retry finds the lot again; lots already sent stay claimed.
+            Lot.objects.filter(pk=lot.pk).update(gift_card_code_sent_on=None, gift_card_code_sent_to="")
+            logger.warning("Gift card email for lot %s failed: %s", lot.pk, type(exc).__name__)
+            raise self.retry(exc=exc, countdown=60 * 2**self.request.retries) from None
+        email_pk = getattr(email, "pk", None)
+        if email_pk:
+            redact_gift_card_email.apply_async(args=[email_pk], countdown=600)
+
+
+@shared_task(bind=True, ignore_result=True, max_retries=12)
+def redact_gift_card_email(self, email_pk):
+    """Once a gift card email has gone, take the code out of post_office's stored copy of it.
+
+    post_office keeps the context (and for a rendered message, the body) for ``MAIL_RETENTION_DAYS``;
+    the code must not sit in that table for a month. Waits, a while at a time, until the mail is sent.
+    """
+    from post_office.models import STATUS, Email
+
+    email = Email.objects.filter(pk=email_pk).first()
+    if email is None:
+        return
+    if email.status != STATUS.sent:
+        if email.status == STATUS.failed:
+            return
+        raise self.retry(countdown=600)
+    Email.objects.filter(pk=email_pk).update(context={}, message="", html_message="")
 
 
 @shared_task(bind=True, ignore_result=True, max_retries=3, default_retry_delay=600)

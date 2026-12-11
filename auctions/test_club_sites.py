@@ -244,6 +244,47 @@ class PublicSiteTests(ClubSiteCase):
         self.assertNotEqual(getattr(response.wsgi_request, "urlconf", None), "auctions.club_site_urls")
 
 
+class BootstrapBodyTests(TestCase):
+    def test_buttons_and_layout_classes_survive(self):
+        html = (
+            '<div class="row"><div class="col-md-6 card"><div class="card-body alert alert-info">'
+            '<a class="btn btn-primary btn-lg" href="https://example.org/join">Join</a>'
+            '<a class="btn btn-outline-success" href="/about/">About</a></div></div></div>'
+        )
+        self.assertEqual(club_sites.clean_body(html), html)
+
+    def test_other_classes_and_dangerous_attributes_go(self):
+        cleaned = club_sites.clean_body(
+            '<div class="row position-fixed w-100 fixed-top z-3" onclick="x()" style="position:fixed">'
+            '<a class="btn btn-primary" href="javascript:alert(1)" onmouseover="x()">Go</a>'
+            '<div class="position-fixed">Hi</div></div>'
+        )
+        self.assertTrue(cleaned.startswith('<div class="row">'))
+        for bad in ("position-fixed", "fixed-top", "w-100", "z-3", "onclick", "onmouseover", "javascript:", "position"):
+            self.assertNotIn(bad, cleaned)
+        self.assertIn('class="btn btn-primary"', cleaned)
+
+    def test_other_sanitisers_still_refuse_bootstrap_classes(self):
+        from auctions.html_sanitize import sanitize_summernote_html
+
+        self.assertNotIn("btn", sanitize_summernote_html('<a class="btn btn-primary" href="/x/">Go</a>'))
+
+
+class WwwRedirectTests(ClubSiteCase):
+    def test_www_goes_to_the_apex_keeping_path_and_query(self):
+        response = self.client.get("/lots/?q=fish", HTTP_HOST=f"www.{DOMAIN}")
+        self.assertEqual(response.status_code, 301)
+        self.assertEqual(response["Location"], f"https://{DOMAIN}/lots/?q=fish")
+
+    def test_the_main_domain_is_the_one_setting(self):
+        with override_settings(SITE_DOMAIN="staging.example.org"):
+            response = self.client.get("/", HTTP_HOST="www.staging.example.org")
+        self.assertEqual(response["Location"], "https://staging.example.org/")
+
+    def test_other_www_hosts_are_not_redirected(self):
+        self.assertEqual(self.client.get("/", HTTP_HOST=f"www.{self.host}").status_code, 400)
+
+
 class SignInTests(ClubSiteCase):
     def _start(self, club_client, next_url="/"):
         # First a page saying where they're going, so the trip to another site isn't a surprise.
@@ -584,6 +625,9 @@ class EditingOnTheSiteTests(ClubSiteCase):
         page = self.get("/", client=client)
         self.assertContains(page, "data-edit-toggle")
         self.assertContains(page, "Add a page")
+        # Phones get short labels so the tools fit one row; the full name stays for screen readers.
+        self.assertContains(page, 'aria-label="Website settings"')
+        self.assertContains(page, '<span class="site-tool-short" aria-hidden="true">Site</span>')
         url = reverse("club_site_page_inline", kwargs={"slug": self.club.slug, "pk": self.home.pk})
         response = client.post(
             "/a" + url,
@@ -1797,12 +1841,49 @@ class DomainTests(_DomainCase):
         self.assertTrue(domain.is_primary)
         # Once proved, nobody else can have it.
         self.assertIn("Another club", club_domains.add(other, self.domain)[1])
-        self.assertFalse(club_domains.make_primary(club_domains.add(self.site, f"{_label()}.example")[0]))
+        self.assertFalse(club_domains.make_primary(club_domains.add(self.site, self.domain.removeprefix("www."))[0]))
         with override_settings(CLOUDFLARE_SAAS_API_TOKEN=""):
             self.assertIn("aren't set up", club_domains.add(self.site, f"{_label()}.example")[1])
-        for n in range(club_domains.MAX_DOMAINS):
-            club_domains.add(self.site, f"{_label()}.example")
-        self.assertIn("Remove one", club_domains.add(self.site, f"{_label()}.example")[1])
+        with mock.patch("auctions.club_mail.enabled", return_value=True):
+            for n in range(club_domains.MAX_DOMAINS):
+                club_domains.add(self.site, f"{_label()}.example", mail_only=True)
+            self.assertIn("Remove one", club_domains.add(self.site, f"{_label()}.example", mail_only=True)[1])
+
+    def test_a_club_gets_one_website_domain_and_its_www(self):
+        from auctions import club_domains
+
+        base = f"{_label()}.example"
+        self.assertFalse(club_domains.add(self.site, base)[1])
+        self.assertFalse(club_domains.add(self.site, f"www.{base}")[1])
+        self.assertIn("one website domain", club_domains.add(self.site, f"{_label()}.example")[1])
+        self.assertIn("one website domain", club_domains.add(self.site, f"www.{_label()}.example")[1])
+        self.assertEqual(self.site.domains.count(), 2)
+
+    def test_the_www_variant_may_come_first(self):
+        from auctions import club_domains
+
+        base = f"{_label()}.example"
+        self.assertFalse(club_domains.add(self.site, f"www.{base}")[1])
+        self.assertFalse(club_domains.add(self.site, base)[1])
+
+    def test_email_only_domains_do_not_count_against_the_limit(self):
+        from auctions import club_domains
+
+        self.assertFalse(club_domains.add(self.site, f"{_label()}.example")[1])
+        with mock.patch("auctions.club_mail.enabled", return_value=True):
+            self.assertFalse(club_domains.add(self.site, f"{_label()}.example", mail_only=True)[1])
+
+    def test_an_unconnected_domain_says_it_is_removed_after_a_month_once_a_day_old(self):
+        from datetime import timedelta
+
+        from auctions import club_domains
+
+        self.client.force_login(self.admin)
+        self.client.post(self.url, {"action": "add", "hostname": self.domain})
+        note = f"removed after {club_domains.FORGET_DAYS} days."
+        self.assertNotContains(self.client.get(self.url), note)
+        self.site.domains.update(created_on=timezone.now() - timedelta(hours=25))
+        self.assertContains(self.client.get(self.url), note)
 
     def test_only_settings_editors_reach_domains(self):
         self.client.force_login(self.member)

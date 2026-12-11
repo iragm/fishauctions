@@ -122,6 +122,9 @@ class MCPEndpointView(View):
             refused = admin.refusal(credential, request)
             if refused:
                 return self.forbidden(refused)
+        elif auth.is_admin_key(credential):
+            # Made for /mcp/admin/ (read-only): it opens nothing else.
+            return self.forbidden(admin.ADMIN_KEY_ONLY_HERE)
         if not auth.within_rate_limit(credential):
             response = _rpc_error(protocol.INTERNAL_ERROR, "Too many requests. Try again later.", status=429)
             response["Retry-After"] = str(RETRY_AFTER_SECONDS)

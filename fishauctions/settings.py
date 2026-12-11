@@ -1306,7 +1306,8 @@ OAUTH2_PROVIDER = {
     # Six months: clubs meet monthly and auction quarterly, and 30 days signed people out mid-setup.
     # Rotation and reuse protection carry the security.
     "REFRESH_TOKEN_EXPIRE_SECONDS": 60 * 60 * 24 * 180,
-    "OAUTH2_PROTECTED_RESOURCE_NAME": "Auction site MCP endpoint",
+    # What a client shows for this server: the site's own domain, not a generic label.
+    "OAUTH2_PROTECTED_RESOURCE_NAME": SITE_DOMAIN,
     # DCR happens before anyone signs in, so registration must be open.
     "DCR_REGISTRATION_PERMISSION_CLASSES": ("oauth2_provider.dcr.AllowAllDCRPermission",),
     # Only the grants an MCP client uses.

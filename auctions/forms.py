@@ -72,7 +72,6 @@ from .models import (
     ClubEvent,
     ClubMember,
     ClubMoney,
-    DonationEmail,
     DonationVendor,
     Invoice,
     InvoiceAdjustment,
@@ -101,6 +100,7 @@ from .services import (
     clone_lot_hints,
     clone_lot_values,
     member_holding_bidder_number,
+    promotion_problem,
     user_can_clone_lot,
 )
 from .site_setup import SINGLE_CLUB_DEFAULT_MANAGE_MODE, get_single_club
@@ -2444,11 +2444,11 @@ class CreateAuctionForm(forms.ModelForm):
         self.helper.form_id = "auction-form"
         self.helper.form_class = "form"
         self.helper.form_tag = True
-        self.helper.layout = Layout(
-            "is_online",
-            "cloned_from",
-            "date_start",
-            "title",
+        # ?copy= names an auction this user may copy: copying it is then the only choice offered.
+        copy_only = bool(
+            self.cloned_from and self.auction and str(self.auction.slug).lower() == self.cloned_from.lower()
+        )
+        type_choices = [
             HTML("<div id='auction_type_fields'><h5>What kind of auction is this?</h5>"),
             Submit(
                 "online",
@@ -2472,6 +2472,13 @@ class CreateAuctionForm(forms.ModelForm):
                     "<span class='text-muted'><ul><li>You or your auctioneer will manually set the winners of lots.</li><li>All lots will be brought to your auction's location before bidding starts.</li></ul></span></div>"
                 ),
             ),
+        ]
+        self.helper.layout = Layout(
+            "is_online",
+            "cloned_from",
+            "date_start",
+            "title",
+            *([] if copy_only else type_choices),
             Submit(
                 "clone",
                 "Copy " + last_auction,
@@ -2841,22 +2848,10 @@ class AuctionEditForm(forms.ModelForm):
                     self.add_error(
                         "use_seller_dash_lot_numbering", "This option cannot be changed after lots have been added."
                     )
-        pattern = r"^(test|mock|trial|example)([-_]|$)|([-_])(test|mock|trial|example)([-_]|$)"
-        if cleaned_data.get("promote_this_auction") and re.search(pattern, existing_instance.slug, re.IGNORECASE):
-            self.add_error("promote_this_auction", "Test auctions cannot be promoted.")
-        elif cleaned_data.get("promote_this_auction") and not existing_instance.admin_checklist_location_set:
-            self.add_error("promote_this_auction", "Set the location before promoting this auction")
-        elif cleaned_data.get(
-            "promote_this_auction"
-        ) and "You should remove this line and edit this section to suit your auction." in cleaned_data.get(
-            "summernote_description"
-        ):
-            self.add_error(
-                "promote_this_auction",
-                "Edit the text in the rules section above before promoting this auction.  There's still placeholder text in there that needs to be removed.",
-            )
-        elif cleaned_data.get("promote_this_auction") and not existing_instance.created_by.userdata.is_trusted:
-            self.add_error("promote_this_auction", "Your account doesn't have permission to promote auctions.")
+        if cleaned_data.get("promote_this_auction"):
+            problem = promotion_problem(existing_instance, cleaned_data.get("summernote_description"))
+            if problem:
+                self.add_error("promote_this_auction", problem)
         if cleaned_data.get("only_whole_dollar_bids"):
             minimum_bid = cleaned_data.get("minimum_bid")
             if minimum_bid is not None and minimum_bid != minimum_bid.to_integral_value():
@@ -6474,6 +6469,8 @@ class ClubDonationSettingsForm(forms.ModelForm):
             "donation_email_mode",
             "donation_followup_days",
             "donation_context",
+            "donation_unsubscribe_link",
+            "donation_sponsors_embed",
             # The dossier, for vendors whose donation request form is on their own site.
             "donation_legal_name",
             "donation_tax_id",
@@ -6537,7 +6534,7 @@ class ClubDonationSettingsForm(forms.ModelForm):
         settings_link = reverse("club_edit", kwargs={"slug": club.slug}) if club and club.pk else ""
         if club and club.can_send_email:
             mailing_address_note = format_html(
-                '<p class="small">Mailing address, in the footer of every donation email: {} '
+                '<p class="small">Mailing address, put in your first email to each vendor: {} '
                 '<a href="{}">Change it in club settings</a></p>',
                 club.mailing_address_one_line,
                 settings_link,
@@ -6561,14 +6558,12 @@ class ClubDonationSettingsForm(forms.ModelForm):
             "donation_email_mode",
             "donation_followup_days",
             "donation_context",
+            "donation_unsubscribe_link",
+            "donation_sponsors_embed",
             LiteralHTML(mailing_address_note),
             Fieldset(
                 "Your details, for their form",
-                HTML(
-                    '<p class="text-muted">Some vendors only take donation requests through a form on '
-                    "their own site. Fill these in once and the Contact button hands them to you with a "
-                    "copy button each, so you aren't hunting for your tax ID every time.</p>"
-                ),
+                HTML('<p class="text-muted">The answers a vendor\'s request form asks for, kept once.</p>'),
                 "donation_legal_name",
                 "donation_tax_id",
                 "donation_tax_status",
@@ -6695,8 +6690,8 @@ class DonationVendorForm(forms.ModelForm):
                 widget=forms.NullBooleanSelect(attrs={"class": "form-select"}),
                 initial=self.instance.show_on_site if vendor else True,
             )
-        if not (self._club and self._club.site_enabled):
-            # Only a club with a website thanks its sponsors on one.
+        if not (self._club and (self._club.site_enabled or self._club.enable_donation_tracking)):
+            # Only a club that thanks its sponsors on a website, ours or its own.
             for name in ("website", "last_donated_on", "show_on_site"):
                 del self.fields[name]
                 base_fields.remove(name)
@@ -6804,70 +6799,3 @@ class DonationVendorForm(forms.ModelForm):
         if commit:
             vendor.save()
         return vendor
-
-
-class DonationContactForm(forms.Form):
-    """Step one of the contact dialog: what the model should know before it writes."""
-
-    #: Directions a prefilled "last email" can have.
-    KNOWN_DIRECTIONS = (DonationEmail.DIRECTION_INCOMING, DonationEmail.DIRECTION_OUTGOING)
-
-    context = forms.CharField(
-        required=False,
-        widget=forms.Textarea(attrs={"rows": 4}),
-        label="Context",
-        help_text=(
-            "Information about what this vendor does, any history of donations, or relevant "
-            "information. This will be passed to the LLM; better context, better results."
-        ),
-    )
-    last_email = forms.CharField(
-        required=False,
-        widget=forms.Textarea(attrs={"rows": 6}),
-        label="Last email",
-        help_text="Paste their last message here if you've been emailing them outside this site.",
-    )
-    #: The prefilled message's direction: a reply to answer vs a request to nudge. Unknown means typed
-    #: by hand, never an error (the field is hidden).
-    last_email_direction = forms.CharField(required=False, widget=forms.HiddenInput())
-
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs)
-        # Label the box by where its text came from.
-        direction = self._direction()
-        if direction == DonationEmail.DIRECTION_INCOMING:
-            self.fields["last_email"].label = "Their last message"
-            self.fields["last_email"].help_text = "From this vendor's history. The email will reply to it."
-        elif direction == DonationEmail.DIRECTION_OUTGOING:
-            self.fields["last_email"].label = "The last email you sent them"
-            self.fields[
-                "last_email"
-            ].help_text = "From this vendor's history — they haven't replied. The email will follow it up."
-        add_bootstrap_classes(self)
-
-    def _direction(self):
-        source = self.data if self.is_bound else self.initial
-        value = (source.get("last_email_direction") or "").strip()
-        return value if value in self.KNOWN_DIRECTIONS else ""
-
-    def clean_last_email_direction(self):
-        return self._direction()
-
-
-class DonationEmailEditForm(forms.Form):
-    """Step two: the generated email, before it is sent or copied."""
-
-    subject = forms.CharField(max_length=200, widget=forms.TextInput())
-    # Seven rows keep the dialog's buttons on screen.
-    body = forms.CharField(widget=forms.Textarea(attrs={"rows": 7}))
-
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs)
-        add_bootstrap_classes(self)
-
-    def clean_body(self):
-        body = (self.cleaned_data.get("body") or "").strip()
-        if not body:
-            msg = "The email can't be empty"
-            raise forms.ValidationError(msg)
-        return body

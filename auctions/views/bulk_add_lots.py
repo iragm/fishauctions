@@ -23,6 +23,7 @@ from rest_framework.authentication import SessionAuthentication, TokenAuthentica
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.views import APIView
 
+from auctions import blockers
 from auctions.forms import (
     QUICK_ADD_LOT_FIELDS,
     LotFormSetHelper,
@@ -178,6 +179,7 @@ class BulkAddLots(LoginRequiredMixin, AuctionViewMixin, TemplateView):
         block = lot_add_block(self.auction, self.tos, self.is_admin)
         if block:
             code, message = block
+            blockers.refusing_because(request, code, message, self.auction.title, str(self.auction))
             messages.error(request, message)
             if code == LOT_ADD_BLOCK_NO_TOS:
                 return redirect(
@@ -293,6 +295,7 @@ class BulkAddLotsAuto(LoginRequiredMixin, AuctionViewMixin, TemplateView):
         block = lot_add_block(self.auction, self.tos, self.is_admin)
         if block:
             code, message = block
+            blockers.refusing_because(request, code, message, self.auction.title, str(self.auction))
             messages.error(request, message)
             if code == LOT_ADD_BLOCK_NO_TOS:
                 return redirect(

@@ -731,6 +731,37 @@ def remember_not_a_species(request, params: dict[str, Any]) -> dict[str, Any]:
     return _ok(summary)
 
 
+def _common_name(params: dict[str, Any]):
+    """``(species, name, "")`` for a species that carries that exact common or alternate name, else a reason."""
+    species, problem = _species(params)
+    if problem:
+        return None, "", problem
+    name = _as_typed(params.get("name") or "")
+    if not name:
+        return None, "", "name must be the common name to take off the species."
+    normalized = species_admin.normalize(name)
+    if not normalized or not (
+        species.common_name_normalized == normalized or species.common_names.filter(name_normalized=normalized).exists()
+    ):
+        return None, "", f"Species {species.pk} has no common or alternate name {untrusted_short(name)}."
+    return species, name, ""
+
+
+def forget_species_common_name(request, params: dict[str, Any]) -> dict[str, Any]:
+    """Take one exact common or alternate name off one species; its scientific name stays."""
+    _superuser(request)
+    species, name, problem = _common_name(params)
+    if problem:
+        return _error(problem)
+    removed, cleared = species_admin.forget_common_name(species, name, user=request.user)
+    if not removed:
+        return _error(f"Species {species.pk} has no common or alternate name {untrusted_short(name)}.")
+    summary = f"{species.label} no longer answers to {untrusted_short(name)}."
+    if cleared:
+        summary += f" {cleared} remembered answer(s) for it were forgotten."
+    return _ok(summary, species=_echo(species), removed=len(removed), forgotten_answers=cleared)
+
+
 _LOT_NAMES = "array of string, required. Lot names exactly as species_dashboard or species_backfill gave them"
 _AUCTION = "string, optional. Only lots in this auction, by slug. Default: every auction that uses scientific names."
 _SET_CATEGORY = (
@@ -837,6 +868,23 @@ APPROVAL_ONLY: list[Action] = [
         resolver=remember_not_a_species,
     ),
     Action(
+        name="forget_species_common_name",
+        description=(
+            "Take one exact common or alternate name off one species, so a generic lot name (tetra, cichlid) "
+            "that a species carries stops matching it and can be answered as not a species. The scientific "
+            "name stays; remembered answers that would keep matching it are forgotten. Find the species with "
+            "find_species."
+        ),
+        params={
+            "species": "integer, required. The species number that carries the name.",
+            "name": "string, required. The exact common or alternate name to remove from that species.",
+        },
+        danger=DANGER_CONFIRM,
+        idempotent=True,
+        confirm_template="Take a common name off a species",
+        resolver=forget_species_common_name,
+    ),
+    Action(
         name="change_lots_species",
         description=(
             "Fix lots matched to the wrong species: every lot carrying species, or only those called one "
@@ -890,6 +938,7 @@ PROPOSAL_CHECKS = {
         _species(arguments)[1] or _lot_names(arguments, species_admin.MAX_REMEMBERED)[1] or _lots(arguments)[1]
     ),
     "remember_not_a_species": lambda arguments: _lot_names(arguments, species_admin.MAX_NOT_A_SPECIES)[1],
+    "forget_species_common_name": lambda arguments: _common_name(arguments)[2],
     "change_lots_species": lambda arguments: _move(arguments)[3],
     "add_species": _already_listed,
 }
@@ -1090,6 +1139,11 @@ def describe_step(tool: str, arguments: dict[str, Any]) -> str | None:
         return f"{_species_text(arguments)} on lots{where} named {_names_text(names)}{category}{taught}."
     if tool == "remember_not_a_species":
         return f"Not a species, never looked up again: {_names_text(names)}."
+    if tool == "forget_species_common_name":
+        return (
+            f"Take the common name {untrusted_short(_str(arguments, 'name'))} off {_species_text(arguments)}; "
+            "its scientific name stays."
+        )
     if tool == "change_lots_species":
         to, problem = _to_species(arguments)
         target = "(a species that no longer exists)" if problem else (to.label if to else "no species")

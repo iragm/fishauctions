@@ -8,7 +8,6 @@ the email, which is what makes them worth a test. See :mod:`auctions.email_foote
 from django.contrib.auth.models import User
 from django.template import Context, Template
 from django.test import TestCase, override_settings
-from django.urls import reverse
 
 from auctions.email_footer import EXAMPLE_MAILING_ADDRESS, UNSET_MAILING_ADDRESS, mailing_address
 from auctions.models import Club, DonationVendor, UserData
@@ -129,14 +128,29 @@ class DonationRequestNeedsAnAddressTests(TestCase):
         with self.assertRaises(donations.MissingMailingAddress):
             donations.unsubscribe_footer(self.vendor)
 
-    def test_footer_has_the_address_and_the_opt_out_once_it_is_set(self):
+    def test_footer_has_the_opt_out_once_the_address_is_set(self):
         from auctions import donations
 
         self.club.mailing_address = "PO Box 1, Burlington VT 05401"
         self.club.save()
         footer = donations.unsubscribe_footer(self.vendor)
-        self.assertIn("PO Box 1, Burlington VT 05401", footer)
         self.assertIn(str(self.vendor.unsubscribe_url), footer)
+
+    def test_the_opt_out_is_optional_but_the_address_is_not(self):
+        from auctions import donations
+
+        self.club.mailing_address = "PO Box 1, Burlington VT 05401"
+        self.club.donation_unsubscribe_link = False
+        self.club.save()
+        # off only drops it from the club's own-mailbox drafts; mail this site sends keeps both
+        self.assertEqual(donations.unsubscribe_footer(self.vendor, own_mailbox=True), "")
+        footer = donations.unsubscribe_footer(self.vendor)
+        self.assertIn("PO Box 1", footer)
+        self.assertIn(str(self.vendor.unsubscribe_url), footer)
+        self.club.mailing_address = ""
+        self.club.save()
+        with self.assertRaises(donations.MissingMailingAddress):
+            donations.unsubscribe_footer(self.vendor)
 
     def test_the_form_will_not_switch_tracking_on_without_an_address(self):
         """Where an admin finds out, before any vendor is contacted."""
@@ -152,15 +166,3 @@ class DonationRequestNeedsAnAddressTests(TestCase):
         )
         self.assertFalse(form.is_valid())
         self.assertIn("club settings", str(form.errors["enable_donation_tracking"]))
-
-    def test_contacting_a_vendor_without_an_address_offers_the_settings_page(self):
-        """A club that switched tracking on before that rule existed gets a screen, not a traceback."""
-        user = User.objects.create_user(username="clubadmin", email="a@example.com", password="x")
-        UserData.objects.get_or_create(user=user)
-        user.is_superuser = True
-        user.save()
-        self.client.force_login(user)
-        response = self.client.get(reverse("club_donation_contact", kwargs={"pk": self.vendor.pk}))
-        self.assertEqual(response.status_code, 200)
-        self.assertContains(response, "mailing address")
-        self.assertContains(response, reverse("club_edit", kwargs={"slug": self.club.slug}))

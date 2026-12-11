@@ -1,7 +1,12 @@
-{% comment %}See auction_nav_tags.club_auction_banner.{% endcomment %}
+{% comment %}See auction_nav_tags.club_auction_banner. The copy buttons replace the plain create button when the club has made an auction lately.{% endcomment %}
 {% if show %}
 <div class="alert alert-info d-flex flex-wrap align-items-center gap-2 py-2">
-  <span>{{ club.name }} has no upcoming auction.</span>
+  <span>This club has no upcoming auction.</span>
+  {% if copy_online or copy_in_person %}
+  {% if copy_online %}<a class="btn btn-sm btn-primary" href="{% url 'create_auction' %}?copy={{ copy_online.slug|urlencode }}"><i class="bi bi-plus-circle"></i> New online auction from {{ copy_online.title }}</a>{% endif %}
+  {% if copy_in_person %}<a class="btn btn-sm btn-primary" href="{% url 'create_auction' %}?copy={{ copy_in_person.slug|urlencode }}"><i class="bi bi-plus-circle"></i> New in person auction from {{ copy_in_person.title }}</a>{% endif %}
+  {% else %}
   <a class="btn btn-sm btn-primary" href="{% url 'create_auction' %}?club={{ club.slug|urlencode }}"><i class="bi bi-plus-circle"></i> Create a new club auction</a>
+  {% endif %}
 </div>
 {% endif %}

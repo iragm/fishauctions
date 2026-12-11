@@ -71,6 +71,7 @@ from auctions.models import (
 )
 from auctions.notifications import user_has_app_push
 from auctions.services import (
+    copy_gift_card_code,
     copy_lot_images,
     join_auction,
     missing_contact_info,
@@ -576,6 +577,12 @@ class ViewLot(DetailView):
         ) or (lot.winner and self.request.user.is_authenticated and self.request.user == lot.winner):
             if lot.feedback_rating == 0 and lot.date_end and timezone.now() > lot.date_end + timedelta(days=2):
                 context["show_feedback_dialog"] = True
+        if lot.gift_card_code:
+            context["is_gift_card"] = True
+            if lot.won_by(self.request.user):
+                context["gift_card_sent_on"] = lot.gift_card_code_sent_on
+                context["gift_card_sent_to"] = lot.gift_card_code_sent_to
+                context["gift_card_winner"] = True
         return context
 
 
@@ -867,6 +874,7 @@ class LotValidation(LoginRequiredMixin):
                     original_lot = Lot.objects.get(pk=form.cleaned_data["cloned_from"], is_deleted=False)
                     if user_can_clone_lot(self.request.user, original_lot):
                         copy_lot_images(original_lot, lot)
+                        copy_gift_card_code(original_lot, lot)
                 except Exception as e:
                     logger.exception(e)
         # if image_url is set, add an image to the lot using this URL, then clear the field

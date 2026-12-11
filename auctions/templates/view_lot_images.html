@@ -287,6 +287,10 @@ Nothing has been dropped -- see the git history of this file if a fact looks mis
     <div class="row">
         <div class="col-12 col-xl-8">
             <div class="mt-2 mb-4">
+                {% if gift_card_winner %}
+                <div class="alert alert-info py-2">{% if gift_card_sent_on %}The gift card code was sent to {{ gift_card_sent_to }} on {{ gift_card_sent_on|date:"M j, Y" }}. Check your spam folder if it is missing.{% else %}The gift card code will be emailed to you within an hour of your invoice being paid.{% endif %}</div>
+                {% endif %}
+                {% if is_gift_card %}<div class="text-muted small mb-2"><i class="bi bi-gift"></i> This lot is a digital gift card. The code is emailed to the winner after the invoice is paid.</div>{% endif %}
 
                 {% comment %}Everything you can do to this lot, in one place. Watching, finding it in the
                 room, printing its label, editing it and the admin actions used to be spread over three
@@ -1309,12 +1313,33 @@ container-fluid unclosed. Balanced now: one wrapper, both contents optional.{% e
 <script>
 window.mountHtmxModal(document.currentScript.previousElementSibling);
 function feedback(pk, leave_as, rating, text) {
-  data = {};
+  data = {source: "lot_page"};
+  var box = $("#text_" + pk + "_" + leave_as);
+  var pendingKey = pk + "_" + leave_as;
+  window.pendingMinusOne = window.pendingMinusOne || {};
+  if (rating === -1 && !text) {
+    // A -1 needs a comment: ask for it first, and send both together once it is typed.
+    text = (box.val() || "").trim();
+    if (!text) {
+      window.pendingMinusOne[pendingKey] = true;
+      box.addClass('is-invalid').attr('placeholder', 'Comment required for -1').focus();
+      return;
+    }
+  }
+  if (rating === 1 || rating === 0) {
+    delete window.pendingMinusOne[pendingKey];
+  }
+  if (rating === null && text && window.pendingMinusOne[pendingKey]) {
+    // The -1 was clicked first with no comment: it goes now, with the comment, as one request.
+    rating = -1;
+    delete window.pendingMinusOne[pendingKey];
+  }
   if (rating !== null) {
     data.rating = rating;
   }
   if (text) {
     data.text = text;
+    box.removeClass('is-invalid');
   }
   $.ajax({
       type: "POST",
@@ -1323,6 +1348,11 @@ function feedback(pk, leave_as, rating, text) {
       },
       url: "/api/feedback/" + pk + "/" + leave_as + "/",
       data: data,
+      error: function(xhr) {
+        if (rating === -1) {
+          box.addClass('is-invalid').attr('placeholder', 'Comment required for -1').focus();
+        }
+      },
       success : function(result) {
         if (text) {
           $("#text_" + pk + "_" + leave_as).addClass('is-valid');

@@ -20,6 +20,7 @@ categories can flip a lot between BAP tracks while an existing ``BapAward`` refl
 ``set_category`` opts back in for Uncategorized lots with no award.
 """
 
+import logging
 from collections import defaultdict
 
 from django.db.models import Count, Max, Q
@@ -40,6 +41,8 @@ from auctions.species_matching import (
     singularize,
     suggest_species,
 )
+
+logger = logging.getLogger(__name__)
 
 #: Picklist size before "search instead" is the honest answer.
 MAX_CHOICES = 12
@@ -334,6 +337,41 @@ def allow_again(rejection):
     SpeciesNameVote.objects.filter(search_text=name, species=species, agrees=False).delete()
     rejection.delete()
     return name, species
+
+
+def forget_common_name(species, name, user=None):
+    """Take one exact common or alternate name off one species, so a generic lot name ("tetra") that some
+    species carries stops matching it exactly (and ``remember_not_a_species`` can then take it).
+
+    Removes the species' designated ``common_name`` if it is that name, and every ``SpeciesCommonName`` row
+    of that species spelled that way (compared normalised, as lookups are). The scientific name is never
+    touched. The name cache rows that would keep answering *name* with this species are deleted too.
+    Returns ``(removed names, cache rows cleared)``; ``([], 0)`` when the species carried no such name.
+    Each removal is written to the log as a species history line.
+    """
+    normalized = normalize(name)
+    if not normalized:
+        return [], 0
+    removed = []
+    if species.common_name and species.common_name_normalized == normalized:
+        removed.append(species.common_name)
+        species.common_name = ""
+        species.save()
+    for row in list(species.common_names.filter(name_normalized=normalized)):
+        removed.append(row.name)
+        row.delete()
+    if not removed:
+        return [], 0
+    cleared = SpeciesSearchCache.objects.filter(search_text=normalized, species=species).delete()[0]
+    logger.info(
+        "Species history: species %s (%s) lost the common name %r, by %s; %s name cache row(s) cleared",
+        species.pk,
+        species.scientific_name,
+        normalized,
+        getattr(user, "pk", None),
+        cleared,
+    )
+    return removed, cleared
 
 
 def dismiss_duplicate(species):

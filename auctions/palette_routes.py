@@ -738,6 +738,20 @@ ROUTE_LIST: list[Route] = [
         keywords=["announcement embed", "widget", "news"],
     ),
     _r(
+        "club_next_event_embed",
+        "Embeddable next club event",
+        "Club",
+        scope=SCOPE_CLUB,
+        keywords=["next event embed", "widget"],
+    ),
+    _r(
+        "club_sponsors_embed",
+        "Embeddable club sponsors",
+        "Club",
+        scope=SCOPE_CLUB,
+        keywords=["sponsors embed", "donors", "widget"],
+    ),
+    _r(
         "club_auction_embed",
         "Embeddable current auction",
         "Club",
@@ -1291,6 +1305,7 @@ EXCLUDED: dict[str, str] = {
     "discord_connect": "Sends a browser to Discord to check which servers it is in; reached only by a redirect.",
     "discord_callback": "Discord's redirect back after Connect with Discord; never opened by hand.",
     "club_current_auction": "A link a club puts on its website that always opens its current auction.",
+    "club_next_event": "A link a club puts on its website that always opens its next event.",
     "club_site_address_check": "Answers the website address field as it is typed; nothing to open.",
     "club_site_dialog": "A small form opened by a pencil in edit mode on the club's own site.",
     "club_site_dialog_item": "A small form opened by a pencil in edit mode on the club's own site.",
@@ -1375,6 +1390,7 @@ EXCLUDED: dict[str, str] = {
     "guess_category": _AUTOCOMPLETE,
     "get_auction_info": _API,
     "auction_page_action": "POST-only: the auction page's banner buttons. Nothing to look at.",
+    "club_leave": "POST-only: the Leave club button beside your membership on the club page. Nothing to look at.",
     "auction_leave": "POST-only: the X next to Join on the auction page. Nothing to look at.",
     "reverify_email": (
         "Only for someone whose mail recently bounced, who reaches it from Join (and join_auction's error); "
@@ -1517,8 +1533,7 @@ EXCLUDED: dict[str, str] = {
     # Donation modals needing a vendor or email; the two real pages are in the catalog.
     "club_donation_vendor": _API,
     "club_donation_vendor_create": _API,
-    "club_donation_contact": _API,
-    "club_donation_dossier": _API,
+    "club_donation_vendor_import": "POST-only, from the Import CSV button on the donation vendor list.",
     "club_donation_email": _API,
     "club_donation_vendor_delete": _ACTION_ONLY,
     "club_announcement_retract": (
@@ -1863,6 +1878,38 @@ def route_needs_an_auction(key: str) -> bool:
 # --- resolving a route to a URL ----------------------------------------------
 
 
+#: US states and the postal abbreviation a club may be stored under, for :func:`_club_key`.
+# fmt: off
+_US_STATES = {
+    "alabama": "al", "alaska": "ak", "arizona": "az", "arkansas": "ar", "california": "ca",
+    "colorado": "co", "connecticut": "ct", "delaware": "de", "district of columbia": "dc",
+    "florida": "fl", "georgia": "ga", "hawaii": "hi", "idaho": "id", "illinois": "il",
+    "indiana": "in", "iowa": "ia", "kansas": "ks", "kentucky": "ky", "louisiana": "la",
+    "maine": "me", "maryland": "md", "massachusetts": "ma", "michigan": "mi", "minnesota": "mn",
+    "mississippi": "ms", "missouri": "mo", "montana": "mt", "nebraska": "ne", "nevada": "nv",
+    "new hampshire": "nh", "new jersey": "nj", "new mexico": "nm", "new york": "ny",
+    "north carolina": "nc", "north dakota": "nd", "ohio": "oh", "oklahoma": "ok", "oregon": "or",
+    "pennsylvania": "pa", "rhode island": "ri", "south carolina": "sc", "south dakota": "sd",
+    "tennessee": "tn", "texas": "tx", "utah": "ut", "vermont": "vt", "virginia": "va",
+    "washington": "wa", "west virginia": "wv", "wisconsin": "wi", "wyoming": "wy",
+}
+# fmt: on
+_STATE_NAMES = re.compile(r"\b(" + "|".join(sorted(_US_STATES, key=len, reverse=True)) + r")\b")
+_CLUB_SUFFIXES = {"inc", "incorporated", "society"}
+
+
+def _club_key(name: str) -> str:
+    """A club's name as comparable text: lower case, punctuation gone, a spelled-out US state turned into its
+    postal abbreviation, and a trailing Inc / Society dropped. Applied to the typed name and to every stored one,
+    so "Northern Virginia Aquarium Society, Inc." and "Northern VA Aquarium" are the same club."""
+    text = re.sub(r"[^a-z0-9]+", " ", (name or "").lower()).strip()
+    text = _STATE_NAMES.sub(lambda found: _US_STATES[found.group(1)], text)
+    words = text.split()
+    while len(words) > 1 and words[-1] in _CLUB_SUFFIXES:
+        words.pop()
+    return " ".join(words)
+
+
 def _club_from_hint(user, hint: str):
     """Find a club the user belongs to or administers, by name, abbreviation or slug."""
     from . import command_palette
@@ -1886,6 +1933,16 @@ def _club_from_hint(user, hint: str):
                 return club
     for club in clubs:
         if lowered in (club.name or "").lower():
+            return club
+    # The user's own clubs only, with a state spelled either way and a trailing Inc or Society ignored.
+    key = _club_key(hint)
+    if not key:
+        return None
+    for club in clubs:
+        if key == _club_key(club.name):
+            return club
+    for club in clubs:
+        if f" {key} " in f" {_club_key(club.name)} ":
             return club
     return None
 

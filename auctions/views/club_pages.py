@@ -24,6 +24,7 @@ from django.shortcuts import get_object_or_404, redirect
 from django.urls import reverse
 from django.utils import timezone
 from django.utils.safestring import mark_safe
+from django.views import View
 from django.views.generic import TemplateView
 
 from auctions import announcements, club_events
@@ -42,7 +43,12 @@ from auctions.models import (
     ClubMember,
     Invoice,
 )
-from auctions.services import club_managed_auctions_for, needs_email_reverification
+from auctions.services import (
+    LEAVE_CLUB_REFUSALS,
+    club_managed_auctions_for,
+    leave_club,
+    needs_email_reverification,
+)
 from auctions.tables import (
     ClubMemberHTMxTable,
 )
@@ -61,6 +67,7 @@ from .base import (
     _process_invoice_membership_renewal,
     _ytd_month_starts,
     can_view_club_members,
+    club_from_url,
     safe_next_url,
 )
 
@@ -354,6 +361,23 @@ class ClubDetailView(ClubViewMixin, TemplateView):
             )
             messages.success(request, f"You have joined {self.club.name}!")
         return redirect(reverse("club_detail", kwargs={"slug": self.club.slug}))
+
+
+class ClubLeave(LoginRequiredMixin, View):
+    """The Leave club button beside your own membership: ends your membership, and only yours."""
+
+    def post(self, request, slug):
+        club = club_from_url(slug)
+        if not club:
+            raise Http404
+        member = ClubMember.objects.filter(club=club, user=request.user, is_deleted=False).first()
+        if member:
+            problem = leave_club(member)
+            if problem:
+                messages.error(request, LEAVE_CLUB_REFUSALS[problem])
+            else:
+                messages.success(request, f"You've left {club.name}.")
+        return redirect(reverse("club_detail", kwargs={"slug": club.slug}))
 
 
 def _process_pending_membership_renewal_for_member(club, member):

@@ -1377,3 +1377,18 @@ class ClubMemberUpdateTests(CsvImportTestMixin, TestCase):
         self.assertEqual(response.status_code, 404)
         self.member.refresh_from_db()
         self.assertFalse(self.member.is_deleted)
+
+
+@override_settings(SINGLE_CLUB_MODE=False)
+class ClosedToNewMembersLineTests(TestCase):
+    """The club page never says the club isn't accepting new members: it showed up in search results."""
+
+    def test_the_closed_to_new_members_line_is_never_shown(self):
+        club = Club.objects.create(name="Closed Club", allow_joining=False)
+        page = reverse("club_detail", kwargs={"slug": club.slug})
+        self.assertNotContains(self.client.get(page), "not currently accepting new members")
+        user = User.objects.create_user("closed_visitor", "closed_visitor@example.com", "pw")
+        self.client.force_login(user)
+        self.assertNotContains(self.client.get(page), "not currently accepting new members")
+        ClubMember.objects.create(club=club, user=user, name="Member")
+        self.assertNotContains(self.client.get(page), "not currently accepting new members")

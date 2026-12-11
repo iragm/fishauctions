@@ -25,7 +25,7 @@ from auctions.models import (
 )
 from auctions.test_mcp_admin import AdminEndpointCase
 from auctions.test_species import make_species
-from auctions.tests import StandardTestCase
+from auctions.tests import StandardTestCase, give_contact_info
 
 
 class SpeciesFlagTests(StandardTestCase):
@@ -303,6 +303,59 @@ class ClubAuctionBannerTests(StandardTestCase):
             "Create a new club auction",
             self.client.get(reverse("club_detail", kwargs={"slug": self.club.slug})).content.decode(),
         )
+
+    def _page(self):
+        self.client.force_login(self.user)
+        return self.client.get(reverse("club_detail", kwargs={"slug": self.club.slug})).content.decode()
+
+    def test_the_banner_says_this_club_not_its_name(self):
+        page = self._page()
+        self.assertIn("This club has no upcoming auction.", page)
+        self.assertNotIn("Harbor Aquarium Society has no upcoming", page)
+
+    def test_recent_club_auctions_are_offered_to_copy_one_button_each_kind(self):
+        # Both are old enough to have ended, so the club still needs an auction.
+        Auction.objects.filter(pk__in=[self.online_auction.pk, self.in_person_auction.pk]).update(club=self.club)
+        page = self._page()
+        self.assertIn(f"?copy={self.online_auction.slug}", page)
+        self.assertIn("New online auction from This auction is online", page)
+        self.assertIn(f"?copy={self.in_person_auction.slug}", page)
+        self.assertIn("New in person auction from This auction is in-person", page)
+        self.assertNotIn("Create a new club auction", page)
+
+    def test_only_the_kind_the_club_has_made_is_offered(self):
+        Auction.objects.filter(pk=self.online_auction.pk).update(club=self.club)
+        page = self._page()
+        self.assertIn("New online auction from", page)
+        self.assertNotIn("New in person auction from", page)
+
+    def test_an_old_auction_is_not_offered(self):
+        old = timezone.now() - datetime.timedelta(days=600)
+        Auction.objects.filter(pk=self.online_auction.pk).update(club=self.club, date_posted=old)
+        page = self._page()
+        self.assertNotIn("New online auction from", page)
+        self.assertIn("Create a new club auction", page)
+
+    def test_the_new_auction_form_with_copy_offers_only_the_copy(self):
+        give_contact_info(self.user)
+        self.client.force_login(self.user)
+        url = reverse("create_auction")
+        plain = self.client.get(url).content.decode()
+        self.assertIn("Create online auction", plain)
+        copying = self.client.get(url, {"copy": self.online_auction.slug}).content.decode()
+        self.assertNotIn("Create online auction", copying)
+        self.assertNotIn("Create in-person auction", copying)
+        self.assertIn("auction-copy", copying)
+        self.assertIn(f"Copy {self.online_auction}", copying)
+
+    def test_the_auction_list_shows_the_clubs_icon_beside_the_name(self):
+        Club.objects.filter(pk=self.club.pk).update(icon="club_icons/icon.png")
+        Auction.objects.filter(pk=self.online_auction.pk).update(club=self.club)
+        Auction.objects.filter(pk=self.in_person_auction.pk).update(club=None)
+        self.client.force_login(self.user)
+        page = self.client.get(reverse("auctions"), {"query": ""}).content.decode()
+        self.assertEqual(page.count("rounded-1 flex-shrink-0 me-1"), 1)
+        self.assertIn("width='18' height='18' class='rounded-1", page)
 
     def test_a_slug_naming_online_or_clone_doesnt_change_the_auction_type(self):
         from django.test import RequestFactory as Factory

@@ -53,6 +53,7 @@ from . import command_palette, palette_routes, source_code
 from .documents.models import TOPIC_LABELS, TOPICS
 from .documents.search import can_use_library
 from .helper_functions import known_timezones, placed_timezone
+from .lot_feedback import FeedbackRefused, set_feedback
 from .models import AuctionTOS, ClubMember, DonationEmail, DonationVendor, Lot
 from .services import (
     apply_club_member_to_tos,
@@ -3170,6 +3171,28 @@ def leave_auction(request, params: dict[str, Any]) -> dict[str, Any]:
     if paid_club:
         summary += f" Your paid {paid_club.name} membership isn't cancelled or refunded."
     return _ok(summary, auction=auction.slug)
+
+
+def leave_club(request, params: dict[str, Any]) -> dict[str, Any]:
+    """End the caller's own club membership, the Leave club button. ``services.leave_club_problem`` says when
+    they can't; only the caller's own membership is ever touched.
+    """
+    from .services import LEAVE_CLUB_REFUSALS
+    from .services import leave_club as leave_club_service
+
+    members, problem = _my_memberships(request.user, _str(params, "club"))
+    if problem:
+        return problem
+    if len(members) > 1:
+        return _need(
+            "Which club do you want to leave?",
+            [{"label": member.club.name, "value": member.club.slug} for member in members[:AMBIGUOUS_LIMIT]],
+        )
+    member = members[0]
+    why = leave_club_service(member)
+    if why:
+        return _error(f"{member.club.name}: {LEAVE_CLUB_REFUSALS[why]}")
+    return _ok(f"You've left {member.club.name}.", club=member.club.slug)
 
 
 def _membership_card(member) -> dict[str, Any]:
@@ -7188,12 +7211,9 @@ def award_points(request, params: dict[str, Any]) -> dict[str, Any]:
 #   record_donation_contact    a request made on their own form, by phone or at the counter
 #   record_donation_email      a message in the caller's own mailbox, either way
 #
-# Adding a row sends nothing. What is rationed is contacting, and it already was:
-# ``donations.MAX_DONATION_EMAILS_PER_DAY`` a club a day, counted off the stored messages, so a call
-# here and the site's own dialog draw on one allowance. There is deliberately no bulk add and no
-# import -- a list of four hundred strangers is four hundred confirmed writes, and it buys nothing,
-# since this site's mailbox is what is bounded and not the address book. The caller's own mailbox is
-# not this site's to ration: ``record_donation_email`` files what went through it, and spends nothing.
+# Adding a row sends nothing. Nothing rations contacting either: the club's own staff and their
+# assistants write the mail. ``record_donation_email`` files what went out of the caller's own mailbox.
+# There is no bulk add here; the donation page's Import CSV button is the importer.
 
 
 def _donation_club_or_problem(request, params: dict[str, Any], key: str = "club"):
@@ -7253,24 +7273,13 @@ def _vendor_row(vendor, *, latest_reply=None) -> dict[str, Any]:
         "last_contact": vendor.last_contact.strftime("%Y-%m-%d") if vendor.last_contact else None,
         "followup_due": timezone.localtime(vendor.followup_due).strftime("%Y-%m-%d") if vendor.followup_due else None,
         "followup_overdue": bool(vendor.is_followup_due),
+        "website": vendor.website or None,
+        "has_logo": bool(vendor.logo),
+        "last_donated_on": vendor.last_donated_on.isoformat() if vendor.last_donated_on else None,
+        "show_on_site": bool(vendor.show_on_site),
         "latest_reply": untrusted(latest_reply) if latest_reply else None,
         "can_be_contacted": bool(vendor.can_be_contacted),
         "cannot_contact_reason": vendor.cannot_contact_reason or None,
-    }
-
-
-def _quota_block(club) -> dict[str, Any]:
-    """What is left of the club's daily donation-email allowance. On every donation answer, because it is
-    what decides whether the next send is refused.
-    """
-    from . import donations
-
-    quota = donations.donation_email_quota(club)
-    return {
-        "emails_sent_today": quota.used,
-        "emails_left_today": quota.remaining,
-        "daily_email_limit": quota.limit,
-        "allowance_resets": quota.resets_in_words,
     }
 
 
@@ -7312,15 +7321,12 @@ def _dossier_block(club, vendor, asked_by=None) -> dict[str, Any]:
     """The club's answers to what a vendor's request form asks, for a vendor this site can't write to.
 
     ``Club.donation_dossier`` is the one list, shared with the dialog a person uses, so a tool and a
-    copy button can't disagree about the club's tax ID. The reply address is the vendor's own, which is
-    what turns a form submission into a tracked conversation.
+    copy button can't disagree about the club's tax ID.
     """
     rows = dict(club.donation_dossier(asked_by=asked_by))
     event = club.next_donation_event
     if event:
         rows["Event"] = event
-    if club.sends_donation_email and vendor.reply_to_address:
-        rows["Email for their reply"] = vendor.reply_to_address
     return rows
 
 
@@ -7328,15 +7334,15 @@ def _email_footer(vendor) -> str | None:
     """What an email to *vendor* written in the caller's own mailbox has to end with, or ``None`` when no
     email may be written to them.
 
-    ``donations.unsubscribe_footer``, the same text this site appends to its own: the club's postal
-    address and the vendor's unsubscribe link don't stop being owed because the mail went another way.
+    ``donations.unsubscribe_footer`` for the own-mailbox flow: the vendor's unsubscribe link, when the club
+    keeps it on. (Mail this site sends itself always carries the club's address and the link.)
     """
     from . import donations
 
     if vendor.contacted_off_site or not vendor.can_be_contacted:
         return None
     try:
-        return donations.unsubscribe_footer(vendor).strip()
+        return donations.unsubscribe_footer(vendor, own_mailbox=True).strip() or None
     except donations.MissingMailingAddress:
         return None
 
@@ -7397,7 +7403,6 @@ def list_donation_vendors(request, params: dict[str, Any]) -> dict[str, Any]:
         "count": total,
         "showing": len(page),
         "offset": offset,
-        **_quota_block(club),
         "summary": f"{total} of {club.name}'s donation vendors {label}.{_showing(total, limit, offset)}",
         "followups": _donation_followups(club),
         **_about(club=club),
@@ -7464,6 +7469,11 @@ def describe_donation_vendor(request, params: dict[str, Any]) -> dict[str, Any]:
         "club_sends_the_email": bool(club.sends_donation_email),
         "club_donation_context": club.donation_context.strip() or None,
         "club_mailing_address": club.mailing_address.strip() or None,
+        "club_tax_id": club.donation_tax_id.strip() or None,
+        "about_the_address_and_tax_id": (
+            "When you write an email to a vendor, put club_mailing_address and club_tax_id in it only in "
+            "the first email to them, or when they ask for them. Leave them out of follow-ups and replies."
+        ),
         "club_next_event": club.next_donation_event or None,
         "email_footer": _email_footer(vendor),
         # Only where it is the thing needed: for an email vendor it is a second copy of the club's
@@ -7471,7 +7481,6 @@ def describe_donation_vendor(request, params: dict[str, Any]) -> dict[str, Any]:
         "what_their_form_asks_for": (
             _dossier_block(club, vendor, asked_by=request.user) if vendor.contacted_off_site else None
         ),
-        **_quota_block(club),
         "summary": summary,
         "followups": _donation_followups(club),
         **_about(club=club),
@@ -7485,11 +7494,34 @@ def _vendor_form(club, data, instance=None):
     return DonationVendorForm(data, instance=instance, club=club)
 
 
+#: ``logo_url`` wasn't sent, as against sent blank (which clears the logo).
+_NO_LOGO = object()
+
+
+def _logo_from_params(params: dict[str, Any]):
+    """``(picture, problem)`` for a ``logo_url`` param: the fetched picture, ``None`` to clear, or ``_NO_LOGO``.
+
+    The address is fetched by ``donations.fetch_logo``: public addresses only, an image, and a size limit.
+    """
+    from . import donations
+
+    if params.get("logo_url") is None:
+        return _NO_LOGO, None
+    url = _str(params, "logo_url")
+    if not url:
+        return None, None
+    try:
+        return donations.fetch_logo(url), None
+    except donations.LogoProblem as error:
+        return None, _error(f"I couldn't use that logo: {error}")
+
+
 def add_donation_vendor(request, params: dict[str, Any]) -> dict[str, Any]:
     """Add one donation vendor through ``DonationVendorForm``, with the Add button's history line.
 
     One row a call. Nothing goes out: a vendor is a record until somebody contacts them.
     """
+    from . import donations
     from .models import ClubHistory
 
     club, problem = _donation_club_or_problem(request, params)
@@ -7525,14 +7557,33 @@ def add_donation_vendor(request, params: dict[str, Any]) -> dict[str, Any]:
             "contact_url": _str(params, "contact_url") or _str(params, "url"),
             "status": status,
             "context": _str(params, "context") or _str(params, "notes"),
+            "website": _str(params, "website"),
+            "last_donated_on": _str(params, "last_donated_on"),
+            "show_on_site": ("true" if _flag(params, "show_on_site") else "false")
+            if _flag(params, "show_on_site") is not None
+            else "",
         },
     )
     if not form.is_valid():
         return _form_problem(form)
+    logo, problem = _logo_from_params(params)
+    if problem:
+        return problem
     # ``save(commit=False)`` already sets the club and starts the follow-up clock.
     vendor = form.save(commit=False)
     vendor.createdby = request.user
+    if _str(params, "followup_due"):
+        from datetime import datetime, time
+
+        from django.utils.dateparse import parse_date
+
+        day = parse_date(_str(params, "followup_due"))
+        if day is None:
+            return _error(f"I couldn't read “{_str(params, 'followup_due')}” as a date. Use YYYY-MM-DD.")
+        vendor.followup_due = timezone.make_aware(datetime.combine(day, time.min), timezone.get_current_timezone())
     vendor.save()
+    if logo not in (_NO_LOGO, None):
+        donations.save_logo(vendor, logo)
     ClubHistory.objects.create(
         club=club,
         user=request.user,
@@ -7563,6 +7614,7 @@ def update_donation_vendor(request, params: dict[str, Any]) -> dict[str, Any]:
     """Change one vendor's status, email, contact name, notes or follow-up date, through the form the vendor
     panel posts. "Donation received" is a person's word, which is why it is here and not in the summarizer.
     """
+    from . import donations
     from .models import ClubHistory
 
     club, problem = _donation_club_or_problem(request, params)
@@ -7572,11 +7624,16 @@ def update_donation_vendor(request, params: dict[str, Any]) -> dict[str, Any]:
     if problem:
         return problem
     changes: dict[str, Any] = {}
+
+    def given(*keys):
+        """The first of these keys the caller sent, even if blank: sending "" clears a field."""
+        return next((key for key in keys if params.get(key) is not None), None)
+
     for key in ("contact_name", "email"):
-        if _str(params, key):
+        if given(key):
             changes[key] = _str(params, key)
-    if _str(params, "contact_url") or _str(params, "url"):
-        changes["contact_url"] = _str(params, "contact_url") or _str(params, "url")
+    if given("contact_url", "url"):
+        changes["contact_url"] = _str(params, given("contact_url", "url"))
     if _str(params, "contact_method"):
         method = _contact_method(_str(params, "contact_method"))
         if method is None:
@@ -7589,29 +7646,30 @@ def update_donation_vendor(request, params: dict[str, Any]) -> dict[str, Any]:
         # Somebody went and found their form for a vendor with no address: the method has to follow, or
         # the answer sits on a row that still says it can't be contacted.
         changes["contact_method"] = DonationVendor.CONTACT_WEBFORM
-    if _str(params, "context") or _str(params, "notes"):
-        changes["context"] = _str(params, "context") or _str(params, "notes")
+    if given("context", "notes"):
+        changes["context"] = _str(params, given("context", "notes"))
     if _str(params, "new_name"):
         changes["name"] = _str(params, "new_name")
     if "website" in params:
         changes["website"] = _str(params, "website")
-    if _str(params, "last_donated_on"):
+    if "last_donated_on" in params:
         changes["last_donated_on"] = _str(params, "last_donated_on")
     if _flag(params, "show_on_site") is not None:
         changes["show_on_site"] = "true" if _flag(params, "show_on_site") else "false"
-    if _str(params, "followup_due") or _str(params, "date"):
-        changes["followup_due"] = _str(params, "followup_due") or _str(params, "date")
+    if given("followup_due", "date"):
+        changes["followup_due"] = _str(params, given("followup_due", "date"))
     if _str(params, "status"):
         status = _vendor_status(_str(params, "status"))
         if status is None:
             return _error(f"I don't know the vendor status “{_str(params, 'status')}”.")
         changes["status"] = status
-    if not club.site_enabled and {"website", "last_donated_on", "show_on_site"} & set(changes):
-        return _error(f"{club.name} has no website to thank sponsors on.")
-    if not changes:
+    logo, problem = _logo_from_params(params)
+    if problem:
+        return problem
+    if not changes and logo is _NO_LOGO:
         return _need(
-            f"What should I change about {vendor.name}? Their status, email, contact name, the notes on "
-            "them, or when to follow up."
+            f"What should I change about {vendor.name}? Any of their details: name, status, email, contact "
+            "name, how to contact them, the notes on them, website, logo, last donation, or when to follow up."
         )
     if vendor.unsubscribed and ({"status", "email"} & set(changes)):
         # The form disables both fields for an unsubscribed vendor, so it would keep the old value and
@@ -7632,6 +7690,9 @@ def update_donation_vendor(request, params: dict[str, Any]) -> dict[str, Any]:
     if not form.is_valid():
         return _form_problem(form)
     vendor = form.save()
+    if logo is not _NO_LOGO:
+        donations.save_logo(vendor, logo)
+        changes["logo"] = True
     ClubHistory.objects.create(
         club=club,
         user=request.user,
@@ -7659,10 +7720,10 @@ def contact_donation_vendor(request, params: dict[str, Any]) -> dict[str, Any]:
     """Send a donation email the caller wrote, through ``donations.send_request`` -- or file it through
     ``donations.record_copied_request`` for a club that sends its own donation mail.
 
-    Those two add everything that isn't the message: the club's postal address, the unsubscribe link,
-    the per-vendor reply address that lands the answer back on this row, the follow-up clock, and the
-    daily allowance. Only the subject and body are the caller's, which is the part this site was
-    writing for itself before.
+    Those two add everything that isn't the message: the unsubscribe link (when the club keeps it on),
+    the per-vendor reply address that lands the answer back on this row, and the follow-up clock. The
+    postal address and tax ID are the caller's to put in a first email: describe_donation_vendor hands
+    them over.
     """
     from . import donations
     from .donations import DonationSendError
@@ -7690,9 +7751,8 @@ def contact_donation_vendor(request, params: dict[str, Any]) -> dict[str, Any]:
     body = _str(params, "body") or _str(params, "message")
     if not subject or not body:
         return _need(f"What should the email to {vendor.name} say? I need a subject line and a body.")
-    blocked = donations.contact_blocked_reason(vendor)
-    if blocked:
-        return _error(blocked)
+    if not vendor.can_be_contacted:
+        return _error(vendor.cannot_contact_reason or f"{vendor.name} can't be contacted.")
     try:
         if club.sends_donation_email:
             donations.send_request(vendor, subject=subject[:200], body=body, user=request.user)
@@ -7713,7 +7773,6 @@ def contact_donation_vendor(request, params: dict[str, Any]) -> dict[str, Any]:
         vendor=vendor.name,
         club=club.name,
         vendor_status=vendor.get_status_display(),
-        **_quota_block(club),
         followups=_donation_followups(club),
         **_about(club=club),
     )
@@ -7721,10 +7780,9 @@ def contact_donation_vendor(request, params: dict[str, Any]) -> dict[str, Any]:
 
 def record_donation_contact(request, params: dict[str, Any]) -> dict[str, Any]:
     """Write down a donation request that was made somewhere this site can't reach, through
-    ``donations.record_offsite_contact`` -- the body of the Mark contacted button on ``DonationDossierView``.
+    ``donations.record_offsite_contact`` -- what is written down after somebody fills in a vendor's own form.
 
-    Spends none of the daily email allowance: the person did the asking, on the vendor's own website or
-    over the phone, and no mail left here. It sets the same follow-up clock and status a send does, so a
+    The person did the asking, on the vendor's own website or over the phone, and no mail left here. It sets the same follow-up clock and status a send does, so a
     vendor asked through their form still comes up for a nudge.
     """
     from . import donations
@@ -7758,7 +7816,6 @@ def record_donation_contact(request, params: dict[str, Any]) -> dict[str, Any]:
         vendor=vendor.name,
         club=club.name,
         vendor_status=vendor.get_status_display(),
-        **_quota_block(club),
         followups=_donation_followups(club),
         **_about(club=club),
     )
@@ -7828,8 +7885,7 @@ def record_donation_email(request, params: dict[str, Any]) -> dict[str, Any]:
 
     For a club working its list from somebody's own email, with an assistant connected to that mailbox:
     this is the record a reply to the vendor's tracked alias, or a request sent from this site, would
-    have made by itself. Nothing is sent and no model of ours reads anything, so neither of the club's
-    daily allowances is spent.
+    have made by itself. Nothing is sent and no model of ours reads anything.
     """
     from . import donations
 
@@ -9889,11 +9945,60 @@ def _unchanged_form_data(form) -> dict[str, Any]:
     return {name: ("" if value is None else value) for name, value in data.items()}
 
 
+_MOST_CHOICES_LISTED = 15
+
+
+def _choices_text(form_field) -> str:
+    """A choice field's allowed values as ``value (label)``, for an error or a description. Blank for a field
+    with none to list; long lists (a model choice field) are cut, saying so."""
+    if isinstance(form_field, forms.ModelChoiceField):
+        return ""
+    choices = [(value, label) for value, label in getattr(form_field, "choices", ()) if value not in (None, "")]
+    if not choices:
+        return ""
+    shown = choices[:_MOST_CHOICES_LISTED]
+    text = ", ".join(str(value) if str(value) == str(label) else f"{value} ({label})" for value, label in shown)
+    return text + (", and more" if len(choices) > _MOST_CHOICES_LISTED else "")
+
+
+def _with_choices(problem: dict[str, Any], form, names) -> dict[str, Any]:
+    """*problem*'s error with the allowed values of each rejected choice field in *names* on the end."""
+    if "error" not in problem:
+        return problem
+    said = []
+    for name in names:
+        field = form.fields.get(name)
+        if (
+            name in form.errors
+            and isinstance(field, forms.ChoiceField)
+            and not isinstance(field, (forms.BooleanField, forms.ModelChoiceField))
+        ):
+            choices = _choices_text(field)
+            if choices:
+                said.append(f"Allowed values for {name}: {choices}.")
+    if said:
+        problem["error"] = f"{problem['error']} {' '.join(said)}"
+    return problem
+
+
+def _auction_setting_choices() -> str:
+    """The auction settings that take one of a few named values, for the tool's description."""
+    from .models import Auction
+
+    parts = []
+    for model_field in Auction._meta.get_fields():
+        choices = getattr(model_field, "choices", None)
+        if choices and model_field.name not in _AUCTION_SETTINGS_NOT_SPOKEN:
+            values = ", ".join(str(value) for value, _label in choices if value not in (None, ""))
+            parts.append(f"{model_field.name}: {values}")
+    return "; ".join(parts)
+
+
 def _auction_form_problem(auction, form, touched) -> dict[str, Any]:
     """``_form_problem`` for an ``AuctionEditForm``, naming any field outside ``touched`` whose broken rule
     blocks the change: the form validates the whole auction.
     """
-    problem = _form_problem(form)
+    problem = _with_choices(_form_problem(form), form, touched)
     elsewhere = [name for name in form.errors if name not in touched and name in form.fields]
     if elsewhere and "error" in problem:
         labels = ", ".join(str(form.fields[name].label or name.replace("_", " ")) for name in elsewhere)
@@ -10031,7 +10136,7 @@ def _set_one_lot_field_setting(request, auction, field_name: str, params: dict[s
         data[field_name] = str(raw)
     form = _lot_field_settings_form(auction, data)
     if not form.is_valid():
-        return _form_problem(form)
+        return _with_choices(_form_problem(form), form, [field_name])
     auction = form.save()
     auction.create_history(applies_to="RULES", user=user, action=f"Edited {via(request)}", form=form)
     label = str(form_field.label or field_name.replace("_", " "))
@@ -10402,12 +10507,21 @@ def club_website_snippets(request, params: dict[str, Any]) -> dict[str, Any]:
         for permission in ("permission_edit_club", "permission_manage_auctions")
     ):
         return _error(f"You don't have permission to see {club.name}'s website snippets.")
+    from . import club_sites
+
     # Relative; mcp.tools makes them absolute for agents.
     embeds = [
         ("events", "Upcoming events", "club_events_embed", True),
         ("past_events", "What we've been doing", "club_past_events_embed", True),
+        ("next_event", "Our next event", "club_next_event_embed", True),
         ("auction", "The current auction", "club_auction_embed", club.current_auction_id is not None),
         ("announcement", "Our latest announcement", "club_announcements_embed", True),
+        (
+            "sponsors",
+            "Our donors and sponsors",
+            "club_sponsors_embed",
+            club.donation_sponsors_embed and club_sites.sponsors(club).exists(),
+        ),
         ("leaderboard", "Breeder award leaderboard", "bap_embed", club.enable_breeder_award_program),
     ]
     snippets = []
@@ -12763,8 +12877,6 @@ def leave_feedback(request, params: dict[str, Any]) -> dict[str, Any]:
     """Leave feedback on a lot as its buyer or seller (``Feedback``). The side is read off the lot: buyer
     feedback lands in ``Lot.feedback_*``, seller feedback in ``Lot.winner_feedback_*``.
     """
-    from .views import FEEDBACK_TEXT_MAX_LENGTH
-
     user = request.user
     lot, problem = _resolve_lot(request, params)
     if problem:
@@ -12792,24 +12904,18 @@ def leave_feedback(request, params: dict[str, Any]) -> dict[str, Any]:
             "Was it good, bad or neither, and is there anything you want to say about it? "
             "I can record a rating, a comment, or both."
         )
-    fields = []
-    if as_buyer:
-        if rating is not None:
-            lot.feedback_rating = rating
-            fields.append("feedback_rating")
-        if text:
-            lot.feedback_text = text[:FEEDBACK_TEXT_MAX_LENGTH]
-            fields.append("feedback_text")
-        about = "the seller"
-    else:
-        if rating is not None:
-            lot.winner_feedback_rating = rating
-            fields.append("winner_feedback_rating")
-        if text:
-            lot.winner_feedback_text = text[:FEEDBACK_TEXT_MAX_LENGTH]
-            fields.append("winner_feedback_text")
-        about = "the buyer"
-    lot.save(update_fields=fields)
+    try:
+        set_feedback(
+            lot,
+            "winner" if as_buyer else "seller",
+            user=user,
+            source="assistant",
+            rating=rating,
+            text=text,
+        )
+    except FeedbackRefused as error:
+        return _error(f"{error} Tell me what went wrong with lot {lot.lot_number_display} and I'll record both.")
+    about = "the seller" if as_buyer else "the buyer"
     words = {1: "positive", 0: "neutral", -1: "negative"}
     said = f"{words[rating]} feedback" if rating is not None else "a comment"
     return _ok(
@@ -12851,6 +12957,128 @@ def _feedback_rating(params: dict[str, Any]) -> int | None:
     if value is None or value not in (-1, 0, 1):
         return None
     return value
+
+
+def find_lots_by_feedback(request, params: dict[str, Any]) -> dict[str, Any]:
+    """Lots with feedback left about their seller, filtered by rating or by having a comment.
+
+    Scope is the caller's own sold lots, plus every lot in an auction they administer; naming an auction
+    that they don't administer narrows to their own lots in it.
+    """
+    user = request.user
+    rating_hint = params.get("feedback") if params.get("feedback") not in (None, "") else params.get("rating")
+    rating = _feedback_rating({"rating": rating_hint}) if rating_hint not in (None, "") else None
+    if rating_hint not in (None, "") and rating is None and str(rating_hint).strip().lower() not in {"any", "all"}:
+        return _error("feedback must be negative, positive, neutral or any.")
+    has_comment = _preference_boolean(params.get("has_comment"))
+    own = user.userdata.my_lots_qs
+    admin_auctions = user.userdata.auctions_i_admin
+    if _str(params, "auction"):
+        auction, problem = _auction_or_problem(request, params)
+        if problem:
+            return problem
+        lots = Lot.objects.filter(auction=auction, is_deleted=False)
+        if not _is_auction_admin(user, auction):
+            lots = lots.filter(pk__in=own.values("pk"))
+        scope = f"in {auction.title}"
+    else:
+        lots = Lot.objects.filter(Q(pk__in=own.values("pk")) | Q(auction__in=admin_auctions), is_deleted=False)
+        scope = "you sold or that are in auctions you run"
+    commented = Q(feedback_text__isnull=False) & ~Q(feedback_text="")
+    if rating == 0:
+        # A neutral rating is every lot's default; only a comment says anybody left it.
+        lots = lots.filter(feedback_rating=0).filter(commented)
+    elif rating is not None:
+        lots = lots.filter(feedback_rating=rating)
+    else:
+        lots = lots.filter(~Q(feedback_rating=0) | commented)
+    if has_comment is True:
+        lots = lots.exclude(feedback_text__isnull=True).exclude(feedback_text="")
+    elif has_comment is False:
+        lots = lots.filter(Q(feedback_text__isnull=True) | Q(feedback_text=""))
+    total = lots.count()
+    limit, offset = _slice(params)
+    words = {1: "positive", 0: "neutral", -1: "negative"}
+    rows = []
+    page = list(lots.select_related("auction", "auctiontos_seller").order_by("-date_posted")[offset : offset + limit])
+    own_pks = set(own.filter(pk__in=[lot.pk for lot in page]).values_list("pk", flat=True))
+    for lot in page:
+        row: dict[str, Any] = {
+            "lot_number": lot.lot_number_display,
+            "name": untrusted_short(lot.lot_name),
+            "auction": lot.auction.title if lot.auction else None,
+            "rating": words[lot.feedback_rating],
+            "comment": untrusted_short(lot.feedback_text or "") or None,
+            "url": lot.lot_link,
+        }
+        if lot.auctiontos_seller and lot.pk not in own_pks:
+            row["seller"] = untrusted_short(lot.auctiontos_seller.name)
+        rows.append(row)
+    return {
+        "found": bool(total),
+        "lots": rows,
+        "count": total,
+        "showing": len(rows),
+        "offset": offset,
+        "summary": f"{total} lots {scope} have matching feedback.{_showing(total, limit, offset)}",
+    }
+
+
+def set_gift_card_code(request, params: dict[str, Any]) -> dict[str, Any]:
+    """Set or clear the private gift card code on a lot. The seller and the auction's admins only.
+
+    The one place the code is written. It is never echoed back, never put in history, and the MCP call
+    log drops it (``mcp.usage.SECRET_ARGUMENTS``).
+    """
+    user = request.user
+    lot, problem = _resolve_lot(request, params)
+    if problem:
+        return problem
+    is_admin = bool(lot.auction and _is_auction_admin(user, lot.auction))
+    if not (lot.is_owned_by(user) or is_admin):
+        return _error(f"You can't edit {untrusted_short(lot.lot_name)}.")
+    code = str(params.get("code") or "").strip()
+    clear = _preference_boolean(params.get("clear")) is True
+    if not code and not clear:
+        return _need("What is the gift card code? To remove it, say clear.")
+    if len(code) > 200:
+        return _error("A gift card code can be up to 200 characters.")
+    new_code = "" if clear else code
+    if new_code == (lot.gift_card_code or ""):
+        # Saving the same code again changes nothing, so it must not send the winner a second copy.
+        return _ok(
+            f"The gift card code on lot {lot.lot_number_display} is already {'clear' if clear else 'that'}.",
+            **_lot_echo(lot),
+        )
+    lot.gift_card_code = new_code
+    fields = ["gift_card_code"]
+    if new_code:
+        # Only a new code goes out again. Clearing keeps the record of what was already sent.
+        lot.gift_card_code_sent_on = None
+        lot.gift_card_code_sent_to = ""
+        fields += ["gift_card_code_sent_on", "gift_card_code_sent_to"]
+    lot.save(update_fields=fields)
+    if lot.auction:
+        lot.auction.create_history(
+            applies_to="LOTS",
+            action=f"{'Cleared' if clear else 'Set'} the gift card code on lot {lot.lot_number_display} {via(request)}",
+            user=user,
+        )
+    if not clear:
+        # A code added after the winner already paid goes out an hour after payment, or now if that has passed.
+        invoice = lot.winner_invoice
+        if invoice and invoice.status == "PAID" and invoice.date_paid:
+            from .tasks import GIFT_CARD_DELAY_SECONDS
+
+            due = invoice.date_paid + timezone.timedelta(seconds=GIFT_CARD_DELAY_SECONDS)
+            invoice.schedule_gift_card_codes(countdown=int((due - timezone.now()).total_seconds()))
+    return _ok(
+        f"Cleared the gift card code on lot {lot.lot_number_display}."
+        if clear
+        else f"Saved the gift card code on lot {lot.lot_number_display}. It is emailed to the winner an hour after "
+        "their invoice is paid.",
+        **_lot_echo(lot),
+    )
 
 
 def hide_chat_message(request, params: dict[str, Any]) -> dict[str, Any]:
@@ -13727,6 +13955,25 @@ register(
         aliases={"name"},
         confirm_template="Leave",
         examples=["take me out of the fall auction", "I joined the wrong auction"],
+    )
+)
+
+register(
+    Action(
+        name="leave_club",
+        description=(
+            "Take the user out of a club they are a member of. Refuses, saying why, while their paid "
+            "membership is current. It removes their membership and the auction participant rows it made, "
+            "keeping rows the club added by hand and rows with an invoice. It only ever removes the "
+            "person asking."
+        ),
+        params={"club": "string, optional. Club name; omit when they belong to only one."},
+        danger=DANGER_CONFIRM,
+        resolver=leave_club,
+        destructive=True,
+        aliases={"name"},
+        confirm_template="Leave",
+        examples=["take me out of the aquarium club", "I want to leave this club"],
     )
 )
 
@@ -14952,7 +15199,7 @@ register(
     Action(
         name="club_website_snippets",
         description=(
-            "What a club can put on its OWN website: embeds for its events, past events, current "
+            "What a club can put on its OWN website: embeds for its events, past events, next event, current "
             "auction, latest announcement and breeder award leaderboard, plus a calendar members "
             "can subscribe to. Each says whether it would show anything right now, and comes with "
             "the one-line script tag to paste. Read-only."
@@ -15351,7 +15598,10 @@ register(
         ),
         params={
             "setting": "string, required. Which setting, by its name on the auction's rules page.",
-            "value": "string or boolean, required. What to set it to. On/off for a checkbox.",
+            "value": (
+                "string or boolean, required. What to set it to. On/off for a checkbox; a setting that takes "
+                "one of a few values needs one of them exactly (" + _auction_setting_choices() + ")."
+            ),
             "auction": "string, optional. Auction slug or title. See my_context.",
         },
         danger=DANGER_CONFIRM,
@@ -15763,6 +16013,31 @@ register(
 
 register(
     Action(
+        name="find_lots_by_feedback",
+        description=(
+            "Find lots that have feedback left about their seller, by rating or by whether it has a "
+            "comment: 'which of my lots got a negative rating?', 'any feedback with a comment on my "
+            "auction's lots?'. Covers the lots the user sold and every lot in an auction they "
+            "administer, nobody else's."
+        ),
+        params={
+            "feedback": (
+                "string, optional. negative, positive, neutral or any. Default any. Neutral finds only lots whose "
+                "feedback has a comment, since a neutral rating with no comment is every lot that has none."
+            ),
+            "has_comment": "boolean, optional. True for only feedback with a comment, false for only without.",
+            "auction": "string, optional. Auction slug or title. Default: all the user's lots and the auctions they run.",
+            **PAGING_PARAMS,
+        },
+        danger=DANGER_SAFE,
+        resolver=find_lots_by_feedback,
+        lookup=True,
+        examples=["which of my lots got negative feedback?", "show feedback with comments on my auction"],
+    )
+)
+
+register(
+    Action(
         name="price_history",
         description=(
             "What one thing has sold for before, out of the auctions this user is part of. This is "
@@ -16104,9 +16379,9 @@ register(
             "them, and the emails to and from them with the newest first. This is what their "
             "last message actually said, which list_donation_vendors only summarizes in a line. "
             "It also returns the club's own donation details — its standing description, its "
-            "postal address, its next event, and whether this site sends the mail or the club "
-            "copies it out — and the email_footer that an email to them written in your own "
-            "mailbox has to end with. Club donation staff only."
+            "postal address and tax ID (for the first email only), its next event, and whether this "
+            "site sends the mail or the club copies it out — and the email_footer, if any, that an "
+            "email to them written in your own mailbox has to end with. Club donation staff only."
         ),
         params={
             "vendor": "string, required. The business name, their contact's name, or their email address.",
@@ -16126,7 +16401,8 @@ register(
         description=(
             "Put one business on a club's donation list: a shop to ask, or one that has already "
             "given something. Adding a row sends nothing — contact_donation_vendor does that. "
-            "One business a call; there is no import. Club donation staff only."
+            "One business a call; the donation page has an Import CSV button for a list. Club donation "
+            "staff only."
         ),
         params={
             "name": "string, required. The business name.",
@@ -16146,6 +16422,14 @@ register(
                 "it goes to whoever writes the email, so it is the difference between a good "
                 "request and a generic one."
             ),
+            "followup_due": "string, optional. YYYY-MM-DD, the day they first come up for a nudge. Default today.",
+            "website": "string, optional. Their website.",
+            "logo_url": (
+                "string, optional. A web address of their logo; the site fetches and stores it (a public "
+                "PNG or JPEG under 3 MB), for the sponsors embed."
+            ),
+            "last_donated_on": "string, optional. YYYY-MM-DD of their latest donation.",
+            "show_on_site": "boolean, optional. Thank them on the club website's sponsors page.",
             "club": "string, optional. Club name. See my_context.",
         },
         danger=DANGER_CONFIRM,
@@ -16164,8 +16448,9 @@ register(
     Action(
         name="update_donation_vendor",
         description=(
-            "Change one donation vendor: their status, email, contact name, the notes on them, or "
-            "when to chase them again. Recording that a donation actually arrived is this — "
+            "Change any detail of one donation vendor: name, status, email, contact name, how to "
+            "contact them, the notes on them, website, last donation, or when to chase them next "
+            "(followup_due). Send an empty string to clear a field. Recording that a donation actually arrived is this — "
             "'received' is the one status nothing infers from an email, because somebody has to "
             "have the thing in their hands. Club donation staff only."
         ),
@@ -16184,7 +16469,11 @@ register(
             "context": "string, optional. Replaces what the club knows about them.",
             "followup_due": "string, optional. YYYY-MM-DD, the day they should come up for a nudge.",
             "new_name": "string, optional. A correction to the business name.",
-            "website": "string, optional. Their website, linked from the club website's sponsors page.",
+            "website": "string, optional. Their website, linked from the sponsors embed and the club website's sponsors page.",
+            "logo_url": (
+                "string, optional. A web address of their logo; the site fetches and stores it (a public "
+                "PNG or JPEG under 3 MB). Empty removes the logo."
+            ),
             "last_donated_on": "string, optional. YYYY-MM-DD of their latest donation; sponsors show for a year after it.",
             "show_on_site": "boolean, optional. Thank them on the club website's sponsors page.",
             "club": "string, optional. Club name. See my_context.",
@@ -16211,8 +16500,7 @@ register(
             "Write down that somebody asked a donation vendor whose requests don't go by email — "
             "filled in the form on their own site, phoned them, or asked at the counter. This site "
             "can't do any of those, so this is the record that it happened: it moves the vendor to "
-            "'initial email sent' and starts the follow-up clock, and it spends none of the club's "
-            "daily email allowance. Club donation staff only."
+            "'initial email sent' and starts the follow-up clock. Club donation staff only."
         ),
         params={
             "vendor": "string, required. The business name, their contact's name, or their email address.",
@@ -16237,18 +16525,19 @@ register(
         open_world=True,
         description=(
             "Email one donation vendor a message you wrote, and record it against them. The site "
-            "adds the club's postal address, the unsubscribe link and a reply address that brings "
+            "adds the unsubscribe link (if the club keeps it on) and a reply address that brings "
             "their answer back onto their row. A club set up to send its own donation mail gets "
-            "the message filed to copy out instead of sent. Counts against the club's daily "
-            "donation-email allowance, which every donation read reports; an email sent from your "
-            "own mailbox is record_donation_email's, and spends none of it. Club donation staff only."
+            "the message filed to copy out instead of sent. Put the club's mailing address and tax "
+            "ID (describe_donation_vendor has both) in the first email to a vendor, or when they ask; "
+            "leave them out of later ones. An email sent from your own mailbox is "
+            "record_donation_email's. Club donation staff only."
         ),
         params={
             "vendor": "string, required. The business name, their contact's name, or their email address.",
             "subject": "string, required. The subject line.",
             "body": (
                 "string, required. The message as plain text, signed off from the club. No "
-                "unsubscribe line and no postal address: both are appended."
+                "unsubscribe line: it is appended."
             ),
             "club": "string, optional. Club name. See my_context.",
         },
@@ -16269,8 +16558,8 @@ register(
             "Record one email from your own mailbox against a donation vendor: one the club sent "
             "them, or their reply. This is how a club that writes to vendors from its own email, "
             "through a mail connector such as Gmail's, keeps the list current: it moves the vendor's "
-            "status and follow-up date the way mail through this site does, and it never counts "
-            "against the daily donation-email allowance, because nothing is sent from here. A "
+            "status and follow-up date the way mail through this site does; nothing is sent from "
+            "here. A "
             "message_id already on file is not recorded again. Club donation staff only."
         ),
         params={
@@ -16829,7 +17118,10 @@ register(
         params={
             "lot": "string, required. The lot number, or its name.",
             "rating": ("string, optional. positive, neutral or negative. Give a rating, a comment, or both."),
-            "text": "string, optional. What to say about the other person, up to 500 characters.",
+            "text": (
+                "string, optional. What to say about the other person, up to 500 characters. "
+                "Required with a negative rating."
+            ),
             "as": (
                 "string, optional. buyer or seller, for a lot the caller both bought and sold. "
                 "Worked out from the lot when it is left out."
@@ -16844,6 +17136,28 @@ register(
         aliases={"name", "query", "lot_id", "comment", "feedback", "role"},
         confirm_template="Leave feedback",
         examples=["leave positive feedback on lot 9", "the fish arrived dead, negative feedback on lot 12"],
+    )
+)
+
+register(
+    Action(
+        name="set_gift_card_code",
+        description=(
+            "Set or clear the private gift card code on a lot that is a digital gift card, for the lot's "
+            "seller or an auction admin. The code is emailed to the winner an hour after their invoice is "
+            "paid, and is never shown anywhere else. 'the code for lot 9 is ABCD-1234'."
+        ),
+        params={
+            "lot": "string, required. The lot number, or its name.",
+            "code": "string, required unless clearing. The gift card code.",
+            "clear": "boolean, optional. True to remove the code from the lot.",
+            "auction": "string, optional. Auction slug or title. See my_context.",
+        },
+        danger=DANGER_CONFIRM,
+        resolver=set_gift_card_code,
+        aliases={"name", "query", "lot_id"},
+        confirm_template="Set a lot's gift card code",
+        examples=["the gift card code for lot 9 is ABCD-1234", "clear the gift card code on lot 9"],
     )
 )
 
@@ -17825,13 +18139,17 @@ _FIND_THE_FIELD = (
 )
 _DONATION_DESK = (
     "Chasing sponsors is a spreadsheet job done sitting down: the thread you are answering, the "
-    "status you are correcting and the daily allowance you are spending are all on the donations "
+    "status you are correcting are all on the donations "
     "page, and none of them fit in a one-line box. The email itself is worse -- it goes to a "
     "stranger in the club's name and somebody reads it before it leaves."
 )
 
 #: Actions offered over ``/mcp/`` and left off the palette's tool list: name -> why.
 MCP_ONLY_SKILLS: dict[str, str] = {
+    "set_gift_card_code": (
+        "A secret typed to an assistant: the palette stores what people say to it, and a code has no "
+        "business in a transcript."
+    ),
     "my_requests": (
         "The palette writes a request down by itself when it fails, so the people it asked for "
         "mostly never knew they asked; the ones who did asked their own assistant, which is where "
@@ -17885,6 +18203,10 @@ MCP_ONLY_SKILLS: dict[str, str] = {
     "set_invoice_renewal": _PRECISE_TARGET,
     "resend_member_card": _PRECISE_TARGET,
     "leave_feedback": _PRECISE_TARGET,
+    "leave_club": (
+        "Said once per club at most, and refused with a reason while dues are paid; the button is right "
+        "there on the club page."
+    ),
     "leave_auction": (
         "Said once per auction at most, and often refused with a reason to read; the X next to Join "
         "is right there on the auction page."
@@ -18016,8 +18338,6 @@ SKILLS: dict[str, str] = {
     # The donation desk. One panel serves add and edit, so ``update_donation_vendor`` rides on the
     # same page as its twin.
     "DonationVendorPanelView": "add_donation_vendor",
-    "DonationContactView": "contact_donation_vendor",
-    "DonationDossierView": "record_donation_contact",
     "ClubDonationSettingsView": "update_club_setting",
     # The account pages. Password, email and social sign-in stay pages (allauth, verification email).
     "UserLocationUpdate": "update_contact_info",
@@ -18046,6 +18366,7 @@ SKILLS: dict[str, str] = {
     "ImageDelete": "remove_lot_image",
     "AuctionInfo": "join_auction",
     "AuctionLeave": "leave_auction",
+    "ClubLeave": "leave_club",
     "ClubAnnouncementsView": "send_club_announcement",
     "ClubAnnouncementRetractView": "retract_announcement",
     "ClubEditView": "update_club_setting",
@@ -18189,6 +18510,10 @@ NOT_A_SKILL: dict[str, str] = {
     "ClubSiteDialogView": (
         "The small forms behind edit mode's pencils on the club's own site; save_site_menu_link, "
         "save_site_officer and save_site_page change the same things for an agent."
+    ),
+    "DonationVendorImportView": (
+        "Takes a spreadsheet file from the computer it is on; an assistant adds vendors one at a time with "
+        "add_donation_vendor."
     ),
     "ClubSiteSponsorView": ("A sponsor typed in by hand; add_donation_vendor records a donor for an agent."),
     "ClubEventAutocomplete": _MACHINE,

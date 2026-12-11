@@ -194,8 +194,9 @@ PROMPTS: tuple[Prompt, ...] = (
         "which of them to write to.\n"
         "4. For each one I pick, describe_donation_vendor, then write the email and save it as a draft "
         "in my mailbox, to their address, as a reply in the same thread when there is one. End every "
-        "one with the email_footer exactly as it comes: the club's postal address and the vendor's "
-        "unsubscribe link go on every donation email. Skip anyone it says can't be contacted. For a "
+        "one with the email_footer exactly as it comes, when there is one: it is the vendor's unsubscribe "
+        "link. In the first email to a vendor, also put the club's mailing address and tax ID in it (not "
+        "in later ones, unless they ask). Skip anyone it says can't be contacted. For a "
         "vendor who takes requests through a form on their own site, give me what_their_form_asks_for "
         "and the link instead, and once I've filled it in, record_donation_contact. Don't send them "
         "unless I tell you to. List the drafts with a link to each.\n"
@@ -216,10 +217,7 @@ PROMPTS: tuple[Prompt, ...] = (
         "   - An answer to them: reply to what they asked in the first sentence, and don't introduce the "
         "club or ask again. If they asked where or how to send something, put the club's mailing "
         "address in the body. If they said no, thank them and say the club won't ask again. Under 150 "
-        "words.\n"
-        "\n"
-        "None of this counts against the club's daily donation-email limit, which is only for mail this "
-        "site sends.",
+        "words.",
     ),
     Prompt(
         "find_donation_vendors",

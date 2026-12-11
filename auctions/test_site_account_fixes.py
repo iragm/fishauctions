@@ -34,6 +34,7 @@ from auctions.account_deletion import delete_account
 from auctions.context_processors import add_location, dismissed_cookies_tos
 from auctions.models import (
     AssistantSkillRequest,
+    AuctionHistory,
     Category,
     Club,
     ClubMember,
@@ -41,6 +42,7 @@ from auctions.models import (
     Invoice,
     InvoicePayment,
     LLMUsage,
+    Lot,
     LotHistory,
     PageView,
     RemotePrintJob,
@@ -488,7 +490,7 @@ class FeedbackRatingTests(StandardTestCase):
                 self.assertEqual(self._rate("no_tos", "winner", rating).status_code, 200)
                 self.lot.refresh_from_db()
                 self.assertEqual(self.lot.feedback_rating, 0)
-        self._rate("no_tos", "winner", "-1")
+        self.client.post(f"/api/feedback/{self.lot.pk}/winner/", {"rating": "-1", "text": "arrived dead"})
         self.lot.refresh_from_db()
         self.assertEqual(self.lot.feedback_rating, -1)
         self._rate("no_tos", "winner", "0")
@@ -502,6 +504,77 @@ class FeedbackRatingTests(StandardTestCase):
         self._rate("my_lot", "seller", "1")
         self.lot.refresh_from_db()
         self.assertEqual(self.lot.winner_feedback_rating, 1)
+
+
+class FeedbackHistoryTests(StandardTestCase):
+    """Every feedback change is in the auction's history, with its surface; a -1 needs a comment."""
+
+    def _post(self, username, leave_as, **data):
+        self.client.login(username=username, password="testpassword")
+        return self.client.post(f"/api/feedback/{self.lot.pk}/{leave_as}/", data)
+
+    def _entries(self):
+        return AuctionHistory.objects.filter(auction=self.lot.auction, action__startswith="Feedback on lot")
+
+    def test_a_rating_is_recorded_with_who_and_where(self):
+        self.assertEqual(self._post("no_tos", "winner", rating="1", source="lot_page").status_code, 200)
+        entry = self._entries().get()
+        self.assertEqual(entry.applies_to, "LOTS")
+        self.assertEqual(entry.user.username, "no_tos")
+        self.assertIn("lot page pop-up", entry.action)
+        self.assertIn(self.lot.lot_name, entry.action)
+        self.assertEqual(entry.changed_fields["feedback_rating"], {"from": 0, "to": 1})
+
+    def test_an_unknown_source_is_the_feedback_page_and_a_repeat_writes_nothing(self):
+        self._post("no_tos", "winner", rating="1", source="bogus")
+        self._post("no_tos", "winner", rating="1")
+        entry = self._entries().get()
+        self.assertIn("feedback page", entry.action)
+
+    def test_a_token_caller_is_the_mobile_app(self):
+        from rest_framework.authtoken.models import Token
+
+        token = Token.objects.create(user=User.objects.get(username="no_tos"))
+        response = self.client.post(
+            f"/api/feedback/{self.lot.pk}/winner/", {"rating": "1"}, HTTP_AUTHORIZATION=f"Token {token.key}"
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("mobile app", self._entries().get().action)
+
+    def test_a_negative_without_a_comment_is_refused(self):
+        response = self._post("no_tos", "winner", rating="-1")
+        self.assertEqual(response.status_code, 400)
+        self.lot.refresh_from_db()
+        self.assertEqual(self.lot.feedback_rating, 0)
+        self.assertFalse(self._entries().exists())
+        self.assertEqual(self._post("no_tos", "winner", rating="-1", text="   ").status_code, 400)
+        self.assertEqual(self._post("no_tos", "winner", rating="-1", text="never arrived").status_code, 200)
+        self.lot.refresh_from_db()
+        self.assertEqual(self.lot.feedback_rating, -1)
+
+    def test_a_negative_uses_the_comment_already_saved(self):
+        self._post("my_lot", "seller", text="no show")
+        self.assertEqual(self._post("my_lot", "seller", rating="-1").status_code, 200)
+
+    def test_the_assistant_records_its_source_and_needs_a_comment(self):
+        from auctions.lot_feedback import FeedbackRefused, set_feedback
+
+        user = User.objects.get(username="no_tos")
+        with self.assertRaises(FeedbackRefused):
+            set_feedback(self.lot, "winner", user=user, source="assistant", rating=-1)
+        set_feedback(self.lot, "winner", user=user, source="assistant", rating=-1, text="bad")
+        self.assertIn("assistant", self._entries().get().action)
+
+    def test_the_django_admin_hook_records_a_change(self):
+        from django.contrib.admin.sites import site as admin_site
+
+        model_admin = admin_site._registry[Lot]
+        lot = Lot.objects.get(pk=self.lot.pk)
+        lot.winner_feedback_rating = -1
+        lot.winner_feedback_text = "x"
+        request = type("R", (), {"user": self.admin_user})()
+        model_admin.save_model(request, lot, None, True)
+        self.assertIn("Django admin", self._entries().get().action)
 
 
 class SquareRefundOnAClubInvoiceTests(StandardTestCase):

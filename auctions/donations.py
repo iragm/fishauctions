@@ -1,24 +1,21 @@
 """Donation tracking: asking vendors for donations and reading their replies.
 
 * :func:`summarize_incoming`: a 200-character summary and, when clear, a new vendor status.
-* :func:`draft_request`: write the request from the admin's context and the club's details.
 * :func:`send_request` / :func:`record_copied_request`: record an outgoing message, a follow-up date
   and a history line.
 * :func:`record_own_email`: file a message an AI assistant read in the admin's own mailbox, either way.
 
-Model output is validated before it reaches the database, and prompt inputs are truncated. Limits
-are per club per day (it protects the API bill): drafting and sending share one allowance, incoming
-summaries have their own. Mail in the admin's own mailbox spends neither: none of it left here, and
-no model of ours read or wrote it.
+Model output is validated before it reaches the database, and prompt inputs are truncated. Incoming
+summaries are limited per club per day (it protects the API bill). Mail recorded from the club's own
+mailbox is not limited: the people who write it are the club's own staff and their assistants, over MCP.
+Mail this site sends is limited to :data:`MAX_SITE_SENT_PER_DAY` per club per day, as a safety stop.
 """
 
 from __future__ import annotations
 
 import datetime
 import logging
-import math
 import re
-from dataclasses import dataclass
 from email.utils import parseaddr
 
 from django.core.cache import cache
@@ -38,9 +35,8 @@ logger = logging.getLogger(__name__)
 #: Incoming messages summarized per club per day; extras are still stored.
 MAX_INCOMING_LLM_CALLS_PER_DAY = 30
 
-#: Donation emails a club may send, record as copied, or have drafted per day. Keeps this from
-#: being a mailing tool and caps the bill; a draft counts whether or not it is sent.
-MAX_DONATION_EMAILS_PER_DAY = 30
+#: Donation emails this site sends for one club per day. A safety stop, not a quota to plan around.
+MAX_SITE_SENT_PER_DAY = 200
 
 #: Characters of an incoming email summarized; the rest is quoted threads and signatures.
 INCOMING_BODY_LIMIT = 4000
@@ -58,7 +54,7 @@ _RATE_LIMIT_WINDOW_SECONDS = 60 * 60 * 24
 
 
 def _rate_limit_key(club, bucket):
-    # Local date, matching _day_bounds, so both counters roll over together.
+    # Local date, so the counter rolls over at the club's midnight.
     return f"donation_llm_{bucket}_{club.pk}_{timezone.localtime():%Y%m%d}"
 
 
@@ -81,80 +77,6 @@ def calls_used_today(club, bucket):
         return int(cache.get(_rate_limit_key(club, bucket)) or 0)
     except (TypeError, ValueError):
         return 0
-
-
-@dataclass(frozen=True)
-class DonationEmailQuota:
-    """How much of a club's daily donation-email allowance is left, and when it comes back."""
-
-    used: int
-    limit: int
-    resets_at: datetime.datetime
-
-    @property
-    def remaining(self):
-        return max(self.limit - self.used, 0)
-
-    @property
-    def exhausted(self):
-        return self.used >= self.limit
-
-    @property
-    def percent_used(self):
-        """0-100, for a progress bar. Capped so a bar can't run off the end of its track."""
-        if self.limit <= 0:
-            return 100
-        return min(round(self.used * 100 / self.limit), 100)
-
-    @property
-    def resets_in_words(self):
-        """How long until the allowance refills, as words: "in 3 hours", or "tomorrow"."""
-        seconds = (self.resets_at - timezone.now()).total_seconds()
-        if seconds <= 0:
-            return "now"
-        hours = math.ceil(seconds / 3600)
-        if hours <= 1:
-            return "in less than an hour"
-        if hours < 24:
-            return f"in {hours} hours"
-        return "tomorrow"
-
-    @property
-    def exhausted_message(self):
-        """Shown wherever an admin tries to contact a vendor with nothing left in the tank."""
-        return f"You've hit your limit of {self.limit} donation emails for today. Try again {self.resets_in_words}."
-
-
-def _day_bounds(now=None):
-    """Start of today and the rollover, in the site timezone, so limits reset at the club's midnight."""
-    local = timezone.localtime(now or timezone.now())
-    start = local.replace(hour=0, minute=0, second=0, microsecond=0)
-    return start, start + datetime.timedelta(days=1)
-
-
-def _sent_today(club, start):
-    return DonationEmail.objects.filter(
-        vendor__club=club,
-        direction=DonationEmail.DIRECTION_OUTGOING,
-        channel=DonationEmail.CHANNEL_EMAIL,
-        date__gte=start,
-    ).count()
-
-
-def donation_email_quota(club, *, now=None):
-    """How much of *club*'s daily donation-email allowance is gone.
-
-    The larger of emails recorded in the database (auditable, copies included) and drafts counted in
-    the cache (paid for even if cancelled). Not the sum: a normal send is one of each.
-
-    ``channel`` matters: the allowance is about mail this site sends or writes, so a vendor's own
-    request form -- filled in by a person, on somebody else's website, costing no tokens and no
-    deliverability -- does not spend it. That is the whole reason the column exists.
-    """
-    start, end = _day_bounds(now)
-    sent = _sent_today(club, start)
-    drafted = calls_used_today(club, "draft")
-    return DonationEmailQuota(used=max(sent, drafted), limit=MAX_DONATION_EMAILS_PER_DAY, resets_at=end)
 
 
 # --- text handling -----------------------------------------------------------
@@ -334,7 +256,7 @@ def summarize_incoming(email_row, *, user=None):
     vendor = email_row.vendor
     club = vendor.club
     provider = get_provider()
-    # Before charging, as in ``draft_request``: with no provider nothing is asked, so a site with no
+    # Before charging: with no provider nothing is asked, so a site with no
     # model configured must not spend a club's whole day of budget on calls it never makes.
     if not provider.is_configured():
         return ""
@@ -495,174 +417,6 @@ def _record_incoming(vendor, sender, recipients, subject, body, message_id, date
 
 #: Which of three emails is being written, from :func:`draft_mode`, shared by system prompt and
 #: user turn.
-DRAFT_MODE_FIRST = "first"
-DRAFT_MODE_FOLLOWUP = "followup"
-DRAFT_MODE_REPLY = "reply"
-
-
-def draft_mode(last_email="", last_email_is_outgoing=False):
-    """First approach, nudge, or reply, by what came last."""
-    if not (last_email or "").strip():
-        return DRAFT_MODE_FIRST
-    return DRAFT_MODE_FOLLOWUP if last_email_is_outgoing else DRAFT_MODE_REPLY
-
-
-_DRAFT_SYSTEM_BASE = """You write email for small, volunteer-run hobbyist clubs (aquarium societies \
-and similar) that ask local businesses to donate an item to a raffle or charity auction.
-
-Return a single JSON object with exactly these keys:
-  "subject": a short, specific subject line. No "Re:", no exclamation marks.
-  "body": the email body as plain text.
-
-Rules that hold for every message:
-  - Use only the facts you were given. Never invent a signer's name, a phone number, a website, a \
-date, or a value.
-  - Never state or imply that a donation is tax deductible, and never describe the club as a \
-registered charity or nonprofit, unless you were explicitly given a nonprofit or tax identifier. \
-Whether a gift is deductible depends on the donor's own circumstances, so do not promise it either \
-way.
-  - Warm and direct, not effusive. No emoji, no marketing cliches.
-  - End with a plain sign-off from the club.
-  - Do not write a subject line, headers, or an unsubscribe line in the body; those are added \
-separately. Every message already carries the club's postal address in its footer."""
-
-#: Appended to the base prompt. The system prompt must change per mode: first-approach rules make a
-#: reply read as though nobody opened the vendor's message.
-_DRAFT_RULES = {
-    DRAFT_MODE_FIRST: """
-This is the first approach to this business. They have never heard from the club.
-  - Open by addressing the contact by name if you were given one, otherwise greet the business.
-  - Say who the club is and what the event is.
-  - Make one clear, modest ask. Do not suggest a dollar value.
-  - Say what the business gets: their name in front of local hobbyists who buy their products.
-  - If a tax or nonprofit identifier was supplied, mention it plainly as part of the club's details.
-  - Do not put the club's mailing address in the body. The footer already carries it, and \
-repeating it only makes the email longer.
-  - Under 250 words.""",
-    DRAFT_MODE_FOLLOWUP: """
-The club has already written to this business and has had no answer. This is a nudge, not a second \
-pitch.
-  - Refer back to the earlier email in the first sentence. Never greet them as though this were a \
-first approach, and never re-introduce the club.
-  - Do not repeat the pitch: no restating who the club is, what the event is, or what the business \
-gets out of it. They were told all of that already.
-  - Make it easy to say no, and say so plainly.
-  - Do not put the club's mailing address in the body. The footer already carries it.
-  - Shorter than the first email. Under 120 words.""",
-    DRAFT_MODE_REPLY: """
-The business has written back, and their message is below. You are writing the club's next message \
-inside a conversation they are already part of. This is NOT a donation request -- they have read \
-one already, and they answered it.
-  - Answer what they actually asked, in the first sentence. Everything else is secondary.
-  - Never re-introduce the club, restate the event, repeat the ask, or list what the business gets \
-out of it. Any of those reads as though nobody at the club read their message, which is the worst \
-thing this email can do.
-  - Thank them once, briefly.
-  - If they ask what happens next, how to get a donation to the club, where to send it, or when it \
-is needed, answer concretely. When the answer involves posting or dropping something off, put the \
-club's mailing address in the body where they will see it: the footer is fine print, and an answer \
-to a direct question belongs in the body.
-  - If they have said no, thank them, say the club will not write again about this, and stop there.
-  - Under 150 words, and usually far less. A three-sentence reply is a good reply.""",
-}
-
-
-def draft_system_prompt(mode):
-    """The system prompt for one kind of donation email. Public so tests can read it."""
-    return _DRAFT_SYSTEM_BASE + "\n" + _DRAFT_RULES[mode]
-
-
-def build_draft_prompt(vendor, *, context="", last_email="", last_email_is_outgoing=False):
-    """The user-turn prompt for a donation request. Public for tests. *last_email_is_outgoing* separates a
-    nudge from a reply.
-    """
-    club = vendor.club
-    mode = draft_mode(last_email, last_email_is_outgoing)
-    lines = [
-        f"Club: {club.name}",
-        f"Vendor: {vendor.name}",
-    ]
-    if vendor.contact_name:
-        lines.append(f"Contact name: {vendor.contact_name}")
-    if club.donation_context.strip():
-        lines.append(f"About the club: {truncate_for_model(club.donation_context, CONTEXT_LIMIT)}")
-    if club.can_send_email:
-        # The address is in every footer; the body needs it only if they ask where to send.
-        instruction = (
-            "Club mailing address. Put it in the body if their message asks where or how to send a "
-            "donation, or what happens next; it is in the footer either way:"
-            if mode == DRAFT_MODE_REPLY
-            else "Club mailing address, already in the footer of every email. Do not repeat it in the body:"
-        )
-        lines.append(f"{instruction}\n{club.mailing_address.strip()}")
-    next_event = _next_event_line(club)
-    if next_event:
-        lines.append(f"Next event: {next_event}")
-    if context.strip():
-        lines.append(f"About this vendor: {truncate_for_model(context, CONTEXT_LIMIT)}")
-    if mode == DRAFT_MODE_FIRST:
-        lines.append("There has been no previous contact with this vendor. Write a first approach.")
-    else:
-        heading = (
-            "The last email the club sent this vendor. They have not replied to it, so write a "
-            "short follow-up: refer back to it, do not repeat the whole pitch, and make it easy "
-            "for them to say no. Do not greet them as though this were a first approach:"
-            if mode == DRAFT_MODE_FOLLOWUP
-            else "Their last message to the club, which is what you are answering. Reply to what "
-            "it says. Do not write another donation request:"
-        )
-        lines.append(f"{heading}\n{truncate_for_model(strip_quoted_reply(last_email), LAST_EMAIL_LIMIT)}")
-    return "\n".join(lines)
-
-
-def _next_event_line(club):
-    """One line about the club's next event, or "", so the model has something concrete to ask for.
-
-    ``Club.next_donation_event``, which the dossier modal shows as well: a prompt and a copy button
-    saying different dates would be worse than either saying nothing.
-    """
-    try:
-        return club.next_donation_event
-    except Exception:
-        logger.exception("Could not look up the next event for club %s", club.pk)
-        return ""
-
-
-def draft_request(vendor, *, context="", last_email="", last_email_is_outgoing=False, user=None):
-    """Ask the model for a donation request. Returns ``(subject, body)``; raises :class:`LLMError`."""
-    club = vendor.club
-    quota = donation_email_quota(club)
-    if quota.exhausted:
-        raise LLMError(quota.exhausted_message)
-    provider = get_provider()
-    if not provider.is_configured():
-        # Before charging: nothing was asked.
-        msg = "Automatic email writing is not set up on this site."
-        raise LLMError(msg)
-    # Charged up front, never refunded: the call is paid even if the draft is cancelled.
-    check_rate_limit(club, "draft", MAX_DONATION_EMAILS_PER_DAY)
-
-    prompt = build_draft_prompt(
-        vendor, context=context, last_email=last_email, last_email_is_outgoing=last_email_is_outgoing
-    )
-    system = draft_system_prompt(draft_mode(last_email, last_email_is_outgoing))
-    result = None
-    try:
-        result = provider.complete_json(system, [{"role": "user", "content": prompt}], max_tokens=3000)
-    except LLMError:
-        _record_usage(user, result, f"donation request to {vendor.name}", "donation_draft", success=False)
-        raise
-    _record_usage(user, result, f"donation request to {vendor.name}", "donation_draft", success=True)
-
-    data = result.data if isinstance(result.data, dict) else {}
-    subject = data.get("subject")
-    body = data.get("body")
-    if not isinstance(subject, str) or not isinstance(body, str) or not body.strip():
-        msg = "The language model didn't return an email. Try again, or write one yourself."
-        raise LLMError(msg)
-    return " ".join(subject.split())[:200], body.strip()
-
-
 # --- outgoing mail -----------------------------------------------------------
 
 
@@ -684,35 +438,11 @@ def _check_contactable(vendor):
         raise DonationSendError(vendor.cannot_contact_reason or "This vendor cannot be contacted.")
 
 
-def contact_blocked_reason(vendor, quota=None):
-    """Why an admin can't approach *vendor* now, or "". Covers the vendor and the quota; pass *quota* in lists.
+#: The footer's one line, shared with :func:`strip_donation_footer`.
+FOOTER_MARKER = "If you don't want to be contacted again:"
 
-    The allowance only blocks email. A vendor whose form is on their own site is reached by a person
-    typing into it, so running out of email for the day has nothing to say about them.
-    """
-    reason = vendor.cannot_contact_reason
-    if reason:
-        return reason
-    if vendor.contacted_off_site:
-        return ""
-    quota = donation_email_quota(vendor.club) if quota is None else quota
-    return quota.exhausted_message if quota.exhausted else ""
-
-
-def _check_daily_quota(club):
-    """Refuse past the daily allowance, on every path, not only in the view.
-
-    Counts what was sent, not what was drafted: the draft being sent was already charged, so the day's
-    last draft could otherwise never go out.
-    """
-    quota = donation_email_quota(club)
-    start, _end = _day_bounds()
-    if _sent_today(club, start) >= quota.limit:
-        raise DonationSendError(quota.exhausted_message)
-
-
-#: The footer's first line, shared with :func:`strip_donation_footer`.
-FOOTER_MARKER = "This message is a donation request from:"
+#: The first line of the footer mail this site sends carries, above the club's postal address.
+ADDRESS_FOOTER_MARKER = "This message is a donation request from:"
 
 #: The rule above the footer, so stripping leaves no dangling separator.
 _FOOTER_SEPARATOR_RE = re.compile(r"\n\s*-{2,}\s*$")
@@ -721,47 +451,50 @@ _FOOTER_SEPARATOR_RE = re.compile(r"\n\s*-{2,}\s*$")
 def strip_donation_footer(text):
     """Cut our appended footer off a stored message before it's reused as prompt context."""
     body = text or ""
-    index = body.find(FOOTER_MARKER)
-    if index == -1:
+    indexes = [i for i in (body.find(FOOTER_MARKER), body.find(ADDRESS_FOOTER_MARKER)) if i != -1]
+    if not indexes:
         return body.strip()
-    return _FOOTER_SEPARATOR_RE.sub("", body[:index].rstrip()).strip()
+    return _FOOTER_SEPARATOR_RE.sub("", body[: min(indexes)].rstrip()).strip()
 
 
 class MissingMailingAddress(Exception):
     """The club has no postal address, so no donation email can be composed.
 
-    Raised rather than falling back to the club's name alone: a name is not an address, and a
-    donation request is bulk commercial email to a stranger -- the one thing here that is
-    unambiguously covered by CAN-SPAM and CASL, both of which require a physical address in the
-    message. ``DonationContactView`` turns this into a screen pointing at the settings page.
+    Raised rather than falling back to the club's name alone: a donation request is bulk commercial
+    email to a stranger, and CAN-SPAM and CASL both require a physical address in the message. The
+    address itself is written into the first email by whoever writes it (``describe_donation_vendor``
+    hands it over), so this site only checks that the club has one.
     """
 
 
-def unsubscribe_footer(vendor):
-    """The physical address and opt-out line bulk commercial email must carry.
+def unsubscribe_footer(vendor, *, own_mailbox=False):
+    """What goes under an email: the club's postal address and the vendor's opt-out link.
 
-    The club is named once, as the first line of the address block, added only if the club left it out.
+    Mail this site sends (``own_mailbox=False``) always carries both: the law wants the address, and
+    the link is how a vendor stops all of it. For a draft the agent writes in the club's own mailbox
+    (``own_mailbox=True``) the address is the writer's to put in the first email, and the link is
+    optional per club (``Club.donation_unsubscribe_link``, on by default); this is "" when it's off.
     """
     from django.contrib.sites.models import Site
 
-    domain = Site.objects.get_current().domain
     club = vendor.club
     address = club.mailing_address.strip()
     if not address:
         msg = f"{club.name} has no mailing address set, and a donation request has to carry one."
         raise MissingMailingAddress(msg)
-    if club.name.strip().lower() in address.lower():
-        block = address
-    else:
-        block = f"{club.name}\n{address}"
-    lines = ["", "---", FOOTER_MARKER, block, ""]
-    lines.append(f"If you don't want to be contacted again: https://{domain}{vendor.unsubscribe_url}")
-    return "\n".join(lines)
+    domain = Site.objects.get_current().domain
+    link = f"{FOOTER_MARKER} https://{domain}{vendor.unsubscribe_url}"
+    if own_mailbox:
+        return f"\n---\n{link}\n" if club.donation_unsubscribe_link else ""
+    # The club is named once, as the first line of the address block, added only if the club left it out.
+    block = address if club.name.strip().lower() in address.lower() else f"{club.name}\n{address}"
+    return f"\n---\n{ADDRESS_FOOTER_MARKER}\n{block}\n\n{link}\n"
 
 
-def compose_email_text(vendor, body):
+def compose_email_text(vendor, body, *, own_mailbox=False):
     """The exact text that goes out (or gets copied), footer included."""
-    return f"{body.rstrip()}\n{unsubscribe_footer(vendor)}"
+    footer = unsubscribe_footer(vendor, own_mailbox=own_mailbox)
+    return f"{body.rstrip()}\n{footer}" if footer else body.rstrip()
 
 
 def _record_outgoing(vendor, *, subject, body, user, sender, recipients, message_id="", channel=None):
@@ -816,7 +549,6 @@ def send_request(vendor, *, subject, body, user):
 
     _check_contactable(vendor)
     club = vendor.club
-    _check_daily_quota(club)
     if not club.sends_donation_email:
         msg = "This club is set up to copy/paste donation emails, not send them from this site."
         raise DonationSendError(msg)
@@ -829,6 +561,19 @@ def send_request(vendor, *, subject, body, user):
         msg = (
             "Add a mailing address in club settings first — a postal address for the "
             "club is required on donation emails sent from this site."
+        )
+        raise DonationSendError(msg)
+
+    sent_today = DonationEmail.objects.filter(
+        vendor__club=club,
+        direction=DonationEmail.DIRECTION_OUTGOING,
+        channel=DonationEmail.CHANNEL_EMAIL,
+        date__gte=timezone.localtime().replace(hour=0, minute=0, second=0, microsecond=0),
+    ).count()
+    if sent_today >= MAX_SITE_SENT_PER_DAY:
+        msg = (
+            f"{club.name} has sent {sent_today} donation emails from this site today, which is the most it "
+            "allows in a day. Try again tomorrow."
         )
         raise DonationSendError(msg)
 
@@ -921,8 +666,7 @@ def record_offsite_contact(vendor, *, note="", user=None, channel=None):
     """Record a request made somewhere this site cannot reach: the vendor's own form, a phone call, the
     counter of their shop.
 
-    Costs nothing against the daily email allowance -- ``donation_email_quota`` counts email rows only --
-    because the person did the sending and no mail left here. Everything else is the same bookkeeping
+    No mail left here: the person did the sending. Everything else is the same bookkeeping
     ``send_request`` does: the follow-up clock, the status, the history line.
     """
     channel = channel or vendor.contact_method
@@ -930,11 +674,9 @@ def record_offsite_contact(vendor, *, note="", user=None, channel=None):
         channel = DonationEmail.CHANNEL_WEBFORM
     if channel == DonationEmail.CHANNEL_EMAIL:
         # Email is the one channel this site performs itself, so there is nothing here to report:
-        # filing it as one would spend the daily allowance and leave a row that reads as a sent
-        # message with no message in it.
+        # filing it as one would leave a row that reads as a sent message with no message in it.
         msg = (
-            f"{vendor.name} is contacted by email, which this site sends itself. "
-            "Use the Contact button to write to them."
+            f"{vendor.name} is contacted by email, which this site sends itself. Send it with contact_donation_vendor."
         )
         raise DonationSendError(msg)
     if not vendor.can_be_contacted:
@@ -963,11 +705,10 @@ def record_offsite_contact(vendor, *, note="", user=None, channel=None):
 def record_copied_request(vendor, *, subject, body, user):
     """Record a request the admin copied to send themselves. The site can't verify it was sent."""
     _check_contactable(vendor)
-    _check_daily_quota(vendor.club)
     email_row = _record_outgoing(
         vendor,
         subject=subject,
-        body=compose_email_text(vendor, body),
+        body=compose_email_text(vendor, body, own_mailbox=True),
         user=user,
         sender=(user.email if user else ""),
         recipients=vendor.email,
@@ -1161,3 +902,233 @@ def _record_usage(user, result, query, kind, *, success=True):
         )
     except Exception:
         logger.exception("Could not record donation LLM usage")
+
+
+# --- spreadsheet import ------------------------------------------------------
+
+#: Largest CSV accepted, in bytes, and most rows read from it.
+IMPORT_MAX_BYTES = 1_000_000
+IMPORT_MAX_ROWS = 2000
+
+#: The vendor columns a spreadsheet may carry, in the order the export-shaped example lists them. A
+#: heading is matched without caring about case, spaces or dashes ("Contact name" is ``contact_name``).
+IMPORT_COLUMNS = (
+    "name",
+    "contact_name",
+    "email",
+    "contact_method",
+    "contact_url",
+    "status",
+    "followup_due",
+    "context",
+    "website",
+    "last_donated_on",
+    "show_on_site",
+)
+
+_IMPORT_ALIASES = {
+    "vendor": "name",
+    "vendor_name": "name",
+    "business": "name",
+    "contact": "contact_name",
+    "e_mail": "email",
+    "next_due_date": "followup_due",
+    "follow_up": "followup_due",
+    "followup": "followup_due",
+    "notes": "context",
+    "last_donation": "last_donated_on",
+    "request_form": "contact_url",
+}
+
+
+def _import_choice(raw, choices):
+    """A stored choice value from either the value or its label, or ``None``."""
+    asked = (raw or "").strip().lower().replace("-", "_")
+    for value, label in choices:
+        if asked in (value, str(label).lower(), str(label).lower().replace(" ", "_")):
+            return value
+    return None
+
+
+_TRUE_WORDS = {"yes", "y", "true", "t", "1", "on"}
+_FALSE_WORDS = {"no", "n", "false", "f", "0", "off"}
+
+
+def _import_boolean(raw):
+    """``True`` or ``False`` for a spreadsheet's yes/no cell, any case; ``None`` for a blank one;
+    ``"invalid"`` for anything else.
+    """
+    word = (raw or "").strip().lower()
+    if not word:
+        return None
+    if word in _TRUE_WORDS:
+        return True
+    if word in _FALSE_WORDS:
+        return False
+    return "invalid"
+
+
+def import_vendors_csv(club, raw, *, user=None):
+    """Add the vendors in a spreadsheet to *club*: ``{"added", "skipped", "invalid", "problem"}``.
+
+    A row whose name or email address is already on the club's list (or earlier in the file) is skipped,
+    not updated. Every row goes through ``DonationVendorForm``, so a row is held to what the Add vendor
+    dialog holds it to; a row it refuses is counted in ``invalid`` with the line number and reason.
+    Nothing is sent.
+    """
+    import csv
+    import io
+
+    from .forms import DonationVendorForm
+
+    result = {"added": 0, "skipped": 0, "invalid": [], "problem": ""}
+    if len(raw) > IMPORT_MAX_BYTES:
+        result["problem"] = "That file is too big. Split it into smaller ones."
+        return result
+    try:
+        text = raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        text = raw.decode("latin-1")
+    reader = csv.reader(io.StringIO(text))
+    try:
+        header = next(reader)
+    except (StopIteration, csv.Error):
+        result["problem"] = "That file is empty."
+        return result
+    columns = []
+    for heading in header:
+        key = re.sub(r"[\s\-]+", "_", heading.strip().lower())
+        key = _IMPORT_ALIASES.get(key, key)
+        columns.append(key if key in IMPORT_COLUMNS else None)
+    if "name" not in columns:
+        result["problem"] = "The first row needs a column called name."
+        return result
+
+    existing = DonationVendor.objects.filter(club=club, is_deleted=False)
+    names = {name.strip().lower() for name in existing.values_list("name", flat=True)}
+    emails = {email.strip().lower() for email in existing.exclude(email="").values_list("email", flat=True)}
+    try:
+        rows = list(reader)
+    except csv.Error:
+        result["problem"] = "That doesn't read as a CSV file."
+        return result
+    for number, cells in enumerate(rows[:IMPORT_MAX_ROWS], start=2):
+        row = {key: (cells[i].strip() if i < len(cells) else "") for i, key in enumerate(columns) if key}
+        if not any(row.values()):
+            continue
+        name = row.get("name", "")
+        try:
+            email = clean_email_address(row.get("email", "")) if row.get("email") else ""
+        except ValidationError:
+            email = ""
+        if not name:
+            result["invalid"].append((number, "no name"))
+            continue
+        if name.lower() in names or (email and email.lower() in emails):
+            result["skipped"] += 1
+            continue
+        method = _import_choice(row.get("contact_method"), DonationVendor.CONTACT_METHOD_CHOICES)
+        status = _import_choice(row.get("status"), DonationVendor.STATUS_CHOICES)
+        data = {
+            **row,
+            "contact_method": method or "",
+            "status": status or DonationVendor.STATUS_NEW,
+            "email": email or row.get("email", ""),
+        }
+        if not method and row.get("contact_url") and not row.get("email"):
+            data["contact_method"] = DonationVendor.CONTACT_WEBFORM
+        data.pop("followup_due", None)
+        # The form's own yes/no menu reads only "true"/"false"; the cell is read here, any case.
+        thanked = _import_boolean(row.get("show_on_site"))
+        if thanked == "invalid":
+            result["invalid"].append((number, "show_on_site should be yes or no"))
+            continue
+        data.pop("show_on_site", None)
+        form = DonationVendorForm(data, club=club)
+        if not form.is_valid():
+            reason = "; ".join(f"{', '.join(errors)}" for errors in form.errors.values())
+            result["invalid"].append((number, reason))
+            continue
+        vendor = form.save(commit=False)
+        vendor.createdby = user
+        # Thanked on the website only when the spreadsheet says so.
+        vendor.show_on_site = thanked is True
+        if vendor.status == DonationVendor.STATUS_RECEIVED and vendor.last_donated_on:
+            # Already dated by the spreadsheet; save() would otherwise overwrite it with today.
+            vendor._loaded_status = DonationVendor.STATUS_RECEIVED
+        due = row.get("followup_due")
+        if due:
+            from django.utils.dateparse import parse_date
+
+            day = parse_date(due)
+            if day:
+                vendor.followup_due = timezone.make_aware(
+                    datetime.datetime.combine(day, datetime.time.min), timezone.get_current_timezone()
+                )
+        vendor.save()
+        names.add(vendor.name.strip().lower())
+        if vendor.email:
+            emails.add(vendor.email.strip().lower())
+        result["added"] += 1
+    if len(rows) > IMPORT_MAX_ROWS:
+        result["problem"] = f"Only the first {IMPORT_MAX_ROWS} rows were read."
+    if result["added"]:
+        ClubHistory.objects.create(
+            club=club,
+            user=user,
+            action=f"Imported {result['added']} donation vendors from a spreadsheet",
+            applies_to="DONATIONS",
+        )
+    return result
+
+
+# --- vendor logos ------------------------------------------------------------
+
+#: Largest logo file fetched, and the size it is stored at (its longer side, in pixels).
+LOGO_MAX_BYTES = 3 * 1024 * 1024
+LOGO_MAX_SIDE = 400
+
+
+class LogoProblem(Exception):
+    """A logo address that couldn't be used. The message is safe to show."""
+
+
+def fetch_logo(url):
+    """The picture at *url* as ``(bytes, extension)``, re-saved at ``LOGO_MAX_SIDE``.
+
+    The fetch is ``site_import.fetch``, which refuses private and local addresses at every redirect and
+    bounds size and time. What comes back must be an image: the type the server claims is checked, and
+    then the bytes are opened as one and re-saved, so only pixels are ever stored or served.
+    """
+    from . import club_sites, site_import
+
+    try:
+        body, content_type, _final = site_import.fetch(url.strip(), max_bytes=LOGO_MAX_BYTES)
+    except site_import.ImportProblem as error:
+        raise LogoProblem(str(error)) from error
+    if not content_type.lower().startswith("image/"):
+        msg = "That address isn't a picture."
+        raise LogoProblem(msg)
+    shrunk = club_sites.shrink_picture(body, max_side=LOGO_MAX_SIDE)
+    if shrunk is None:
+        msg = "That address isn't a picture this site can read. Use a PNG or JPEG."
+        raise LogoProblem(msg)
+    return shrunk
+
+
+def save_logo(vendor, fetched):
+    """Store the result of :func:`fetch_logo` as the vendor's logo, or clear it when *fetched* is ``None``."""
+    from django.core.files.base import ContentFile
+
+    if fetched is None:
+        if vendor.logo:
+            vendor.logo.delete(save=False)
+        vendor.logo = None
+        vendor.save(update_fields=["logo"])
+        return
+    data, extension = fetched
+    if vendor.logo:
+        # The old file goes first; a new name would leave it behind, and the same name would collect a suffix.
+        vendor.logo.delete(save=False)
+    vendor.logo.save(f"vendor-{vendor.pk}{extension}", ContentFile(data), save=False)
+    vendor.save(update_fields=["logo"])

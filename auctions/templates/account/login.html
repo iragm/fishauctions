@@ -8,7 +8,7 @@
 
 {% block content %}
     <h3>Sign in or create an account</h3>
-    {% include "account/partials/sign_in_choices.html" %}
+    {% include "account/partials/sign_in_choices.html" with sign_in_page=True %}
 
     {% comment %}The password form stays for anyone who has one, and for anyone who can no longer read the inbox a code would go to. It opens on its own when a password sign-in just failed, so the error is in view.{% endcomment %}
     <details id="password-sign-in" class="mt-4" {% if form.errors %}open{% endif %}>

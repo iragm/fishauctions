@@ -1,0 +1,7 @@
+{% autoescape on %}<ul class="club-sponsors">
+{% for sponsor in sponsors %}  <li class="club-sponsor">
+    {% if sponsor.website %}<a href="{{ sponsor.website }}" target="_blank" rel="noopener">{% endif %}{% if sponsor.logo %}<img class="club-sponsor-logo" src="{{ sponsor.logo }}" alt="{{ sponsor.name }}">{% else %}<span class="club-sponsor-name">{{ sponsor.name }}</span>{% endif %}{% if sponsor.website %}</a>{% endif %}
+  </li>
+{% empty %}  <li class="club-sponsors-empty">No sponsors to thank right now.</li>
+{% endfor %}</ul>
+{% endautoescape %}

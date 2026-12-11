@@ -558,7 +558,8 @@ class EndpointTests(StandardTestCase):
         # No logging, sampling or elicitation: those need the server to speak first. See
         # docs/mcp_next.md.
         self.assertEqual(set(result["capabilities"]), {"tools", "resources", "prompts", "completions"})
-        self.assertTrue(result["serverInfo"]["name"])
+        self.assertEqual(result["serverInfo"]["name"], settings.SITE_DOMAIN)
+        self.assertEqual(result["serverInfo"]["title"], settings.SITE_DOMAIN)
         self.assertTrue(result["instructions"].strip())
         self.assertTrue(result["serverInfo"]["icons"])
         self.assertTrue(result["serverInfo"]["websiteUrl"].startswith("https://"))
@@ -823,6 +824,11 @@ class DiscoveryDocumentTests(StandardTestCase):
         self.assertTrue(document["resource"].endswith("/mcp"))
         self.assertTrue(document["authorization_servers"])
 
+    def test_the_server_is_named_for_the_site_not_a_generic_label(self):
+        document = self.metadata("/.well-known/oauth-protected-resource/mcp")
+        self.assertEqual(document["resource_name"], settings.SITE_DOMAIN)
+        self.assertNotIn("MCP endpoint", json.dumps(document))
+
     def test_cimd_is_advertised_in_the_two_places_claude_reads(self):
         document = self.metadata("/.well-known/oauth-authorization-server")
         self.assertIs(document["client_id_metadata_document_supported"], True)
@@ -939,7 +945,7 @@ class ConnectPageTests(StandardTestCase):
 
     def test_signed_out_the_steps_show_but_not_the_key_form(self):
         body = self.client.get(self.url, follow=True).content.decode()
-        self.assertIn("Add a custom connector", body)
+        self.assertIn("https://claude.ai/plugins", body)
         self.assertNotIn("Create key", body)
         self.client.post(self.url, {"name": "anonymous"})
         self.assertFalse(UserAPIKey.objects.filter(name="anonymous").exists())
@@ -953,8 +959,9 @@ class ConnectPageTests(StandardTestCase):
         body = response.content.decode()
         # The address for Claude, and ChatGPT's official app.
         self.assertIn("/mcp", body)
-        self.assertIn("Add a custom connector", body)
+        self.assertIn("https://claude.ai/plugins", body)
         self.assertIn("chatgpt.com/plugins/", body)
+        self.assertNotIn("customize-connectors", body)
         self.assertIn("Create key", body)
 
     def test_creating_a_key_shows_it_exactly_once(self):

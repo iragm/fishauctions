@@ -924,6 +924,32 @@ class HelpKnowsYourAiAgentsTests(StandardTestCase):
         self.assertContains(response, "Claude is connected 2 times")
         self.assertNotContains(response, "ChatGPT is connected")
 
+    def test_an_agent_connected_twice_at_each_endpoint_is_one_line_each_and_never_repeated(self):
+        self.connect("Claude", count=2)
+        self.connect("Claude", count=2, resource=["https://auction.fish/mcp/admin"])
+        self.connect("ChatGPT")
+        names = [row["name"] for row in help_guides.HelpContext(user=self.user).ai_duplicates]
+        self.assertCountEqual(names, ["Claude", "Claude (admin)"])
+        self.client.force_login(self.user)
+        html = self.client.get(help_guides.GUIDES["ai-agents"].url).content.decode()
+        self.assertEqual(html.count("Claude is connected 2 times"), 1)
+        self.assertEqual(html.count("Claude (admin) is connected 2 times"), 1)
+
+    def test_a_grant_left_behind_by_reconnecting_is_not_a_second_connection(self):
+        from oauth2_provider.models import get_refresh_token_model
+
+        self.connect("Claude", count=2)
+        old = get_refresh_token_model().objects.filter(user=self.user).order_by("pk").first()
+        get_refresh_token_model().objects.filter(pk=old.pk).update(created=timezone.now() - datetime.timedelta(days=30))
+        self.assertEqual(help_guides.HelpContext(user=self.user).ai_duplicates, [])
+
+    def test_a_signed_out_connection_is_not_counted(self):
+        from oauth2_provider.models import get_refresh_token_model
+
+        self.connect("Claude", count=2)
+        get_refresh_token_model().objects.filter(user=self.user).order_by("pk").first().revoke()
+        self.assertEqual(help_guides.HelpContext(user=self.user).ai_duplicates, [])
+
     def test_a_single_connection_says_nothing(self):
         self.connect("Claude")
         self.client.force_login(self.user)

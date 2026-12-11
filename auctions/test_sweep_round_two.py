@@ -20,7 +20,7 @@ from django.urls import reverse
 from django.utils import timezone
 from rest_framework_simplejwt.tokens import RefreshToken
 
-from auctions import donations, palette_actions
+from auctions import palette_actions
 from auctions.mobile.services.devices import DeviceService
 from auctions.mobile.services.payments import PaymentService
 from auctions.mobile.views import MobileGoogleAuthView
@@ -33,14 +33,12 @@ from auctions.models import (
     Club,
     ClubAPIKey,
     ClubMember,
-    DonationEmail,
     Invoice,
     Lot,
     MobileDevice,
     PickupLocation,
     SquareSeller,
 )
-from auctions.test_donations import ROUTING_SETTINGS, DonationTestMixin
 from auctions.test_support import isolated_cache
 from auctions.tests import StandardTestCase
 
@@ -287,37 +285,6 @@ class ClubMemberCheckInAndRenewTests(TestCase):
         self.assertEqual(self.client.post(url).status_code, 404)
         self.member.refresh_from_db()
         self.assertIsNone(self.member.membership_expiration_date)
-
-
-@isolated_cache("sweep-round-two-donations")
-@override_settings(**ROUTING_SETTINGS)
-class DonationQuotaCountsWhatWasSentTests(DonationTestMixin, TestCase):
-    """Drafting spends the allowance too, but the day's last draft must still be sendable."""
-
-    def _spend_the_draft_budget(self):
-        cache.set(donations._rate_limit_key(self.club, "draft"), donations.MAX_DONATION_EMAILS_PER_DAY, timeout=3600)
-
-    def _record_sent(self, count):
-        for index in range(count):
-            DonationEmail.objects.create(
-                vendor=self.vendor, direction=DonationEmail.DIRECTION_OUTGOING, subject=f"R{index}", body="Please"
-            )
-
-    def test_a_drafted_email_goes_out_while_fewer_than_the_limit_were_sent(self):
-        self._spend_the_draft_budget()
-        self._record_sent(donations.MAX_DONATION_EMAILS_PER_DAY - 1)
-        self.assertTrue(donations.donation_email_quota(self.club).exhausted)
-        donations.send_request(self.vendor, subject="Hi", body="Please donate", user=self.admin)
-        self.assertEqual(
-            DonationEmail.objects.filter(direction=DonationEmail.DIRECTION_OUTGOING).count(),
-            donations.MAX_DONATION_EMAILS_PER_DAY,
-        )
-
-    def test_once_the_limit_is_sent_it_is_refused(self):
-        self._spend_the_draft_budget()
-        self._record_sent(donations.MAX_DONATION_EMAILS_PER_DAY)
-        with self.assertRaises(donations.DonationSendError):
-            donations.send_request(self.vendor, subject="Hi", body="Please donate", user=self.admin)
 
 
 @override_settings(SINGLE_CLUB_MODE=False)

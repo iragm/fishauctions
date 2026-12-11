@@ -8,6 +8,7 @@ import logging
 import re
 from datetime import timedelta
 
+from django.db import transaction
 from django.db.models import Q
 from django.utils import timezone
 
@@ -556,6 +557,87 @@ def leave_auction(tos):
     return ""
 
 
+LEAVE_CLUB_REFUSALS = {
+    "paid": "Your membership is paid up, so you can't leave until it runs out.",
+    "only_admin": "You're the club's only admin, so make someone else an admin before you leave.",
+}
+
+
+def leave_club_problem(member, *, lock=False):
+    """Why *member* can't leave their club, as a ``LEAVE_CLUB_REFUSALS`` key, or ``""`` when they can.
+
+    With ``lock``, inside a transaction, the club's other admin rows are locked before they are counted,
+    so two admins leaving at once can't both see the other still there.
+    """
+    if member.is_paid_member:
+        return "paid"
+    if member.permission_admin:
+        others = ClubMember.objects.filter(club=member.club_id, permission_admin=True, is_deleted=False).exclude(
+            pk=member.pk
+        )
+        if lock:
+            others = others.select_for_update()
+            # Evaluated, so the locks are taken now.
+            if not list(others.values_list("pk", flat=True)):
+                return "only_admin"
+            return ""
+        if not others.exists():
+            return "only_admin"
+    return ""
+
+
+def _row_outlives_leaving_the_club(tos):
+    """Whether a participant row stays when its person leaves the club: one the club made by hand, one with
+    an invoice, and anything somebody took part in (lots, bids and payments on it are records).
+
+    A club-managed auction's shadow row is not made by hand, though it says it is: every shadow is written
+    with ``manually_added`` set, and it exists only because of the membership.
+    """
+    from .models import Invoice
+
+    is_shadow = bool(tos.clubmember_id) and tos.auction.is_club_managed
+    made_by_hand = bool(tos.manually_added) and not is_shadow
+    return made_by_hand or Invoice.objects.filter(auctiontos_user=tos).exists() or _has_activity(tos)
+
+
+def leave_club(member):
+    """Take *member*'s own membership away: ``""`` once gone, else the ``LEAVE_CLUB_REFUSALS`` key.
+
+    The member is deactivated, as when an organizer removes them. Only the rows the membership made go:
+    those linked through ``clubmember``, a club-managed auction's shadow rows. The person's own sign-ups
+    to the club's auctions are theirs and stay, as do rows the club added by hand, rows with an invoice
+    and anything somebody took part in. Checked again under a row lock so a double submit can't leave
+    twice.
+    """
+    from django.db import transaction
+
+    with transaction.atomic():
+        locked = ClubMember.objects.select_for_update().select_related("club").filter(pk=member.pk).first()
+        if locked is None or locked.is_deleted:
+            return ""
+        problem = leave_club_problem(locked, lock=True)
+        if problem:
+            return problem
+        club = locked.club
+        removed = 0
+        for tos in AuctionTOS.objects.filter(clubmember=locked).select_related("auction"):
+            if _row_outlives_leaving_the_club(tos):
+                continue
+            tos.auction.create_history(applies_to="USERS", action=f"{tos.name} left {club}", user=locked.user)
+            tos.delete()
+            removed += 1
+        locked.is_deleted = True
+        locked.save(update_fields=["is_deleted"])
+        ClubHistory.objects.create(
+            club=club,
+            user=locked.user,
+            action=f"{locked.display_name} left the club",
+            applies_to="MEMBERS",
+            member=locked,
+        )
+    return ""
+
+
 def paid_club_for(tos):
     """The club whose dues *tos*'s person has paid, for the "leaving doesn't refund it" line, or None."""
     if not tos.auction.is_club_managed:
@@ -1062,6 +1144,34 @@ def clone_lot_hints(lot) -> dict:
     }
 
 
+def copy_gift_card_code(original_lot, new_lot) -> bool:
+    """Move a gift card code onto a copy, only when the original ended unsold with no bids.
+
+    The code is never a form field, so a copy gets it here, server side. Anything that sold, or drew a
+    bid, may have had its code emailed or be about to be, so the copy starts without one. It *moves*:
+    the original is cleared (under a row lock) so one code never sits on two lots.
+    """
+    from .models import Bid, Lot
+
+    if not original_lot.gift_card_code or original_lot.pk == new_lot.pk:
+        return False
+    with transaction.atomic():
+        original = Lot.objects.select_for_update().filter(pk=original_lot.pk).first()
+        if original is None or not original.gift_card_code:
+            return False
+        if original.sold or original.winner_id or original.auctiontos_winner_id or original.winning_price:
+            return False
+        if not (original.ended or not original.active):
+            return False
+        if Bid.objects.filter(lot_number=original).exists():
+            return False
+        new_lot.gift_card_code = original.gift_card_code
+        new_lot.save(update_fields=["gift_card_code"])
+        Lot.objects.filter(pk=original.pk).update(gift_card_code="")
+        original_lot.gift_card_code = ""
+    return True
+
+
 def copy_lot_images(original_lot, new_lot):
     """Copy every image from *original_lot* onto the saved *new_lot*. Returns the new rows.
 
@@ -1088,6 +1198,32 @@ def copy_lot_images(original_lot, new_lot):
         new_image.save()
         copies.append(new_image)
     return copies
+
+
+PLACEHOLDER_RULES_TEXT = "You should remove this line and edit this section to suit your auction."
+
+
+def promotion_problem(auction, description=None) -> str:
+    """Why *auction* can't be promoted yet, or "". One rule for the rules page and the banner's button;
+    *description* is the rules text being saved, where the page has one."""
+    import re
+
+    pattern = r"^(test|mock|trial|example)([-_]|$)|([-_])(test|mock|trial|example)([-_]|$)"
+    if re.search(pattern, auction.slug, re.IGNORECASE):
+        return "Test auctions cannot be promoted."
+    if not auction.admin_checklist_location_set:
+        return "Set the location before promoting this auction"
+    text = (auction.summernote_description if description is None else description) or ""
+    if PLACEHOLDER_RULES_TEXT in text:
+        return (
+            "Edit the text in the rules section above before promoting this auction.  "
+            "There's still placeholder text in there that needs to be removed."
+        )
+    creator = auction.created_by
+    # No creator (the account was deleted) is as untrusted as an unvetted one.
+    if creator is None or not creator.userdata.is_trusted:
+        return "Your account doesn't have permission to promote auctions."
+    return ""
 
 
 def promoting_makes_it_the_clubs_current_auction(auction, was_promoted) -> bool:
@@ -1489,6 +1625,25 @@ def club_needs_an_auction(club, now=None):
         Q(date_end__gt=cutoff) | Q(date_end__isnull=True, date_start__gt=cutoff)
     )
     return not current.exists()
+
+
+#: How recently a club's auction must have been made to be offered as the one to copy.
+COPY_WINDOW = timedelta(days=548)
+
+
+def club_auctions_to_copy(user, club, now=None) -> dict:
+    """The club's last online and last in-person auction made in the past 18 months (one *user* may copy),
+    as ``{"online": auction or None, "in_person": auction or None}``."""
+    since = (now or timezone.now()) - COPY_WINDOW
+    found = {"online": None, "in_person": None}
+    recent = Auction.objects.filter(club=club, is_deleted=False, date_posted__gte=since).order_by("-date_posted")
+    for auction in recent[:20]:
+        key = "online" if auction.is_online else "in_person"
+        if found[key] is None and auction.permission_check(user):
+            found[key] = auction
+        if all(found.values()):
+            break
+    return found
 
 
 def can_start_club_auction(user, club) -> bool:

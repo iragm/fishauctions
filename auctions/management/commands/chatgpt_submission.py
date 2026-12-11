@@ -184,6 +184,10 @@ _DESTROYS = {
     ),
     "remove_bid": "It deletes a bid, and the lot's price falls back to the next-highest bid.",
     "remove_award": "It clears the points decision on a lot and takes back the points it had awarded.",
+    "leave_club": (
+        "It deletes the user's own membership in a club, along with the club's own copies of their "
+        "sign-ups that have no invoice or activity; the club has to add them back to undo it."
+    ),
     "remove_person": (
         "It deletes a person's place in an auction, and is refused if they have an invoice, lots to "
         "sell or lots they won."
