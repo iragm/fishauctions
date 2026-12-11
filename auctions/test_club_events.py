@@ -3134,7 +3134,9 @@ class NextEventEmbedAndLinkTests(TestCase):
         meeting = self._meeting(3)
         self._meeting(8)
         row = self.client.get(self.embed).json()["event"]
-        self.assertEqual((row["title"], row["location"], row["url"], row["is_auction"]), ("Monthly meeting", "1 Main St", "", False))
+        self.assertEqual(
+            (row["title"], row["location"], row["url"], row["is_auction"]), ("Monthly meeting", "1 Main St", "", False)
+        )
         self.assertTrue(row["when"])
         html = self.client.get(self.embed, {"format": "js"}).content.decode()
         self.assertIn("Monthly meeting", html)

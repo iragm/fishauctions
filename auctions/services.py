@@ -1090,6 +1090,30 @@ def copy_lot_images(original_lot, new_lot):
     return copies
 
 
+PLACEHOLDER_RULES_TEXT = "You should remove this line and edit this section to suit your auction."
+
+
+def promotion_problem(auction, description=None) -> str:
+    """Why *auction* can't be promoted yet, or "". One rule for the rules page and the banner's button;
+    *description* is the rules text being saved, where the page has one."""
+    import re
+
+    pattern = r"^(test|mock|trial|example)([-_]|$)|([-_])(test|mock|trial|example)([-_]|$)"
+    if re.search(pattern, auction.slug, re.IGNORECASE):
+        return "Test auctions cannot be promoted."
+    if not auction.admin_checklist_location_set:
+        return "Set the location before promoting this auction"
+    text = (auction.summernote_description if description is None else description) or ""
+    if PLACEHOLDER_RULES_TEXT in text:
+        return (
+            "Edit the text in the rules section above before promoting this auction.  "
+            "There's still placeholder text in there that needs to be removed."
+        )
+    if not auction.created_by.userdata.is_trusted:
+        return "Your account doesn't have permission to promote auctions."
+    return ""
+
+
 def promoting_makes_it_the_clubs_current_auction(auction, was_promoted) -> bool:
     """Turning promotion on makes an auction its club's current one. True if it did.
 

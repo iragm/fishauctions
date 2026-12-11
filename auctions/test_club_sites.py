@@ -260,7 +260,7 @@ class BootstrapBodyTests(TestCase):
             '<div class="position-fixed">Hi</div></div>'
         )
         self.assertTrue(cleaned.startswith('<div class="row">'))
-        for bad in ("position-fixed", "fixed-top", "w-100", "z-3", "onclick", "onmouseover", "javascript:", "position:"):
+        for bad in ("position-fixed", "fixed-top", "w-100", "z-3", "onclick", "onmouseover", "javascript:", "position"):
             self.assertNotIn(bad, cleaned)
         self.assertIn('class="btn btn-primary"', cleaned)
 

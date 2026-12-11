@@ -177,7 +177,10 @@ def sanitize_summernote_html(text, allowed_tags=None, keep_ids=False, bootstrap_
             if normalized_attr == "class":
                 # bs4 parses ``class`` as a list; a string value is split the same way.
                 tokens = attr_value if isinstance(attr_value, list) else str(attr_value).split()
-                kept = [token for token in tokens if token in ALLOWED_SUMMERNOTE_CLASSES or (bootstrap_classes and BOOTSTRAP_CLASS.match(token))
+                kept = [
+                    token
+                    for token in tokens
+                    if token in ALLOWED_SUMMERNOTE_CLASSES or (bootstrap_classes and BOOTSTRAP_CLASS.match(token))
                 ]
                 if kept:
                     tag[attr_name] = kept
