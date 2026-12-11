@@ -6470,6 +6470,7 @@ class ClubDonationSettingsForm(forms.ModelForm):
             "donation_followup_days",
             "donation_context",
             "donation_unsubscribe_link",
+            "donation_sponsors_embed",
             # The dossier, for vendors whose donation request form is on their own site.
             "donation_legal_name",
             "donation_tax_id",
@@ -6558,6 +6559,7 @@ class ClubDonationSettingsForm(forms.ModelForm):
             "donation_followup_days",
             "donation_context",
             "donation_unsubscribe_link",
+            "donation_sponsors_embed",
             LiteralHTML(mailing_address_note),
             Fieldset(
                 "Your details, for their form",

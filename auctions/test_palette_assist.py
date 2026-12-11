@@ -2247,8 +2247,6 @@ class DriftTests(PaletteAssistTestCase):
         "update_donation_vendor": "add_donation_vendor",
         # The invoice page's adjustment rows delete through InvoiceAdjustmentSave's ``delete`` flag.
         "remove_invoice_adjustment": "add_invoice_adjustment",
-        # The Contact dialog's Copy & record is a person recording mail sent from their own mailbox.
-        "record_donation_email": "contact_donation_vendor",
         # A person types a transcription into the document's Edit page, the text box under the scan.
         "save_transcription": "update_document",
         # A website page's Delete button posts to the same page view its Save does.
@@ -2274,7 +2272,15 @@ class DriftTests(PaletteAssistTestCase):
             )
         # Its own page is allauth's, which palette_routes excludes as third-party.
         # And a gift card code is deliberately in no form: the assistant is the only way to set it.
-        no_view_of_its_own = {"change_email", "set_gift_card_code"}
+        # Sending a donation vendor an email is MCP-only on purpose (it lost its page), and so is the gift card code.
+        # Request #87 made sending donation email MCP-only, and recording contact (own mailbox, off-site) with it.
+        no_view_of_its_own = {
+            "change_email",
+            "set_gift_card_code",
+            "contact_donation_vendor",
+            "record_donation_email",
+            "record_donation_contact",
+        }
         self.assertEqual(named, writes - set(self.SHARES_A_VIEW_WITH_ITS_TWIN) - no_view_of_its_own)
 
     def test_the_palette_will_not_run_a_tool_it_never_offered(self):

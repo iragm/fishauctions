@@ -2,7 +2,7 @@
 
 from django.db import migrations
 
-TEXT = """{% load email_tags %}Hi {{ first_name|default:"there" }},
+TEXT = """{% load email_tags %}Hey {{ first_name|default:"there" }},
 
 {% autoescape off %}Thanks for paying. Here is the gift card code for {{ lot_name }}:
 
@@ -13,7 +13,7 @@ The lot: {{ lot_url }}{% endautoescape %}
 """
 HTML = """{% extends "email/base.html" %}{% load email_tags %}
 {% block content %}
-Hi {{ first_name|default:"there" }},<br>
+Hey {{ first_name|default:"there" }},<br>
 <br>
 Thanks for paying. Here is the gift card code for <a href="{{ lot_url }}">{{ lot_name }}</a>:<br>
 <p style="font-size: 18px;"><b>{{ code }}</b></p>

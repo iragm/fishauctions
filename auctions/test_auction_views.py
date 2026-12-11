@@ -830,3 +830,10 @@ class PromoteFromBannerTests(StandardTestCase):
         userdata.save()
         self.client.post(self.url, {"action": "promote"})
         self.assertFalse(self.promoted())
+
+    def test_an_auction_with_no_creator_is_untrusted_rather_than_an_error(self):
+        from auctions.services import promotion_problem
+
+        Auction.objects.filter(pk=self.online_auction.pk).update(created_by=None)
+        self.online_auction.refresh_from_db()
+        self.assertIn("permission", promotion_problem(self.online_auction))

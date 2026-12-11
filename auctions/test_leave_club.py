@@ -111,6 +111,15 @@ class LeaveClubTests(TestCase):
         self.member.refresh_from_db()
         self.assertTrue(self.member.is_deleted)
 
+    def test_the_only_admin_check_locks_the_other_admins(self):
+        from django.db import transaction
+
+        with transaction.atomic():
+            self.assertEqual(leave_club_problem(self.admin_member, lock=True), "only_admin")
+            self.assertEqual(leave_club_problem(self.member, lock=True), "")
+            ClubMember.objects.create(club=self.club, name="Second", permission_admin=True)
+            self.assertEqual(leave_club_problem(self.admin_member, lock=True), "")
+
     def test_the_only_admin_cannot_leave(self):
         self.client.force_login(self.admin)
         response = self.client.post(self.url)
@@ -154,14 +163,23 @@ class LeaveClubTests(TestCase):
         leave_club(self.member)
         self.assertIsNone(self.shadow(auction))
 
-    def test_a_row_the_club_added_by_hand_stays_and_one_they_joined_themselves_goes(self):
+    def test_a_row_the_club_added_by_hand_stays_and_so_does_one_they_joined_themselves(self):
         auction = self.copied_auction()
         by_hand = self.row_in(auction, manually_added=True)
         auction2 = self.copied_auction("Second")
         joined = self.row_in(auction2, manually_added=False)
+        AuctionTOS.objects.filter(pk__in=[by_hand.pk, joined.pk]).update(clubmember=None)
         leave_club(self.member)
         self.assertTrue(AuctionTOS.objects.filter(pk=by_hand.pk).exists())
-        self.assertFalse(AuctionTOS.objects.filter(pk=joined.pk).exists())
+        # Their own sign-up is theirs, not the membership's.
+        self.assertTrue(AuctionTOS.objects.filter(pk=joined.pk).exists())
+
+    def test_a_linked_row_that_nobody_added_by_hand_goes(self):
+        auction = self.copied_auction()
+        linked = self.row_in(auction, manually_added=False)
+        AuctionTOS.objects.filter(pk=linked.pk).update(clubmember=self.member)
+        leave_club(self.member)
+        self.assertFalse(AuctionTOS.objects.filter(pk=linked.pk).exists())
 
     def test_a_row_with_an_invoice_stays(self):
         auction = self.make_managed_auction()
@@ -171,7 +189,7 @@ class LeaveClubTests(TestCase):
         self.client.post(self.url)
         self.assertIsNotNone(self.shadow(auction))
 
-    def test_a_row_found_by_account_and_not_yet_linked_to_the_member_goes_too(self):
+    def test_a_sign_up_the_person_made_themselves_stays_even_in_a_managed_auction(self):
         auction = self.make_managed_auction()
         location = PickupLocation.objects.filter(auction=auction).first()
         row = AuctionTOS.objects.create(
@@ -179,7 +197,7 @@ class LeaveClubTests(TestCase):
         )
         AuctionTOS.objects.filter(pk=row.pk).update(clubmember=None)
         leave_club(self.member)
-        self.assertFalse(AuctionTOS.objects.filter(pk=row.pk).exists())
+        self.assertTrue(AuctionTOS.objects.filter(pk=row.pk).exists())
 
     def test_other_people_and_other_clubs_rows_are_untouched(self):
         auction = self.make_managed_auction()

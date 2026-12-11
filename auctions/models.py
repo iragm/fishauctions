@@ -1145,7 +1145,15 @@ class Club(CloudflareImageMixin, models.Model):
     donation_unsubscribe_link = models.BooleanField(
         default=True,
         verbose_name="Add an unsubscribe link to donation emails",
-        help_text="A vendor who uses it is never contacted again, by any club on this site.",
+        help_text=(
+            "For drafts written to send from your own mailbox. Mail this site sends always has one. "
+            "A vendor who uses it is never contacted again, by any club on this site."
+        ),
+    )
+    donation_sponsors_embed = models.BooleanField(
+        default=False,
+        verbose_name="Thank donors on the club website",
+        help_text="Turns on the donors and sponsors embed. Only vendors with Show on site ticked appear in it.",
     )
     # The dossier: the answers every vendor's donation-request form asks for, kept once instead of
     # being hunted down per form. Text only -- no uploads, so no determination letter lives here.

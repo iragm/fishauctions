@@ -315,21 +315,37 @@ _FENCE_SPAN = re.compile(
 )
 
 
-def fence_club_names(value: Any, names: list[str] | None = None) -> Any:
-    """``value`` with every club name in any string put inside the fence, outside text already fenced. The
-    shared resolvers say a club's name in prose and in a ``club`` field without one; on this endpoint a
-    stranger's club is somebody else's words too."""
+#: Keys whose strings are a machine's: an address, a slug, an id. A club named "https" must not turn
+#: ``https://...`` into a fenced fragment, so these are left whole.
+_IDENTIFIER_KEYS = frozenset({"id", "pk", "url", "link", "href", "slug", "uuid", "key", "src", "path"})
+_IDENTIFIER_SUFFIXES = ("_id", "_pk", "_url", "_link", "_href", "_slug", "_uuid")
+
+
+def _is_identifier_key(key: Any) -> bool:
+    name = str(key).lower()
+    return name in _IDENTIFIER_KEYS or name.endswith(_IDENTIFIER_SUFFIXES)
+
+
+def club_name_pattern(names: list[str] | None = None) -> re.Pattern | None:
+    """One regex matching any club name as a whole word, or ``None`` when there are no names to match.
+    Built once per answer, not per string."""
     if names is None:
         names = club_names()
     if not names:
-        return value
+        return None
+    return re.compile(r"(?<!\w)(?:" + "|".join(re.escape(name) for name in names) + r")(?!\w)")
+
+
+def _fence_names_in(value: Any, pattern: re.Pattern, key: Any = None) -> Any:
     if isinstance(value, dict):
-        return {key: item if key == CLUB_CONTACT_KEY else fence_club_names(item, names) for key, item in value.items()}
+        return {
+            name: item if name == CLUB_CONTACT_KEY else _fence_names_in(item, pattern, name)
+            for name, item in value.items()
+        }
     if isinstance(value, list):
-        return [fence_club_names(item, names) for item in value]
-    if not isinstance(value, str) or not any(name in value for name in names):
+        return [_fence_names_in(item, pattern, key) for item in value]
+    if not isinstance(value, str) or (key is not None and _is_identifier_key(key)) or not pattern.search(value):
         return value
-    pattern = re.compile("|".join(re.escape(name) for name in names))
 
     def fenced(text: str) -> str:
         return pattern.sub(lambda found: palette_actions.untrusted_short(found.group(0)), text)
@@ -340,6 +356,18 @@ def fence_club_names(value: Any, names: list[str] | None = None) -> Any:
         last = span.end()
     pieces.append(fenced(value[last:]))
     return "".join(pieces)
+
+
+def fence_club_names(value: Any, names: list[str] | re.Pattern | None = None) -> Any:
+    """``value`` with every club name, as a whole word, in any string put inside the fence, outside text
+    already fenced and outside identifier-like fields (urls, slugs, ids). The shared resolvers say a club's
+    name in prose and in a ``club`` field without one; on this endpoint a stranger's club is somebody
+    else's words too. ``names`` may be a pattern from :func:`club_name_pattern`, so one answer builds it once.
+    """
+    pattern = names if isinstance(names, re.Pattern) else club_name_pattern(names)
+    if pattern is None:
+        return value
+    return _fence_names_in(value, pattern)
 
 
 #: The one tool whose pictures leave this endpoint: the scans the owner's routine transcribes. Nothing

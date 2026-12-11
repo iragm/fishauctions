@@ -392,6 +392,16 @@ class AuctionSetupTests(AccountTestCase):
         self.auction.refresh_from_db()
         self.assertTrue(self.auction.use_quantity_field)
 
+    def test_a_model_choice_field_never_lists_its_rows(self):
+        from django import forms
+
+        from auctions.models import Club
+        from auctions.palette_actions import _choices_text
+
+        Club.objects.create(name="Some private club")
+        self.assertEqual(_choices_text(forms.ModelChoiceField(queryset=Club.objects.all())), "")
+        self.assertEqual(_choices_text(forms.ChoiceField(choices=[("a", "A")])), "a (A)")
+
     def test_a_choice_setting_refused_lists_what_it_allows(self):
         """A true/false sent to a setting that takes one of a few values says which values it takes."""
         for value in (True, "maybe"):
@@ -704,7 +714,9 @@ class ClubIntegrationTests(AccountTestCase):
         result = self._run("club_website_snippets", {"club": self.club.name})
         self.assertTrue(result.get("found"), result)
         keys = {row["snippet"] for row in result["embeds"]}
-        self.assertEqual(keys, {"events", "past_events", "next_event", "auction", "announcement", "leaderboard"})
+        self.assertEqual(
+            keys, {"events", "past_events", "next_event", "auction", "announcement", "sponsors", "leaderboard"}
+        )
         leaderboard = next(row for row in result["embeds"] if row["snippet"] == "leaderboard")
         self.assertFalse(leaderboard["would_show_something_now"])
 

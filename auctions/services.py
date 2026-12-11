@@ -8,6 +8,7 @@ import logging
 import re
 from datetime import timedelta
 
+from django.db import transaction
 from django.db.models import Q
 from django.utils import timezone
 
@@ -562,17 +563,26 @@ LEAVE_CLUB_REFUSALS = {
 }
 
 
-def leave_club_problem(member):
-    """Why *member* can't leave their club, as a ``LEAVE_CLUB_REFUSALS`` key, or ``""`` when they can."""
+def leave_club_problem(member, *, lock=False):
+    """Why *member* can't leave their club, as a ``LEAVE_CLUB_REFUSALS`` key, or ``""`` when they can.
+
+    With ``lock``, inside a transaction, the club's other admin rows are locked before they are counted,
+    so two admins leaving at once can't both see the other still there.
+    """
     if member.is_paid_member:
         return "paid"
-    if (
-        member.permission_admin
-        and not ClubMember.objects.filter(club=member.club_id, permission_admin=True, is_deleted=False)
-        .exclude(pk=member.pk)
-        .exists()
-    ):
-        return "only_admin"
+    if member.permission_admin:
+        others = ClubMember.objects.filter(club=member.club_id, permission_admin=True, is_deleted=False).exclude(
+            pk=member.pk
+        )
+        if lock:
+            others = others.select_for_update()
+            # Evaluated, so the locks are taken now.
+            if not list(others.values_list("pk", flat=True)):
+                return "only_admin"
+            return ""
+        if not others.exists():
+            return "only_admin"
     return ""
 
 
@@ -593,11 +603,11 @@ def _row_outlives_leaving_the_club(tos):
 def leave_club(member):
     """Take *member*'s own membership away: ``""`` once gone, else the ``LEAVE_CLUB_REFUSALS`` key.
 
-    The member is deactivated, as when an organizer removes them. The person's participant rows in the
-    club's auctions go too -- found through the account (``user``, never the email) and through
-    ``clubmember``, which covers a club-managed auction's shadow rows -- except rows the club added by
-    hand and rows with an invoice, which stay with the person. Checked again under a row lock so a double
-    submit can't leave twice.
+    The member is deactivated, as when an organizer removes them. Only the rows the membership made go:
+    those linked through ``clubmember``, a club-managed auction's shadow rows. The person's own sign-ups
+    to the club's auctions are theirs and stay, as do rows the club added by hand, rows with an invoice
+    and anything somebody took part in. Checked again under a row lock so a double submit can't leave
+    twice.
     """
     from django.db import transaction
 
@@ -605,15 +615,12 @@ def leave_club(member):
         locked = ClubMember.objects.select_for_update().select_related("club").filter(pk=member.pk).first()
         if locked is None or locked.is_deleted:
             return ""
-        problem = leave_club_problem(locked)
+        problem = leave_club_problem(locked, lock=True)
         if problem:
             return problem
         club = locked.club
-        rows = Q(clubmember=locked)
-        if locked.user_id:
-            rows |= Q(user_id=locked.user_id, auction__club=club)
         removed = 0
-        for tos in AuctionTOS.objects.filter(rows).select_related("auction"):
+        for tos in AuctionTOS.objects.filter(clubmember=locked).select_related("auction"):
             if _row_outlives_leaving_the_club(tos):
                 continue
             tos.auction.create_history(applies_to="USERS", action=f"{tos.name} left {club}", user=locked.user)
@@ -1138,23 +1145,30 @@ def clone_lot_hints(lot) -> dict:
 
 
 def copy_gift_card_code(original_lot, new_lot) -> bool:
-    """Carry a gift card code onto a copy, only when the original ended unsold with no bids.
+    """Move a gift card code onto a copy, only when the original ended unsold with no bids.
 
     The code is never a form field, so a copy gets it here, server side. Anything that sold, or drew a
-    bid, may have had its code emailed or be about to be, so the copy starts without one.
+    bid, may have had its code emailed or be about to be, so the copy starts without one. It *moves*:
+    the original is cleared (under a row lock) so one code never sits on two lots.
     """
-    from .models import Bid
+    from .models import Bid, Lot
 
     if not original_lot.gift_card_code or original_lot.pk == new_lot.pk:
         return False
-    if original_lot.sold or original_lot.winner_id or original_lot.auctiontos_winner_id or original_lot.winning_price:
-        return False
-    if not (original_lot.ended or not original_lot.active):
-        return False
-    if Bid.objects.filter(lot_number=original_lot).exists():
-        return False
-    new_lot.gift_card_code = original_lot.gift_card_code
-    new_lot.save(update_fields=["gift_card_code"])
+    with transaction.atomic():
+        original = Lot.objects.select_for_update().filter(pk=original_lot.pk).first()
+        if original is None or not original.gift_card_code:
+            return False
+        if original.sold or original.winner_id or original.auctiontos_winner_id or original.winning_price:
+            return False
+        if not (original.ended or not original.active):
+            return False
+        if Bid.objects.filter(lot_number=original).exists():
+            return False
+        new_lot.gift_card_code = original.gift_card_code
+        new_lot.save(update_fields=["gift_card_code"])
+        Lot.objects.filter(pk=original.pk).update(gift_card_code="")
+        original_lot.gift_card_code = ""
     return True
 
 
@@ -1205,7 +1219,9 @@ def promotion_problem(auction, description=None) -> str:
             "Edit the text in the rules section above before promoting this auction.  "
             "There's still placeholder text in there that needs to be removed."
         )
-    if not auction.created_by.userdata.is_trusted:
+    creator = auction.created_by
+    # No creator (the account was deleted) is as untrusted as an unvetted one.
+    if creator is None or not creator.userdata.is_trusted:
         return "Your account doesn't have permission to promote auctions."
     return ""
 

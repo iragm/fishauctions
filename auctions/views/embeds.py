@@ -367,6 +367,9 @@ class ClubAnnouncementsEmbedView(View):
 def _club_sponsors_embed_rows(request, club):
     """The donors the club thanks on its website (``club_sites.sponsors``), with logo and link. Public data only."""
     rows = []
+    if not club.donation_sponsors_embed:
+        # Nobody is named on somebody else's website unless the club said so.
+        return rows
     for vendor in club_sites.sponsors(club):
         rows.append(
             {
@@ -710,7 +713,7 @@ class ClubWebsiteIntegrationView(LoginRequiredMixin, ClubViewMixin, TemplateView
                 "icon": "bi-gift",
                 "blurb": (
                     "The businesses that gave to your club in the last year, with their logos, each linking to "
-                    "its own website. Set a vendor's logo and website on the donation list."
+                    "its own website. Nobody is listed until you turn on Thank donors on the club website in the donation settings."
                 ),
                 "url": base + reverse("club_sponsors_embed", kwargs={"slug": club.url_key}),
                 "counts": False,

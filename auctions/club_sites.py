@@ -760,7 +760,9 @@ def save_post(site, *, post=None, title: str, body: str, published_on, slug: str
 
 
 def sponsors(club):
-    """Donors the club thanks on its website: opted in, and given within the last ``SPONSOR_DAYS``."""
+    """Donors the club thanks on its website: ``show_on_site`` ticked, and given within the last
+    ``SPONSOR_DAYS``. The embed on somebody else's site also needs ``Club.donation_sponsors_embed``.
+    """
     import datetime
 
     from django.utils import timezone

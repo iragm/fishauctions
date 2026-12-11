@@ -217,10 +217,23 @@ class AdminKeyTests(AdminEndpointCase):
         key = UserAPIKey.objects.get(user=self.user)
         self.assertFalse(key.for_admin)
         self.client.force_login(self.owner)
-        self.client.post(reverse("user_api_keys"), {"name": "owners", "for_admin": "on", "allow_writes": "on"})
+        self.client.post(
+            reverse("user_api_keys"),
+            {"name": "owners", "for_admin": "on", "allow_writes": "on", "expires_in": "30"},
+        )
         key = UserAPIKey.objects.get(user=self.owner)
         self.assertTrue(key.for_admin)
         self.assertFalse(key.allow_writes)
+        self.assertIsNotNone(key.expires_at)
+
+    def test_an_admin_key_has_to_expire(self):
+        self.client.force_login(self.owner)
+        for expires_in in ("", "never", "7"):
+            self.client.post(reverse("user_api_keys"), {"name": "owners", "for_admin": "on", "expires_in": expires_in})
+        self.assertFalse(UserAPIKey.objects.filter(user=self.owner).exists())
+        # An ordinary key may still be made to last.
+        self.client.post(reverse("user_api_keys"), {"name": "plain"})
+        self.assertIsNone(UserAPIKey.objects.get(user=self.owner).expires_at)
 
     def test_the_checkbox_is_shown_to_superusers_only(self):
         for user, shown in ((self.user, False), (self.owner, True)):
@@ -2419,6 +2432,40 @@ def outside_the_fence(text: str, needle: str = "ZZINJECT") -> list[str]:
             found.append(text[max(0, index - 50) : index + 30])
         index += 1
     return found
+
+
+class ClubNameFencingTests(StandardTestCase):
+    """:func:`admin.fence_club_names` fences a club's name as a word, never inside an address or an id."""
+
+    def test_a_club_named_like_a_url_scheme_leaves_url_fields_alone(self):
+        Club.objects.create(name="https", abbreviation="")
+        result = admin.fence_club_names(
+            {
+                "url": "https://auction.fish/lots/1/",
+                "lot_url": "https://auction.fish/lots/2/",
+                "slug": "https",
+                "club_id": "https",
+                "count": 3,
+                "summary": "Ask https about it",
+            }
+        )
+        self.assertEqual(result["url"], "https://auction.fish/lots/1/")
+        self.assertEqual(result["lot_url"], "https://auction.fish/lots/2/")
+        self.assertEqual(result["slug"], "https")
+        self.assertEqual(result["club_id"], "https")
+        self.assertEqual(result["count"], 3)
+        self.assertEqual(result["summary"], f"Ask {palette_actions.untrusted_short('https')} about it")
+
+    def test_only_whole_words_are_fenced(self):
+        Club.objects.create(name="Tropical", abbreviation="")
+        result = admin.fence_club_names({"summary": "Tropicalia and Tropical, not Subtropical"})
+        fenced = palette_actions.untrusted_short("Tropical")
+        self.assertEqual(result["summary"], f"Tropicalia and {fenced}, not Subtropical")
+
+    def test_a_pattern_built_once_does_the_same(self):
+        Club.objects.create(name="Tropical", abbreviation="")
+        pattern = admin.club_name_pattern()
+        self.assertEqual(admin.fence_club_names("Tropical", pattern), palette_actions.untrusted_short("Tropical"))
 
 
 class MemberTextIsFencedTests(AdminEndpointCase):

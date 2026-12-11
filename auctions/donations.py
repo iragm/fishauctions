@@ -6,8 +6,9 @@
 * :func:`record_own_email`: file a message an AI assistant read in the admin's own mailbox, either way.
 
 Model output is validated before it reaches the database, and prompt inputs are truncated. Incoming
-summaries are limited per club per day (it protects the API bill). Nothing limits sending: the people
-who write the mail are the club's own staff and their assistants, over MCP.
+summaries are limited per club per day (it protects the API bill). Mail recorded from the club's own
+mailbox is not limited: the people who write it are the club's own staff and their assistants, over MCP.
+Mail this site sends is limited to :data:`MAX_SITE_SENT_PER_DAY` per club per day, as a safety stop.
 """
 
 from __future__ import annotations
@@ -33,6 +34,9 @@ logger = logging.getLogger(__name__)
 
 #: Incoming messages summarized per club per day; extras are still stored.
 MAX_INCOMING_LLM_CALLS_PER_DAY = 30
+
+#: Donation emails this site sends for one club per day. A safety stop, not a quota to plan around.
+MAX_SITE_SENT_PER_DAY = 200
 
 #: Characters of an incoming email summarized; the rest is quoted threads and signatures.
 INCOMING_BODY_LIMIT = 4000
@@ -252,7 +256,7 @@ def summarize_incoming(email_row, *, user=None):
     vendor = email_row.vendor
     club = vendor.club
     provider = get_provider()
-    # Before charging, as in ``draft_request``: with no provider nothing is asked, so a site with no
+    # Before charging: with no provider nothing is asked, so a site with no
     # model configured must not spend a club's whole day of budget on calls it never makes.
     if not provider.is_configured():
         return ""
@@ -437,9 +441,8 @@ def _check_contactable(vendor):
 #: The footer's one line, shared with :func:`strip_donation_footer`.
 FOOTER_MARKER = "If you don't want to be contacted again:"
 
-#: The first line of the footer older messages carry (it began with the club's postal address), so
-#: stored mail still has it cut off.
-_OLD_FOOTER_MARKER = "This message is a donation request from:"
+#: The first line of the footer mail this site sends carries, above the club's postal address.
+ADDRESS_FOOTER_MARKER = "This message is a donation request from:"
 
 #: The rule above the footer, so stripping leaves no dangling separator.
 _FOOTER_SEPARATOR_RE = re.compile(r"\n\s*-{2,}\s*$")
@@ -448,7 +451,7 @@ _FOOTER_SEPARATOR_RE = re.compile(r"\n\s*-{2,}\s*$")
 def strip_donation_footer(text):
     """Cut our appended footer off a stored message before it's reused as prompt context."""
     body = text or ""
-    indexes = [i for i in (body.find(FOOTER_MARKER), body.find(_OLD_FOOTER_MARKER)) if i != -1]
+    indexes = [i for i in (body.find(FOOTER_MARKER), body.find(ADDRESS_FOOTER_MARKER)) if i != -1]
     if not indexes:
         return body.strip()
     return _FOOTER_SEPARATOR_RE.sub("", body[: min(indexes)].rstrip()).strip()
@@ -464,27 +467,33 @@ class MissingMailingAddress(Exception):
     """
 
 
-def unsubscribe_footer(vendor):
-    """The opt-out line under an email, or "" when the club turned the link off.
+def unsubscribe_footer(vendor, *, own_mailbox=False):
+    """What goes under an email: the club's postal address and the vendor's opt-out link.
 
-    Optional per club (``Club.donation_unsubscribe_link``, on by default). The postal address is the
-    writer's to put in the first email, not appended to every one.
+    Mail this site sends (``own_mailbox=False``) always carries both: the law wants the address, and
+    the link is how a vendor stops all of it. For a draft the agent writes in the club's own mailbox
+    (``own_mailbox=True``) the address is the writer's to put in the first email, and the link is
+    optional per club (``Club.donation_unsubscribe_link``, on by default); this is "" when it's off.
     """
     from django.contrib.sites.models import Site
 
     club = vendor.club
-    if not club.mailing_address.strip():
+    address = club.mailing_address.strip()
+    if not address:
         msg = f"{club.name} has no mailing address set, and a donation request has to carry one."
         raise MissingMailingAddress(msg)
-    if not club.donation_unsubscribe_link:
-        return ""
     domain = Site.objects.get_current().domain
-    return f"\n---\n{FOOTER_MARKER} https://{domain}{vendor.unsubscribe_url}\n"
+    link = f"{FOOTER_MARKER} https://{domain}{vendor.unsubscribe_url}"
+    if own_mailbox:
+        return f"\n---\n{link}\n" if club.donation_unsubscribe_link else ""
+    # The club is named once, as the first line of the address block, added only if the club left it out.
+    block = address if club.name.strip().lower() in address.lower() else f"{club.name}\n{address}"
+    return f"\n---\n{ADDRESS_FOOTER_MARKER}\n{block}\n\n{link}\n"
 
 
-def compose_email_text(vendor, body):
+def compose_email_text(vendor, body, *, own_mailbox=False):
     """The exact text that goes out (or gets copied), footer included."""
-    footer = unsubscribe_footer(vendor)
+    footer = unsubscribe_footer(vendor, own_mailbox=own_mailbox)
     return f"{body.rstrip()}\n{footer}" if footer else body.rstrip()
 
 
@@ -552,6 +561,19 @@ def send_request(vendor, *, subject, body, user):
         msg = (
             "Add a mailing address in club settings first — a postal address for the "
             "club is required on donation emails sent from this site."
+        )
+        raise DonationSendError(msg)
+
+    sent_today = DonationEmail.objects.filter(
+        vendor__club=club,
+        direction=DonationEmail.DIRECTION_OUTGOING,
+        channel=DonationEmail.CHANNEL_EMAIL,
+        date__gte=timezone.localtime().replace(hour=0, minute=0, second=0, microsecond=0),
+    ).count()
+    if sent_today >= MAX_SITE_SENT_PER_DAY:
+        msg = (
+            f"{club.name} has sent {sent_today} donation emails from this site today, which is the most it "
+            "allows in a day. Try again tomorrow."
         )
         raise DonationSendError(msg)
 
@@ -686,7 +708,7 @@ def record_copied_request(vendor, *, subject, body, user):
     email_row = _record_outgoing(
         vendor,
         subject=subject,
-        body=compose_email_text(vendor, body),
+        body=compose_email_text(vendor, body, own_mailbox=True),
         user=user,
         sender=(user.email if user else ""),
         recipients=vendor.email,
@@ -928,6 +950,24 @@ def _import_choice(raw, choices):
     return None
 
 
+_TRUE_WORDS = {"yes", "y", "true", "t", "1", "on"}
+_FALSE_WORDS = {"no", "n", "false", "f", "0", "off"}
+
+
+def _import_boolean(raw):
+    """``True`` or ``False`` for a spreadsheet's yes/no cell, any case; ``None`` for a blank one;
+    ``"invalid"`` for anything else.
+    """
+    word = (raw or "").strip().lower()
+    if not word:
+        return None
+    if word in _TRUE_WORDS:
+        return True
+    if word in _FALSE_WORDS:
+        return False
+    return "invalid"
+
+
 def import_vendors_csv(club, raw, *, user=None):
     """Add the vendors in a spreadsheet to *club*: ``{"added", "skipped", "invalid", "problem"}``.
 
@@ -998,6 +1038,12 @@ def import_vendors_csv(club, raw, *, user=None):
         if not method and row.get("contact_url") and not row.get("email"):
             data["contact_method"] = DonationVendor.CONTACT_WEBFORM
         data.pop("followup_due", None)
+        # The form's own yes/no menu reads only "true"/"false"; the cell is read here, any case.
+        thanked = _import_boolean(row.get("show_on_site"))
+        if thanked == "invalid":
+            result["invalid"].append((number, "show_on_site should be yes or no"))
+            continue
+        data.pop("show_on_site", None)
         form = DonationVendorForm(data, club=club)
         if not form.is_valid():
             reason = "; ".join(f"{', '.join(errors)}" for errors in form.errors.values())
@@ -1005,6 +1051,11 @@ def import_vendors_csv(club, raw, *, user=None):
             continue
         vendor = form.save(commit=False)
         vendor.createdby = user
+        # Thanked on the website only when the spreadsheet says so.
+        vendor.show_on_site = thanked is True
+        if vendor.status == DonationVendor.STATUS_RECEIVED and vendor.last_donated_on:
+            # Already dated by the spreadsheet; save() would otherwise overwrite it with today.
+            vendor._loaded_status = DonationVendor.STATUS_RECEIVED
         due = row.get("followup_due")
         if due:
             from django.utils.dateparse import parse_date
@@ -1076,5 +1127,8 @@ def save_logo(vendor, fetched):
         vendor.save(update_fields=["logo"])
         return
     data, extension = fetched
+    if vendor.logo:
+        # The old file goes first; a new name would leave it behind, and the same name would collect a suffix.
+        vendor.logo.delete(save=False)
     vendor.logo.save(f"vendor-{vendor.pk}{extension}", ContentFile(data), save=False)
     vendor.save(update_fields=["logo"])

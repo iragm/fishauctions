@@ -650,6 +650,18 @@
         "destructive_justification": "It deletes the user's own place in an auction, and is refused once they have bids, lots, invoice entries or were added by an organizer."
       }
     },
+    "leave_club": {
+      "annotations": {
+        "readOnlyHint": false,
+        "openWorldHint": false,
+        "destructiveHint": true
+      },
+      "justifications": {
+        "read_only_justification": "Changes data on this site: take the user out of a club they are a member of.",
+        "open_world_justification": "Stays inside this site's own auctions and clubs, scoped to what the signed-in user may already see or do there.",
+        "destructive_justification": "It deletes the user's own membership in a club, along with the club's own copies of their sign-ups that have no invoice or activity; the club has to add them back to undo it."
+      }
+    },
     "leave_feedback": {
       "annotations": {
         "readOnlyHint": false,
@@ -1566,8 +1578,7 @@
       "annotations": {
         "readOnlyHint": false,
         "openWorldHint": false,
-        "destructiveHint": false,
-        "idempotentHint": true
+        "destructiveHint": false
       },
       "justifications": {
         "read_only_justification": "Changes data on this site: set or clear the private gift card code on a lot that is a digital gift card, for the lot's seller or an auction admin.",
@@ -1852,7 +1863,7 @@
         "idempotentHint": true
       },
       "justifications": {
-        "read_only_justification": "Changes data on this site: change one donation vendor.",
+        "read_only_justification": "Changes data on this site: change any detail of one donation vendor.",
         "open_world_justification": "Stays inside this site's own auctions and clubs, scoped to what the signed-in user may already see or do there.",
         "destructive_justification": "It overwrites a donation vendor's status, contact details, notes or follow-up date."
       }

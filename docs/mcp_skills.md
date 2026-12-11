@@ -104,7 +104,7 @@ view or service it goes through. This file keeps only choices that look like mis
   vendor's address), for an address another vendor of the club holds (the uniqueness rule
   `DonationVendorForm.clean_email` applies and this path has no form to apply it), and only the first
   address is taken. The unsubscribe floor still applies to the address just learned.
-- `record_donation_contact` is `DonationDossierView`'s Mark contacted button. `contact_donation_vendor`
+- `record_donation_contact` records a request made off-site (their form, phone or counter). `contact_donation_vendor`
   refuses an off-site vendor and names it, with their form's address alongside; each points at the
   other, because the model reaches for the nearest tool it has.
 - The word **donation** is in `palette_assist._TOO_GENERAL`. Every lot has a donation flag, so

@@ -7334,15 +7334,15 @@ def _email_footer(vendor) -> str | None:
     """What an email to *vendor* written in the caller's own mailbox has to end with, or ``None`` when no
     email may be written to them.
 
-    ``donations.unsubscribe_footer``, the same text this site appends to its own: the vendor's unsubscribe
-    link, when the club keeps it on, doesn't stop being owed because the mail went another way.
+    ``donations.unsubscribe_footer`` for the own-mailbox flow: the vendor's unsubscribe link, when the club
+    keeps it on. (Mail this site sends itself always carries the club's address and the link.)
     """
     from . import donations
 
     if vendor.contacted_off_site or not vendor.can_be_contacted:
         return None
     try:
-        return donations.unsubscribe_footer(vendor).strip() or None
+        return donations.unsubscribe_footer(vendor, own_mailbox=True).strip() or None
     except donations.MissingMailingAddress:
         return None
 
@@ -9951,6 +9951,8 @@ _MOST_CHOICES_LISTED = 15
 def _choices_text(form_field) -> str:
     """A choice field's allowed values as ``value (label)``, for an error or a description. Blank for a field
     with none to list; long lists (a model choice field) are cut, saying so."""
+    if isinstance(form_field, forms.ModelChoiceField):
+        return ""
     choices = [(value, label) for value, label in getattr(form_field, "choices", ()) if value not in (None, "")]
     if not choices:
         return ""
@@ -9966,7 +9968,11 @@ def _with_choices(problem: dict[str, Any], form, names) -> dict[str, Any]:
     said = []
     for name in names:
         field = form.fields.get(name)
-        if name in form.errors and isinstance(field, forms.ChoiceField) and not isinstance(field, forms.BooleanField):
+        if (
+            name in form.errors
+            and isinstance(field, forms.ChoiceField)
+            and not isinstance(field, (forms.BooleanField, forms.ModelChoiceField))
+        ):
             choices = _choices_text(field)
             if choices:
                 said.append(f"Allowed values for {name}: {choices}.")
@@ -10510,7 +10516,12 @@ def club_website_snippets(request, params: dict[str, Any]) -> dict[str, Any]:
         ("next_event", "Our next event", "club_next_event_embed", True),
         ("auction", "The current auction", "club_auction_embed", club.current_auction_id is not None),
         ("announcement", "Our latest announcement", "club_announcements_embed", True),
-        ("sponsors", "Our donors and sponsors", "club_sponsors_embed", club_sites.sponsors(club).exists()),
+        (
+            "sponsors",
+            "Our donors and sponsors",
+            "club_sponsors_embed",
+            club.donation_sponsors_embed and club_sites.sponsors(club).exists(),
+        ),
         ("leaderboard", "Breeder award leaderboard", "bap_embed", club.enable_breeder_award_program),
     ]
     snippets = []
@@ -12973,10 +12984,14 @@ def find_lots_by_feedback(request, params: dict[str, Any]) -> dict[str, Any]:
     else:
         lots = Lot.objects.filter(Q(pk__in=own.values("pk")) | Q(auction__in=admin_auctions), is_deleted=False)
         scope = "you sold or that are in auctions you run"
-    if rating is not None:
+    commented = Q(feedback_text__isnull=False) & ~Q(feedback_text="")
+    if rating == 0:
+        # A neutral rating is every lot's default; only a comment says anybody left it.
+        lots = lots.filter(feedback_rating=0).filter(commented)
+    elif rating is not None:
         lots = lots.filter(feedback_rating=rating)
     else:
-        lots = lots.filter(~Q(feedback_rating=0) | (Q(feedback_text__isnull=False) & ~Q(feedback_text="")))
+        lots = lots.filter(~Q(feedback_rating=0) | commented)
     if has_comment is True:
         lots = lots.exclude(feedback_text__isnull=True).exclude(feedback_text="")
     elif has_comment is False:
@@ -12985,7 +13000,9 @@ def find_lots_by_feedback(request, params: dict[str, Any]) -> dict[str, Any]:
     limit, offset = _slice(params)
     words = {1: "positive", 0: "neutral", -1: "negative"}
     rows = []
-    for lot in lots.select_related("auction", "auctiontos_seller").order_by("-date_posted")[offset : offset + limit]:
+    page = list(lots.select_related("auction", "auctiontos_seller").order_by("-date_posted")[offset : offset + limit])
+    own_pks = set(own.filter(pk__in=[lot.pk for lot in page]).values_list("pk", flat=True))
+    for lot in page:
         row: dict[str, Any] = {
             "lot_number": lot.lot_number_display,
             "name": untrusted_short(lot.lot_name),
@@ -12994,7 +13011,7 @@ def find_lots_by_feedback(request, params: dict[str, Any]) -> dict[str, Any]:
             "comment": untrusted_short(lot.feedback_text or "") or None,
             "url": lot.lot_link,
         }
-        if lot.auctiontos_seller and not own.filter(pk=lot.pk).exists():
+        if lot.auctiontos_seller and lot.pk not in own_pks:
             row["seller"] = untrusted_short(lot.auctiontos_seller.name)
         rows.append(row)
     return {
@@ -13026,10 +13043,21 @@ def set_gift_card_code(request, params: dict[str, Any]) -> dict[str, Any]:
         return _need("What is the gift card code? To remove it, say clear.")
     if len(code) > 200:
         return _error("A gift card code can be up to 200 characters.")
-    lot.gift_card_code = "" if clear else code
-    lot.gift_card_code_sent_on = None
-    lot.gift_card_code_sent_to = ""
-    lot.save(update_fields=["gift_card_code", "gift_card_code_sent_on", "gift_card_code_sent_to"])
+    new_code = "" if clear else code
+    if new_code == (lot.gift_card_code or ""):
+        # Saving the same code again changes nothing, so it must not send the winner a second copy.
+        return _ok(
+            f"The gift card code on lot {lot.lot_number_display} is already {'clear' if clear else 'that'}.",
+            **_lot_echo(lot),
+        )
+    lot.gift_card_code = new_code
+    fields = ["gift_card_code"]
+    if new_code:
+        # Only a new code goes out again. Clearing keeps the record of what was already sent.
+        lot.gift_card_code_sent_on = None
+        lot.gift_card_code_sent_to = ""
+        fields += ["gift_card_code_sent_on", "gift_card_code_sent_to"]
+    lot.save(update_fields=fields)
     if lot.auction:
         lot.auction.create_history(
             applies_to="LOTS",
@@ -15993,7 +16021,10 @@ register(
             "administer, nobody else's."
         ),
         params={
-            "feedback": "string, optional. negative, positive, neutral or any. Default any.",
+            "feedback": (
+                "string, optional. negative, positive, neutral or any. Default any. Neutral finds only lots whose "
+                "feedback has a comment, since a neutral rating with no comment is every lot that has none."
+            ),
             "has_comment": "boolean, optional. True for only feedback with a comment, false for only without.",
             "auction": "string, optional. Auction slug or title. Default: all the user's lots and the auctions they run.",
             **PAGING_PARAMS,
@@ -17123,7 +17154,6 @@ register(
             "auction": "string, optional. Auction slug or title. See my_context.",
         },
         danger=DANGER_CONFIRM,
-        idempotent=True,
         resolver=set_gift_card_code,
         aliases={"name", "query", "lot_id"},
         confirm_template="Set a lot's gift card code",

@@ -543,7 +543,7 @@ def copy_club_site_media(self, site_pk, token):
         transaction.on_commit(lambda: copy_club_site_media.delay(site_pk, token))
 
 
-@shared_task(bind=True, ignore_result=True)
+@shared_task(bind=True, ignore_result=True, max_retries=4)
 def send_gift_card_codes(self, invoice_pk):
     """Email the winner the code of each gift card lot on a paid invoice, once (``Lot.gift_card_code_sent_on``)."""
     from auctions.models import Invoice, Lot
@@ -570,7 +570,7 @@ def send_gift_card_codes(self, invoice_pk):
         if not claimed:
             continue
         try:
-            mail.send(
+            email = mail.send(
                 recipient,
                 template="gift_card_code",
                 context={
@@ -580,10 +580,33 @@ def send_gift_card_codes(self, invoice_pk):
                     "first_name": tos.user.first_name if tos.user_id else "",
                 },
             )
-        except Exception:
+        except Exception as exc:
+            # Release the claim so the retry finds the lot again; lots already sent stay claimed.
             Lot.objects.filter(pk=lot.pk).update(gift_card_code_sent_on=None, gift_card_code_sent_to="")
-            logger.exception("Gift card email for lot %s failed", lot.pk)
-            raise
+            logger.warning("Gift card email for lot %s failed: %s", lot.pk, type(exc).__name__)
+            raise self.retry(exc=exc, countdown=60 * 2**self.request.retries) from None
+        email_pk = getattr(email, "pk", None)
+        if email_pk:
+            redact_gift_card_email.apply_async(args=[email_pk], countdown=600)
+
+
+@shared_task(bind=True, ignore_result=True, max_retries=12)
+def redact_gift_card_email(self, email_pk):
+    """Once a gift card email has gone, take the code out of post_office's stored copy of it.
+
+    post_office keeps the context (and for a rendered message, the body) for ``MAIL_RETENTION_DAYS``;
+    the code must not sit in that table for a month. Waits, a while at a time, until the mail is sent.
+    """
+    from post_office.models import STATUS, Email
+
+    email = Email.objects.filter(pk=email_pk).first()
+    if email is None:
+        return
+    if email.status != STATUS.sent:
+        if email.status == STATUS.failed:
+            return
+        raise self.retry(countdown=600)
+    Email.objects.filter(pk=email_pk).update(context={}, message="", html_message="")
 
 
 @shared_task(bind=True, ignore_result=True, max_retries=3, default_retry_delay=600)

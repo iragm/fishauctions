@@ -122,8 +122,11 @@ class UserAPIKeyView(View):
             return redirect(reverse("user_api_keys"))
         for_admin = request.POST.get("for_admin") == "on" and request.user.is_superuser
         raw_key, prefix, key_hash = UserAPIKey.generate()
-        # Blank means never expires.
+        # Blank means never expires, except for an admin key, which always expires.
         expiry_days = {"30": 30, "90": 90, "365": 365}.get(request.POST.get("expires_in", ""))
+        if for_admin and not expiry_days:
+            messages.error(request, "A key for the admin connection has to expire: pick 30, 90 or 365 days.")
+            return redirect(reverse("user_api_keys"))
         expires_at = timezone.now() + timedelta(days=expiry_days) if expiry_days else None
         UserAPIKey.objects.create(
             user=request.user,

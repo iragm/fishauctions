@@ -389,16 +389,35 @@ class SendingTests(DonationTestMixin, TestCase):
         donations.send_request(self.vendor, subject="Hello", body="Please donate", user=self.admin)
         email = DonationEmail.objects.get(vendor=self.vendor)
         self.assertIn(self.vendor.unsubscribe_url, email.body)
-        # The postal address is the writer's to put in a first email, not appended to every one.
-        self.assertNotIn("1 Main St", email.body)
+        self.assertIn("1 Main St", email.body)
 
-    def test_the_unsubscribe_link_is_a_club_setting(self):
+    def test_the_unsubscribe_setting_never_touches_mail_this_site_sends(self):
         self.club.donation_unsubscribe_link = False
         self.club.save()
         donations.send_request(self.vendor, subject="Hello", body="Please donate", user=self.admin)
         email = DonationEmail.objects.get(vendor=self.vendor)
-        self.assertEqual(email.body.strip(), "Please donate")
-        self.assertNotIn(self.vendor.unsubscribe_url, email.body)
+        self.assertIn(self.vendor.unsubscribe_url, email.body)
+        self.assertIn("1 Main St", email.body)
+
+    def test_the_unsubscribe_link_is_a_club_setting_for_the_own_mailbox_only(self):
+        self.assertIn(self.vendor.unsubscribe_url, donations.compose_email_text(self.vendor, "Hi", own_mailbox=True))
+        self.club.donation_unsubscribe_link = False
+        self.club.save()
+        self.assertEqual(donations.compose_email_text(self.vendor, "Please donate", own_mailbox=True), "Please donate")
+        self.assertEqual(donations.unsubscribe_footer(self.vendor, own_mailbox=True), "")
+
+    def test_a_club_cannot_send_more_than_the_daily_safety_cap_from_this_site(self):
+        from unittest.mock import patch
+
+        with patch.object(donations, "MAX_SITE_SENT_PER_DAY", 2):
+            donations.send_request(self.vendor, subject="One", body="Please donate", user=self.admin)
+            donations.send_request(self.vendor, subject="Two", body="Please donate", user=self.admin)
+            with self.assertRaises(donations.DonationSendError) as caught:
+                donations.send_request(self.vendor, subject="Three", body="Please donate", user=self.admin)
+            self.assertIn("most it allows in a day", str(caught.exception))
+            # Mail recorded from the club's own mailbox is not counted.
+            DonationEmail.objects.filter(vendor=self.vendor).update(channel=DonationEmail.CHANNEL_OWN_EMAIL)
+            donations.send_request(self.vendor, subject="Four", body="Please donate", user=self.admin)
 
     def test_a_club_with_no_address_still_cannot_send(self):
         self.club.mailing_address = ""
@@ -1150,6 +1169,12 @@ class UnsubscribeIsFinalTests(DonationTestMixin, TestCase):
         footer = donations.unsubscribe_footer(self.vendor)
         self.assertIn("If you don't want to be contacted again", footer)
         self.assertIn(self.vendor.unsubscribe_url, footer)
+
+    def test_the_footer_of_mail_this_site_sends_carries_the_clubs_postal_address(self):
+        footer = donations.unsubscribe_footer(self.vendor)
+        self.assertIn(donations.ADDRESS_FOOTER_MARKER, footer)
+        self.assertIn("1 Main St", footer)
+        self.assertNotIn("1 Main St", donations.unsubscribe_footer(self.vendor, own_mailbox=True))
 
 
 @isolated_cache("donations")
@@ -2242,7 +2267,7 @@ class OwnMailboxTests(DonationTestMixin, TestCase):
 
     def test_describing_a_vendor_hands_over_the_footer_every_email_ends_with(self):
         footer = self._run("describe_donation_vendor", {"vendor": "Fishy"})["email_footer"]
-        self.assertEqual(footer, donations.unsubscribe_footer(self.vendor).strip())
+        self.assertEqual(footer, donations.unsubscribe_footer(self.vendor, own_mailbox=True).strip())
         self.assertIn(self.vendor.unsubscribe_url, footer)
 
     def test_no_footer_when_the_club_turned_the_unsubscribe_link_off(self):
@@ -2437,6 +2462,22 @@ class SpreadsheetTests(DonationTestMixin, TestCase):
         self.assertEqual(timezone.localtime(shop.followup_due).date(), datetime.date(2031, 5, 4))
         self.assertEqual(DonationEmail.objects.count(), 0)
 
+    def test_yes_and_no_columns_are_read_in_any_case_and_default_to_not_thanked(self):
+        csv_text = (
+            "name,status,last_donated_on,show_on_site\n"
+            "Yes Shop,received,2024-03-02,YES\n"
+            "No Shop,received,2024-03-03,No\n"
+            "Blank Shop,new,,\n"
+            "Odd Shop,new,,maybe\n"
+        )
+        self.post_csv(csv_text)
+        yes = DonationVendor.objects.get(club=self.club, name="Yes Shop")
+        self.assertTrue(yes.show_on_site)
+        self.assertEqual(yes.last_donated_on, datetime.date(2024, 3, 2))
+        self.assertFalse(DonationVendor.objects.get(club=self.club, name="No Shop").show_on_site)
+        self.assertFalse(DonationVendor.objects.get(club=self.club, name="Blank Shop").show_on_site)
+        self.assertFalse(DonationVendor.objects.filter(name="Odd Shop").exists())
+
     def test_duplicates_by_name_or_email_are_skipped_and_counted(self):
         csv_text = (
             "name,email\n"
@@ -2583,6 +2624,8 @@ class VendorLogoTests(DonationTestMixin, TestCase):
     # --- the embed -------------------------------------------------------------
 
     def _thank(self, vendor, **fields):
+        self.club.donation_sponsors_embed = True
+        self.club.save(update_fields=["donation_sponsors_embed"])
         vendor.show_on_site = True
         vendor.last_donated_on = timezone.localdate()
         vendor.website = fields.get("website", "https://fishy.example")
@@ -2605,6 +2648,16 @@ class VendorLogoTests(DonationTestMixin, TestCase):
         html = self.client.get(url, {"format": "js"}).content.decode()
         self.assertIn("club-sponsor-logo", html)
         self.assertNotIn("Quiet Donor", html)
+
+    def test_the_embed_lists_nobody_until_the_club_turns_it_on(self):
+        self._thank(self.vendor)
+        self.club.donation_sponsors_embed = False
+        self.club.save(update_fields=["donation_sponsors_embed"])
+        url = reverse("club_sponsors_embed", kwargs={"slug": self.club.slug})
+        self.assertEqual(self.client.get(url).json()["sponsors"], [])
+        self.club.donation_sponsors_embed = True
+        self.club.save(update_fields=["donation_sponsors_embed"])
+        self.assertEqual([row["name"] for row in self.client.get(url).json()["sponsors"]], ["Fishy Business"])
 
     def test_the_embed_is_empty_without_donors(self):
         url = reverse("club_sponsors_embed", kwargs={"slug": self.club.slug})

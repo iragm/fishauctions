@@ -15,13 +15,24 @@ function all_positive() {
 function feedback(pk, leave_as, rating, text) {
   data = {source: "feedback_page"};
   var box = $("#text_" + pk + "_" + leave_as);
+  var pendingKey = pk + "_" + leave_as;
+  window.pendingMinusOne = window.pendingMinusOne || {};
   if (rating === -1 && !text) {
-    // A -1 needs a comment: ask for it first, and send both together.
+    // A -1 needs a comment: ask for it first, and send both together once it is typed.
     text = (box.val() || "").trim();
     if (!text) {
+      window.pendingMinusOne[pendingKey] = true;
       box.addClass('is-invalid').attr('placeholder', 'Comment required for -1').focus();
       return;
     }
+  }
+  if (rating === 1 || rating === 0) {
+    delete window.pendingMinusOne[pendingKey];
+  }
+  if (rating === null && text && window.pendingMinusOne[pendingKey]) {
+    // The -1 was clicked first with no comment: it goes now, with the comment, as one request.
+    rating = -1;
+    delete window.pendingMinusOne[pendingKey];
   }
   if (rating !== null) {
     data.rating = rating;
