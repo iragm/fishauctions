@@ -745,6 +745,13 @@ ROUTE_LIST: list[Route] = [
         keywords=["next event embed", "widget"],
     ),
     _r(
+        "club_sponsors_embed",
+        "Embeddable club sponsors",
+        "Club",
+        scope=SCOPE_CLUB,
+        keywords=["sponsors embed", "donors", "widget"],
+    ),
+    _r(
         "club_auction_embed",
         "Embeddable current auction",
         "Club",
@@ -1383,6 +1390,7 @@ EXCLUDED: dict[str, str] = {
     "guess_category": _AUTOCOMPLETE,
     "get_auction_info": _API,
     "auction_page_action": "POST-only: the auction page's banner buttons. Nothing to look at.",
+    "club_leave": "POST-only: the Leave club button beside your membership on the club page. Nothing to look at.",
     "auction_leave": "POST-only: the X next to Join on the auction page. Nothing to look at.",
     "reverify_email": (
         "Only for someone whose mail recently bounced, who reaches it from Join (and join_auction's error); "
@@ -1525,8 +1533,7 @@ EXCLUDED: dict[str, str] = {
     # Donation modals needing a vendor or email; the two real pages are in the catalog.
     "club_donation_vendor": _API,
     "club_donation_vendor_create": _API,
-    "club_donation_contact": _API,
-    "club_donation_dossier": _API,
+    "club_donation_vendor_import": "POST-only, from the Import CSV button on the donation vendor list.",
     "club_donation_email": _API,
     "club_donation_vendor_delete": _ACTION_ONLY,
     "club_announcement_retract": (

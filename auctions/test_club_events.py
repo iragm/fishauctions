@@ -970,6 +970,7 @@ class EmbedSelfSizingTests(TestCase):
             "club_events_embed",
             "club_past_events_embed",
             "club_announcements_embed",
+            "club_sponsors_embed",
             "club_auction_embed",
             "bap_embed",
         ):
@@ -1045,6 +1046,7 @@ class ScriptEmbedTests(TestCase):
             "club_events_embed",
             "club_past_events_embed",
             "club_announcements_embed",
+            "club_sponsors_embed",
             "club_auction_embed",
             "bap_embed",
         ):

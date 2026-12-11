@@ -994,6 +994,7 @@ urlpatterns = [
         name="club_detail_tab",
     ),
     path("clubs/<slug:slug>/", views.ClubDetailView.as_view(), name="club_detail"),
+    path("clubs/<slug:slug>/leave/", views.ClubLeave.as_view(), name="club_leave"),
     path(
         "clubs/<slug:slug>/member/<uuid:uuid>/",
         views.ClubMemberByUUIDView.as_view(),
@@ -1287,6 +1288,11 @@ urlpatterns = [
         name="club_next_event_embed",
     ),
     path(
+        "clubs/<slug:slug>/sponsors-embed/",
+        views.ClubSponsorsEmbedView.as_view(),
+        name="club_sponsors_embed",
+    ),
+    path(
         "clubs/<slug:slug>/auction-embed/",
         views.ClubAuctionEmbedView.as_view(),
         name="club_auction_embed",
@@ -1437,6 +1443,11 @@ urlpatterns = [
         name="club_donation_vendor_create",
     ),
     path(
+        "clubs/<slug:slug>/donations/import/",
+        donation_views.DonationVendorImportView.as_view(),
+        name="club_donation_vendor_import",
+    ),
+    path(
         "donations/vendor/<int:pk>/",
         donation_views.DonationVendorPanelView.as_view(),
         name="club_donation_vendor",
@@ -1445,16 +1456,6 @@ urlpatterns = [
         "donations/vendor/<int:pk>/delete/",
         donation_views.DonationVendorDeleteView.as_view(),
         name="club_donation_vendor_delete",
-    ),
-    path(
-        "donations/vendor/<int:pk>/contact/",
-        donation_views.DonationContactView.as_view(),
-        name="club_donation_contact",
-    ),
-    path(
-        "donations/vendor/<int:pk>/dossier/",
-        donation_views.DonationDossierView.as_view(),
-        name="club_donation_dossier",
     ),
     path(
         "donations/email/<int:pk>/",

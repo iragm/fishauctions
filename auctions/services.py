@@ -556,6 +556,81 @@ def leave_auction(tos):
     return ""
 
 
+LEAVE_CLUB_REFUSALS = {
+    "paid": "Your membership is paid up, so you can't leave until it runs out.",
+    "only_admin": "You're the club's only admin, so make someone else an admin before you leave.",
+}
+
+
+def leave_club_problem(member):
+    """Why *member* can't leave their club, as a ``LEAVE_CLUB_REFUSALS`` key, or ``""`` when they can."""
+    if member.is_paid_member:
+        return "paid"
+    if (
+        member.permission_admin
+        and not ClubMember.objects.filter(club=member.club_id, permission_admin=True, is_deleted=False)
+        .exclude(pk=member.pk)
+        .exists()
+    ):
+        return "only_admin"
+    return ""
+
+
+def _row_outlives_leaving_the_club(tos):
+    """Whether a participant row stays when its person leaves the club: one the club made by hand, one with
+    an invoice, and anything somebody took part in (lots, bids and payments on it are records).
+
+    A club-managed auction's shadow row is not made by hand, though it says it is: every shadow is written
+    with ``manually_added`` set, and it exists only because of the membership.
+    """
+    from .models import Invoice
+
+    is_shadow = bool(tos.clubmember_id) and tos.auction.is_club_managed
+    made_by_hand = bool(tos.manually_added) and not is_shadow
+    return made_by_hand or Invoice.objects.filter(auctiontos_user=tos).exists() or _has_activity(tos)
+
+
+def leave_club(member):
+    """Take *member*'s own membership away: ``""`` once gone, else the ``LEAVE_CLUB_REFUSALS`` key.
+
+    The member is deactivated, as when an organizer removes them. The person's participant rows in the
+    club's auctions go too -- found through the account (``user``, never the email) and through
+    ``clubmember``, which covers a club-managed auction's shadow rows -- except rows the club added by
+    hand and rows with an invoice, which stay with the person. Checked again under a row lock so a double
+    submit can't leave twice.
+    """
+    from django.db import transaction
+
+    with transaction.atomic():
+        locked = ClubMember.objects.select_for_update().select_related("club").filter(pk=member.pk).first()
+        if locked is None or locked.is_deleted:
+            return ""
+        problem = leave_club_problem(locked)
+        if problem:
+            return problem
+        club = locked.club
+        rows = Q(clubmember=locked)
+        if locked.user_id:
+            rows |= Q(user_id=locked.user_id, auction__club=club)
+        removed = 0
+        for tos in AuctionTOS.objects.filter(rows).select_related("auction"):
+            if _row_outlives_leaving_the_club(tos):
+                continue
+            tos.auction.create_history(applies_to="USERS", action=f"{tos.name} left {club}", user=locked.user)
+            tos.delete()
+            removed += 1
+        locked.is_deleted = True
+        locked.save(update_fields=["is_deleted"])
+        ClubHistory.objects.create(
+            club=club,
+            user=locked.user,
+            action=f"{locked.display_name} left the club",
+            applies_to="MEMBERS",
+            member=locked,
+        )
+    return ""
+
+
 def paid_club_for(tos):
     """The club whose dues *tos*'s person has paid, for the "leaving doesn't refund it" line, or None."""
     if not tos.auction.is_club_managed:
