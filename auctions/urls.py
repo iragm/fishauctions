@@ -1281,6 +1281,11 @@ urlpatterns = [
         name="club_announcements_embed",
     ),
     path(
+        "clubs/<slug:slug>/sponsors-embed/",
+        views.ClubSponsorsEmbedView.as_view(),
+        name="club_sponsors_embed",
+    ),
+    path(
         "clubs/<slug:slug>/auction-embed/",
         views.ClubAuctionEmbedView.as_view(),
         name="club_auction_embed",

@@ -7251,6 +7251,7 @@ def _vendor_row(vendor, *, latest_reply=None) -> dict[str, Any]:
         "followup_due": timezone.localtime(vendor.followup_due).strftime("%Y-%m-%d") if vendor.followup_due else None,
         "followup_overdue": bool(vendor.is_followup_due),
         "website": vendor.website or None,
+        "has_logo": bool(vendor.logo),
         "last_donated_on": vendor.last_donated_on.isoformat() if vendor.last_donated_on else None,
         "show_on_site": bool(vendor.show_on_site),
         "latest_reply": untrusted(latest_reply) if latest_reply else None,
@@ -7470,11 +7471,34 @@ def _vendor_form(club, data, instance=None):
     return DonationVendorForm(data, instance=instance, club=club)
 
 
+#: ``logo_url`` wasn't sent, as against sent blank (which clears the logo).
+_NO_LOGO = object()
+
+
+def _logo_from_params(params: dict[str, Any]):
+    """``(picture, problem)`` for a ``logo_url`` param: the fetched picture, ``None`` to clear, or ``_NO_LOGO``.
+
+    The address is fetched by ``donations.fetch_logo``: public addresses only, an image, and a size limit.
+    """
+    from . import donations
+
+    if params.get("logo_url") is None:
+        return _NO_LOGO, None
+    url = _str(params, "logo_url")
+    if not url:
+        return None, None
+    try:
+        return donations.fetch_logo(url), None
+    except donations.LogoProblem as error:
+        return None, _error(f"I couldn't use that logo: {error}")
+
+
 def add_donation_vendor(request, params: dict[str, Any]) -> dict[str, Any]:
     """Add one donation vendor through ``DonationVendorForm``, with the Add button's history line.
 
     One row a call. Nothing goes out: a vendor is a record until somebody contacts them.
     """
+    from . import donations
     from .models import ClubHistory
 
     club, problem = _donation_club_or_problem(request, params)
@@ -7519,6 +7543,9 @@ def add_donation_vendor(request, params: dict[str, Any]) -> dict[str, Any]:
     )
     if not form.is_valid():
         return _form_problem(form)
+    logo, problem = _logo_from_params(params)
+    if problem:
+        return problem
     # ``save(commit=False)`` already sets the club and starts the follow-up clock.
     vendor = form.save(commit=False)
     vendor.createdby = request.user
@@ -7532,6 +7559,8 @@ def add_donation_vendor(request, params: dict[str, Any]) -> dict[str, Any]:
             return _error(f"I couldn't read “{_str(params, 'followup_due')}” as a date. Use YYYY-MM-DD.")
         vendor.followup_due = timezone.make_aware(datetime.combine(day, time.min), timezone.get_current_timezone())
     vendor.save()
+    if logo not in (_NO_LOGO, None):
+        donations.save_logo(vendor, logo)
     ClubHistory.objects.create(
         club=club,
         user=request.user,
@@ -7562,6 +7591,7 @@ def update_donation_vendor(request, params: dict[str, Any]) -> dict[str, Any]:
     """Change one vendor's status, email, contact name, notes or follow-up date, through the form the vendor
     panel posts. "Donation received" is a person's word, which is why it is here and not in the summarizer.
     """
+    from . import donations
     from .models import ClubHistory
 
     club, problem = _donation_club_or_problem(request, params)
@@ -7610,12 +7640,13 @@ def update_donation_vendor(request, params: dict[str, Any]) -> dict[str, Any]:
         if status is None:
             return _error(f"I don't know the vendor status “{_str(params, 'status')}”.")
         changes["status"] = status
-    if not club.site_enabled and {"website", "last_donated_on", "show_on_site"} & set(changes):
-        return _error(f"{club.name} has no website to thank sponsors on.")
-    if not changes:
+    logo, problem = _logo_from_params(params)
+    if problem:
+        return problem
+    if not changes and logo is _NO_LOGO:
         return _need(
             f"What should I change about {vendor.name}? Any of their details: name, status, email, contact "
-            "name, how to contact them, the notes on them, website, last donation, or when to follow up."
+            "name, how to contact them, the notes on them, website, logo, last donation, or when to follow up."
         )
     if vendor.unsubscribed and ({"status", "email"} & set(changes)):
         # The form disables both fields for an unsubscribed vendor, so it would keep the old value and
@@ -7636,6 +7667,9 @@ def update_donation_vendor(request, params: dict[str, Any]) -> dict[str, Any]:
     if not form.is_valid():
         return _form_problem(form)
     vendor = form.save()
+    if logo is not _NO_LOGO:
+        donations.save_logo(vendor, logo)
+        changes["logo"] = True
     ClubHistory.objects.create(
         club=club,
         user=request.user,
@@ -10401,12 +10435,15 @@ def club_website_snippets(request, params: dict[str, Any]) -> dict[str, Any]:
         for permission in ("permission_edit_club", "permission_manage_auctions")
     ):
         return _error(f"You don't have permission to see {club.name}'s website snippets.")
+    from . import club_sites
+
     # Relative; mcp.tools makes them absolute for agents.
     embeds = [
         ("events", "Upcoming events", "club_events_embed", True),
         ("past_events", "What we've been doing", "club_past_events_embed", True),
         ("auction", "The current auction", "club_auction_embed", club.current_auction_id is not None),
         ("announcement", "Our latest announcement", "club_announcements_embed", True),
+        ("sponsors", "Our donors and sponsors", "club_sponsors_embed", club_sites.sponsors(club).exists()),
         ("leaderboard", "Breeder award leaderboard", "bap_embed", club.enable_breeder_award_program),
     ]
     snippets = []
@@ -16148,6 +16185,10 @@ register(
             ),
             "followup_due": "string, optional. YYYY-MM-DD, the day they first come up for a nudge. Default today.",
             "website": "string, optional. Their website.",
+            "logo_url": (
+                "string, optional. A web address of their logo; the site fetches and stores it (a public "
+                "PNG or JPEG under 3 MB), for the sponsors embed."
+            ),
             "last_donated_on": "string, optional. YYYY-MM-DD of their latest donation.",
             "show_on_site": "boolean, optional. Thank them on the club website's sponsors page.",
             "club": "string, optional. Club name. See my_context.",
@@ -16189,7 +16230,11 @@ register(
             "context": "string, optional. Replaces what the club knows about them.",
             "followup_due": "string, optional. YYYY-MM-DD, the day they should come up for a nudge.",
             "new_name": "string, optional. A correction to the business name.",
-            "website": "string, optional. Their website, linked from the club website's sponsors page.",
+            "website": "string, optional. Their website, linked from the sponsors embed and the club website's sponsors page.",
+            "logo_url": (
+                "string, optional. A web address of their logo; the site fetches and stores it (a public "
+                "PNG or JPEG under 3 MB). Empty removes the logo."
+            ),
             "last_donated_on": "string, optional. YYYY-MM-DD of their latest donation; sponsors show for a year after it.",
             "show_on_site": "boolean, optional. Thank them on the club website's sponsors page.",
             "club": "string, optional. Club name. See my_context.",

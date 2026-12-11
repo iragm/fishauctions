@@ -2,6 +2,7 @@
 
 import datetime
 import json
+import tempfile
 from unittest.mock import patch
 
 from django.contrib.auth.models import User
@@ -2502,3 +2503,114 @@ class EveryFieldOverMCPTests(DonationTestMixin, TestCase):
         self.assertTrue(result["ok"], result)
         due = DonationVendor.objects.get(name="Dated").followup_due
         self.assertEqual(timezone.localtime(due).date(), datetime.date(2031, 2, 3))
+
+
+def _png_bytes(size=(600, 300)):
+    from io import BytesIO
+
+    from PIL import Image
+
+    out = BytesIO()
+    Image.new("RGBA", size, (200, 30, 30, 255)).save(out, format="PNG")
+    return out.getvalue()
+
+
+@isolated_cache("donations")
+@override_settings(**ROUTING_SETTINGS)
+class VendorLogoTests(DonationTestMixin, TestCase):
+    """A logo set over MCP from a web address the site fetches itself, and the sponsors embed that shows it."""
+
+    def setUp(self):
+        super().setUp()
+        self._media = tempfile.TemporaryDirectory()
+        self.addCleanup(self._media.cleanup)
+        override = override_settings(MEDIA_ROOT=self._media.name)
+        override.enable()
+        self.addCleanup(override.disable)
+
+    def _run(self, action, params=None):
+        request = RequestFactory().post("/")
+        request.user = self.admin
+        request.palette_page = {}
+        return palette_actions.run_action(request, action, params or {})
+
+    def _fetch_returning(self, body, content_type="image/png"):
+        return patch("auctions.site_import.fetch", return_value=(body, content_type, "https://logo.example/l.png"))
+
+    def test_a_logo_address_is_fetched_stored_and_shrunk(self):
+        with self._fetch_returning(_png_bytes()):
+            result = self._run("update_donation_vendor", {"vendor": "Fishy", "logo_url": "https://logo.example/l.png"})
+        self.assertTrue(result["ok"], result)
+        self.vendor.refresh_from_db()
+        self.assertTrue(self.vendor.logo)
+        self.assertLessEqual(max(self.vendor.logo.width, self.vendor.logo.height), donations.LOGO_MAX_SIDE)
+
+    def test_a_logo_can_come_with_a_new_vendor(self):
+        with self._fetch_returning(_png_bytes()):
+            result = self._run("add_donation_vendor", {"name": "Logo Shop", "logo_url": "https://logo.example/l.png"})
+        self.assertTrue(result["ok"], result)
+        self.assertTrue(DonationVendor.objects.get(name="Logo Shop").logo)
+
+    def test_an_empty_address_removes_the_logo(self):
+        with self._fetch_returning(_png_bytes()):
+            self._run("update_donation_vendor", {"vendor": "Fishy", "logo_url": "https://logo.example/l.png"})
+        result = self._run("update_donation_vendor", {"vendor": "Fishy", "logo_url": ""})
+        self.assertTrue(result["ok"], result)
+        self.vendor.refresh_from_db()
+        self.assertFalse(self.vendor.logo)
+
+    def test_something_that_is_not_an_image_is_refused(self):
+        with self._fetch_returning(b"<html>hi</html>", "text/html"):
+            result = self._run("update_donation_vendor", {"vendor": "Fishy", "logo_url": "https://logo.example/x"})
+        self.assertIn("picture", result["error"])
+        with self._fetch_returning(b"not really a png", "image/png"):
+            result = self._run("update_donation_vendor", {"vendor": "Fishy", "logo_url": "https://logo.example/x"})
+        self.assertIn("picture", result["error"])
+        self.vendor.refresh_from_db()
+        self.assertFalse(self.vendor.logo)
+
+    def test_a_private_address_is_never_fetched(self):
+        for url in ("http://127.0.0.1/logo.png", "http://localhost/logo.png", "http://10.0.0.5/logo.png"):
+            with self.subTest(url=url):
+                result = self._run("update_donation_vendor", {"vendor": "Fishy", "logo_url": url})
+                self.assertIn("couldn't use that logo", result["error"])
+
+    def test_the_size_limit_is_passed_to_the_fetch(self):
+        with self._fetch_returning(_png_bytes()) as fetch:
+            self._run("update_donation_vendor", {"vendor": "Fishy", "logo_url": "https://logo.example/l.png"})
+        self.assertEqual(fetch.call_args.kwargs["max_bytes"], donations.LOGO_MAX_BYTES)
+
+    # --- the embed -------------------------------------------------------------
+
+    def _thank(self, vendor, **fields):
+        vendor.show_on_site = True
+        vendor.last_donated_on = timezone.localdate()
+        vendor.website = fields.get("website", "https://fishy.example")
+        vendor.save()
+
+    def test_the_sponsors_embed_lists_donors_with_logos(self):
+        with self._fetch_returning(_png_bytes()):
+            self._run("update_donation_vendor", {"vendor": "Fishy", "logo_url": "https://logo.example/l.png"})
+        self.vendor.refresh_from_db()
+        self._thank(self.vendor)
+        hidden = DonationVendor.objects.create(club=self.club, name="Quiet Donor", show_on_site=False)
+        hidden.last_donated_on = timezone.localdate()
+        hidden.save()
+        url = reverse("club_sponsors_embed", kwargs={"slug": self.club.slug})
+        data = self.client.get(url).json()
+        self.assertEqual([row["name"] for row in data["sponsors"]], ["Fishy Business"])
+        self.assertTrue(data["sponsors"][0]["logo"].startswith("http"))
+        self.assertEqual(data["sponsors"][0]["website"], "https://fishy.example")
+        self.assertEqual(self.client.get(url).headers["Access-Control-Allow-Origin"], "*")
+        html = self.client.get(url, {"format": "js"}).content.decode()
+        self.assertIn("club-sponsor-logo", html)
+        self.assertNotIn("Quiet Donor", html)
+
+    def test_the_embed_is_empty_without_donors(self):
+        url = reverse("club_sponsors_embed", kwargs={"slug": self.club.slug})
+        self.assertEqual(self.client.get(url).json()["sponsors"], [])
+        self.assertContains(self.client.get(url, {"format": "iframelight"}), "No sponsors")
+
+    def test_the_embed_is_among_the_websites_snippets(self):
+        result = self._run("club_website_snippets", {"club": self.club.name})
+        self.assertIn("sponsors", [row["snippet"] for row in result["embeds"]])

@@ -1030,3 +1030,52 @@ def import_vendors_csv(club, raw, *, user=None):
             applies_to="DONATIONS",
         )
     return result
+
+
+# --- vendor logos ------------------------------------------------------------
+
+#: Largest logo file fetched, and the size it is stored at (its longer side, in pixels).
+LOGO_MAX_BYTES = 3 * 1024 * 1024
+LOGO_MAX_SIDE = 400
+
+
+class LogoProblem(Exception):
+    """A logo address that couldn't be used. The message is safe to show."""
+
+
+def fetch_logo(url):
+    """The picture at *url* as ``(bytes, extension)``, re-saved at ``LOGO_MAX_SIDE``.
+
+    The fetch is ``site_import.fetch``, which refuses private and local addresses at every redirect and
+    bounds size and time. What comes back must be an image: the type the server claims is checked, and
+    then the bytes are opened as one and re-saved, so only pixels are ever stored or served.
+    """
+    from . import club_sites, site_import
+
+    try:
+        body, content_type, _final = site_import.fetch(url.strip(), max_bytes=LOGO_MAX_BYTES)
+    except site_import.ImportProblem as error:
+        raise LogoProblem(str(error)) from error
+    if not content_type.lower().startswith("image/"):
+        msg = "That address isn't a picture."
+        raise LogoProblem(msg)
+    shrunk = club_sites.shrink_picture(body, max_side=LOGO_MAX_SIDE)
+    if shrunk is None:
+        msg = "That address isn't a picture this site can read. Use a PNG or JPEG."
+        raise LogoProblem(msg)
+    return shrunk
+
+
+def save_logo(vendor, fetched):
+    """Store the result of :func:`fetch_logo` as the vendor's logo, or clear it when *fetched* is ``None``."""
+    from django.core.files.base import ContentFile
+
+    if fetched is None:
+        if vendor.logo:
+            vendor.logo.delete(save=False)
+        vendor.logo = None
+        vendor.save(update_fields=["logo"])
+        return
+    data, extension = fetched
+    vendor.logo.save(f"vendor-{vendor.pk}{extension}", ContentFile(data), save=False)
+    vendor.save(update_fields=["logo"])

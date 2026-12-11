@@ -738,6 +738,13 @@ ROUTE_LIST: list[Route] = [
         keywords=["announcement embed", "widget", "news"],
     ),
     _r(
+        "club_sponsors_embed",
+        "Embeddable club sponsors",
+        "Club",
+        scope=SCOPE_CLUB,
+        keywords=["sponsors embed", "donors", "widget"],
+    ),
+    _r(
         "club_auction_embed",
         "Embeddable current auction",
         "Club",

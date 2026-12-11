@@ -1,6 +1,6 @@
 """The snippets a club puts on its own website, and the pages behind them.
 
-Events, past events, current auction, latest announcement and BAP leaderboard, each with a styled
+Events, past events, current auction, latest announcement, sponsors and BAP leaderboard, each with a styled
 and an ``_unstyled`` template. ``embed_mode_from_request`` reads ``?format=``. The snippet is a
 ``<script src>`` (``?format=js``); iframe formats remain for older snippets.
 """
@@ -33,7 +33,7 @@ from django.utils.text import Truncator
 from django.views.decorators.clickjacking import xframe_options_exempt
 from django.views.generic import TemplateView, View
 
-from auctions import announcements, club_events
+from auctions import announcements, club_events, club_sites
 from auctions.forms import (
     ClubAnnouncementForm,
 )
@@ -90,6 +90,9 @@ SCRIPT_EMBED_CSS = (
     ".club-embed .club-event-badge,.club-embed .club-event-repeats{font-size:.75em;border:1px solid;"
     "border-radius:1em;padding:0 .5em;margin-left:.4em;white-space:nowrap}"
     ".club-embed .club-announcement-text{margin:0;white-space:pre-wrap}"
+    ".club-embed .club-sponsors{list-style:none;margin:0;padding:0;display:flex;flex-wrap:wrap;gap:1em;align-items:center}"
+    ".club-embed .club-sponsor{list-style:none;margin:0;padding:0}"
+    ".club-embed .club-sponsor-logo{max-height:64px;max-width:200px;display:block}"
     ".club-embed .bap-leaderboard{width:100%;border-collapse:collapse}"
     ".club-embed .bap-leaderboard th,.club-embed .bap-leaderboard td{text-align:left;padding:.3em .5em;"
     "border-bottom:1px solid rgba(128,128,128,.3)}"
@@ -361,6 +364,39 @@ class ClubAnnouncementsEmbedView(View):
         )
 
 
+def _club_sponsors_embed_rows(request, club):
+    """The donors the club thanks on its website (``club_sites.sponsors``), with logo and link. Public data only."""
+    rows = []
+    for vendor in club_sites.sponsors(club):
+        rows.append(
+            {
+                "name": vendor.name,
+                "logo": request.build_absolute_uri(vendor.logo.url) if vendor.logo else "",
+                "website": club_sites.safe_link(vendor.website),
+            }
+        )
+    return rows
+
+
+@method_decorator(xframe_options_exempt, name="dispatch")
+class ClubSponsorsEmbedView(View):
+    """Public, embeddable list of the donors a club thanks, each with its logo and a link to its website."""
+
+    def get(self, request, slug):
+        club = club_from_url(slug)
+        if not club:
+            raise Http404
+        rows = _club_sponsors_embed_rows(request, club)
+        embed_mode = embed_mode_from_request(request)
+        if embed_mode is None:
+            return embed_json({"club": club.name, "sponsors": rows})
+        return embed_response(
+            "sponsors",
+            embed_mode,
+            {"embed_mode": embed_mode, "club_name": club.name, "sponsors": rows},
+        )
+
+
 def _club_current_auction(club):
     """The pinned ``current_auction``, else the soonest promoted auction that hasn't finished, or None."""
     now = timezone.now()
@@ -614,6 +650,18 @@ class ClubWebsiteIntegrationView(LoginRequiredMixin, ClubViewMixin, TemplateView
                 "counts": True,
                 "max_count": CLUB_ANNOUNCEMENTS_EMBED_MAX,
                 "default_count": 1,
+                "available": True,
+            },
+            {
+                "key": "sponsors",
+                "title": "Donors and sponsors",
+                "icon": "bi-gift",
+                "blurb": (
+                    "The businesses that gave to your club in the last year, with their logos, each linking to "
+                    "its own website. Set a vendor's logo and website on the donation list."
+                ),
+                "url": base + reverse("club_sponsors_embed", kwargs={"slug": club.url_key}),
+                "counts": False,
                 "available": True,
             },
             {

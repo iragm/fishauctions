@@ -6695,8 +6695,8 @@ class DonationVendorForm(forms.ModelForm):
                 widget=forms.NullBooleanSelect(attrs={"class": "form-select"}),
                 initial=self.instance.show_on_site if vendor else True,
             )
-        if not (self._club and self._club.site_enabled):
-            # Only a club with a website thanks its sponsors on one.
+        if not (self._club and (self._club.site_enabled or self._club.enable_donation_tracking)):
+            # Only a club that thanks its sponsors on a website, ours or its own.
             for name in ("website", "last_donated_on", "show_on_site"):
                 del self.fields[name]
                 base_fields.remove(name)
