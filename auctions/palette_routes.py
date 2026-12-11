@@ -1863,6 +1863,38 @@ def route_needs_an_auction(key: str) -> bool:
 # --- resolving a route to a URL ----------------------------------------------
 
 
+#: US states and the postal abbreviation a club may be stored under, for :func:`_club_key`.
+# fmt: off
+_US_STATES = {
+    "alabama": "al", "alaska": "ak", "arizona": "az", "arkansas": "ar", "california": "ca",
+    "colorado": "co", "connecticut": "ct", "delaware": "de", "district of columbia": "dc",
+    "florida": "fl", "georgia": "ga", "hawaii": "hi", "idaho": "id", "illinois": "il",
+    "indiana": "in", "iowa": "ia", "kansas": "ks", "kentucky": "ky", "louisiana": "la",
+    "maine": "me", "maryland": "md", "massachusetts": "ma", "michigan": "mi", "minnesota": "mn",
+    "mississippi": "ms", "missouri": "mo", "montana": "mt", "nebraska": "ne", "nevada": "nv",
+    "new hampshire": "nh", "new jersey": "nj", "new mexico": "nm", "new york": "ny",
+    "north carolina": "nc", "north dakota": "nd", "ohio": "oh", "oklahoma": "ok", "oregon": "or",
+    "pennsylvania": "pa", "rhode island": "ri", "south carolina": "sc", "south dakota": "sd",
+    "tennessee": "tn", "texas": "tx", "utah": "ut", "vermont": "vt", "virginia": "va",
+    "washington": "wa", "west virginia": "wv", "wisconsin": "wi", "wyoming": "wy",
+}
+# fmt: on
+_STATE_NAMES = re.compile(r"\b(" + "|".join(sorted(_US_STATES, key=len, reverse=True)) + r")\b")
+_CLUB_SUFFIXES = {"inc", "incorporated", "society"}
+
+
+def _club_key(name: str) -> str:
+    """A club's name as comparable text: lower case, punctuation gone, a spelled-out US state turned into its
+    postal abbreviation, and a trailing Inc / Society dropped. Applied to the typed name and to every stored one,
+    so "Northern Virginia Aquarium Society, Inc." and "Northern VA Aquarium" are the same club."""
+    text = re.sub(r"[^a-z0-9]+", " ", (name or "").lower()).strip()
+    text = _STATE_NAMES.sub(lambda found: _US_STATES[found.group(1)], text)
+    words = text.split()
+    while len(words) > 1 and words[-1] in _CLUB_SUFFIXES:
+        words.pop()
+    return " ".join(words)
+
+
 def _club_from_hint(user, hint: str):
     """Find a club the user belongs to or administers, by name, abbreviation or slug."""
     from . import command_palette
@@ -1886,6 +1918,16 @@ def _club_from_hint(user, hint: str):
                 return club
     for club in clubs:
         if lowered in (club.name or "").lower():
+            return club
+    # The user's own clubs only, with a state spelled either way and a trailing Inc or Society ignored.
+    key = _club_key(hint)
+    if not key:
+        return None
+    for club in clubs:
+        if key == _club_key(club.name):
+            return club
+    for club in clubs:
+        if f" {key} " in f" {_club_key(club.name)} ":
             return club
     return None
 

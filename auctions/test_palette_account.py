@@ -905,3 +905,31 @@ class LotDescriptionTests(AccountTestCase):
         self.online_auction.save()
         result = self._run("edit_lot", {"lot": self.lot.lot_name, "description": "A short one."}, user=self.admin_user)
         self.assertIn("error", result)
+
+
+class ClubHintTests(AccountTestCase):
+    """A club asked for by its full name, with a US state spelled out or abbreviated either way round."""
+
+    def _join(self, name):
+        club = Club.objects.create(name=name)
+        ClubMember.objects.create(club=club, user=self.user, name="Ada Member", email=self.user.email)
+        return club
+
+    def test_a_spelled_out_state_finds_the_club_stored_with_the_abbreviation(self):
+        from auctions import palette_routes
+
+        club = self._join("Northern VA Aquarium Society")
+        self.assertEqual(palette_routes._club_from_hint(self.user, "Northern Virginia Aquarium Society, Inc."), club)
+
+    def test_an_abbreviation_finds_the_club_stored_with_the_state_spelled_out(self):
+        from auctions import palette_routes
+
+        club = self._join("Tidewater Aquarium Society of North Carolina, Inc.")
+        self.assertEqual(palette_routes._club_from_hint(self.user, "Tidewater Aquarium Society of NC"), club)
+        self.assertEqual(palette_routes._club_from_hint(self.user, "tidewater aquarium society of nc"), club)
+
+    def test_a_club_the_user_is_not_in_is_never_found(self):
+        from auctions import palette_routes
+
+        Club.objects.create(name="Lone Star Cichlid Society of TX")
+        self.assertIsNone(palette_routes._club_from_hint(self.user, "Lone Star Cichlid Society of Texas"))
