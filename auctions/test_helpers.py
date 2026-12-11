@@ -1295,6 +1295,18 @@ class FooterIconTests(TestCase):
         self.assertNotContains(response, self.footer_icon_url())
 
 
+class SignInEmailFieldTests(TestCase):
+    def test_sign_in_email_box_has_a_placeholder_and_no_visible_label(self):
+        response = self.client.get(reverse("account_login"))
+        self.assertContains(response, 'placeholder="you@example.com"')
+        self.assertContains(response, 'aria-label="Email"')
+        self.assertNotContains(response, '<label for="id_email"')
+
+    def test_signup_keeps_the_email_label(self):
+        response = self.client.get(reverse("account_signup"))
+        self.assertNotContains(response, 'placeholder="you@example.com"')
+
+
 class SiteWebmanifestTests(TestCase):
     @override_settings(NAVBAR_BRAND="Test Auctions")
     def test_manifest_returns_brand_and_icons(self):
