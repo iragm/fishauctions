@@ -392,6 +392,22 @@ class AuctionSetupTests(AccountTestCase):
         self.auction.refresh_from_db()
         self.assertTrue(self.auction.use_quantity_field)
 
+    def test_a_choice_setting_refused_lists_what_it_allows(self):
+        """A true/false sent to a setting that takes one of a few values says which values it takes."""
+        for value in (True, "maybe"):
+            result = self._run(
+                "update_auction_setting",
+                {"auction": self.auction.slug, "setting": "online_bidding", "value": value},
+                user=self.admin_user,
+            )
+            self.assertIn("error", result, result)
+            self.assertIn("Allowed values for online_bidding", result["error"])
+            for allowed in ("allow (Allow buy now and bidding)", "buy_now_only", "disable (No online bidding)"):
+                self.assertIn(allowed, result["error"])
+        from auctions.palette_actions import get_action
+
+        self.assertIn("buy_now_only", get_action("update_auction_setting").params["value"])
+
     def test_naming_a_field_whose_switch_is_off_says_the_form_overrode_it(self):
         """``AuctionCustomFieldsForm.clean`` blanks the name of a checkbox that is switched off."""
         self.auction.use_custom_checkbox_field = False
