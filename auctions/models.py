@@ -8925,6 +8925,11 @@ class Lot(CachedPropertiesMixin, models.Model):
     feedback_text = models.CharField(max_length=500, blank=True, null=True)
     winner_feedback_rating = models.IntegerField(default=0, validators=[MinValueValidator(-1), MaxValueValidator(1)])
     winner_feedback_text = models.CharField(max_length=500, blank=True, null=True)
+    # Private: set and cleared only by the assistant action ``set_gift_card_code`` and read only by
+    # ``tasks.send_gift_card_codes``. editable=False keeps it out of every ModelForm and the admin form.
+    gift_card_code = models.CharField(max_length=200, blank=True, default="", editable=False)
+    gift_card_code_sent_on = models.DateTimeField(null=True, blank=True, editable=False)
+    gift_card_code_sent_to = models.EmailField(blank=True, default="", editable=False)
     date_of_last_user_edit = models.DateTimeField(auto_now_add=True, blank=True)
     is_chat_allowed = models.BooleanField(default=True)
     is_chat_allowed.help_text = (
@@ -9535,6 +9540,11 @@ class Lot(CachedPropertiesMixin, models.Model):
         if self.paypal_refund_possible:
             return "PayPal"
         return None
+
+    @property
+    def is_gift_card(self):
+        """Whether this lot is a digital gift card. The code itself is never read outside the email task."""
+        return bool(self.gift_card_code)
 
     @cached_property
     def winner_invoice(self):
@@ -12172,6 +12182,30 @@ class Invoice(CachedPropertiesMixin, models.Model):
         # accounting from current settings.
         if previous_status != self.status or previous_status is None:
             self.sync_club_money()
+        if entering_paid:
+            self.schedule_gift_card_codes()
+
+    def schedule_gift_card_codes(self, countdown=None):
+        """An hour from now (``countdown`` seconds if given), email the winner the codes of any gift card
+        lots on this invoice. Nothing is queued when there are none.
+        """
+        tos = self.auctiontos_user
+        if not tos:
+            return
+        winner = Q(auctiontos_winner_id=tos.pk)
+        if tos.user_id:
+            winner |= Q(winner_id=tos.user_id)
+        if (
+            not Lot.objects.filter(winner, auction_id=self.auction_id, is_deleted=False)
+            .exclude(gift_card_code="")
+            .exists()
+        ):
+            return
+        from auctions.tasks import GIFT_CARD_DELAY_SECONDS, send_gift_card_codes
+
+        delay = GIFT_CARD_DELAY_SECONDS if countdown is None else countdown
+        pk = self.pk
+        transaction.on_commit(lambda: send_gift_card_codes.apply_async(args=[pk], countdown=max(0, delay)))
 
     def _absorb_duplicate_ledger(self, duplicate):
         """Re-point another invoice's ClubMoney rows at this invoice and append an exact reversal, so rows

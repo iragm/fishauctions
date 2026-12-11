@@ -45,6 +45,7 @@ from auctions.forms import (
     LabelPrintFieldsForm,
     MultiAuctionTOSPrintLabelForm,
 )
+from auctions.lot_feedback import set_feedback
 from auctions.models import (
     Auction,
     AuctionDropdown,
@@ -708,13 +709,23 @@ class AuctionNoShowAction(AuctionNoShow, FormMixin):
             if leave_negative_feedback:
                 actions += "left negative feedback, "
                 for lot in self.tos.bought_lots_qs:
-                    lot.winner_feedback_rating = -1
-                    lot.winner_feedback_text = "Did not pay"
-                    lot.save()
+                    set_feedback(
+                        lot,
+                        "seller",
+                        user=request.user,
+                        source="admin_removal",
+                        rating=-1,
+                        text="Did not pay",
+                    )
                 for lot in self.tos.lots_qs:
-                    lot.feedback_rating = -1
-                    lot.feedback_text = "Did not provide lot"
-                    lot.save()
+                    set_feedback(
+                        lot,
+                        "winner",
+                        user=request.user,
+                        source="admin_removal",
+                        rating=-1,
+                        text="Did not provide lot",
+                    )
             if ban_this_user:
                 actions += "banned user from future auctions, "
                 # The user is banned whether or not the tos was manually added, and the response

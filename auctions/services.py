@@ -1062,6 +1062,27 @@ def clone_lot_hints(lot) -> dict:
     }
 
 
+def copy_gift_card_code(original_lot, new_lot) -> bool:
+    """Carry a gift card code onto a copy, only when the original ended unsold with no bids.
+
+    The code is never a form field, so a copy gets it here, server side. Anything that sold, or drew a
+    bid, may have had its code emailed or be about to be, so the copy starts without one.
+    """
+    from .models import Bid
+
+    if not original_lot.gift_card_code or original_lot.pk == new_lot.pk:
+        return False
+    if original_lot.sold or original_lot.winner_id or original_lot.auctiontos_winner_id or original_lot.winning_price:
+        return False
+    if not (original_lot.ended or not original_lot.active):
+        return False
+    if Bid.objects.filter(lot_number=original_lot).exists():
+        return False
+    new_lot.gift_card_code = original_lot.gift_card_code
+    new_lot.save(update_fields=["gift_card_code"])
+    return True
+
+
 def copy_lot_images(original_lot, new_lot):
     """Copy every image from *original_lot* onto the saved *new_lot*. Returns the new rows.
 

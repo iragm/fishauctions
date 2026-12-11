@@ -53,6 +53,7 @@ from . import command_palette, palette_routes, source_code
 from .documents.models import TOPIC_LABELS, TOPICS
 from .documents.search import can_use_library
 from .helper_functions import known_timezones, placed_timezone
+from .lot_feedback import FeedbackRefused, set_feedback
 from .models import AuctionTOS, ClubMember, DonationEmail, DonationVendor, Lot
 from .services import (
     apply_club_member_to_tos,
@@ -12763,8 +12764,6 @@ def leave_feedback(request, params: dict[str, Any]) -> dict[str, Any]:
     """Leave feedback on a lot as its buyer or seller (``Feedback``). The side is read off the lot: buyer
     feedback lands in ``Lot.feedback_*``, seller feedback in ``Lot.winner_feedback_*``.
     """
-    from .views import FEEDBACK_TEXT_MAX_LENGTH
-
     user = request.user
     lot, problem = _resolve_lot(request, params)
     if problem:
@@ -12792,24 +12791,18 @@ def leave_feedback(request, params: dict[str, Any]) -> dict[str, Any]:
             "Was it good, bad or neither, and is there anything you want to say about it? "
             "I can record a rating, a comment, or both."
         )
-    fields = []
-    if as_buyer:
-        if rating is not None:
-            lot.feedback_rating = rating
-            fields.append("feedback_rating")
-        if text:
-            lot.feedback_text = text[:FEEDBACK_TEXT_MAX_LENGTH]
-            fields.append("feedback_text")
-        about = "the seller"
-    else:
-        if rating is not None:
-            lot.winner_feedback_rating = rating
-            fields.append("winner_feedback_rating")
-        if text:
-            lot.winner_feedback_text = text[:FEEDBACK_TEXT_MAX_LENGTH]
-            fields.append("winner_feedback_text")
-        about = "the buyer"
-    lot.save(update_fields=fields)
+    try:
+        set_feedback(
+            lot,
+            "winner" if as_buyer else "seller",
+            user=user,
+            source="assistant",
+            rating=rating,
+            text=text,
+        )
+    except FeedbackRefused as error:
+        return _error(f"{error} Tell me what went wrong with lot {lot.lot_number_display} and I'll record both.")
+    about = "the seller" if as_buyer else "the buyer"
     words = {1: "positive", 0: "neutral", -1: "negative"}
     said = f"{words[rating]} feedback" if rating is not None else "a comment"
     return _ok(
@@ -12851,6 +12844,111 @@ def _feedback_rating(params: dict[str, Any]) -> int | None:
     if value is None or value not in (-1, 0, 1):
         return None
     return value
+
+
+def find_lots_by_feedback(request, params: dict[str, Any]) -> dict[str, Any]:
+    """Lots with feedback left about their seller, filtered by rating or by having a comment.
+
+    Scope is the caller's own sold lots, plus every lot in an auction they administer; naming an auction
+    that they don't administer narrows to their own lots in it.
+    """
+    user = request.user
+    rating_hint = params.get("feedback") if params.get("feedback") not in (None, "") else params.get("rating")
+    rating = _feedback_rating({"rating": rating_hint}) if rating_hint not in (None, "") else None
+    if rating_hint not in (None, "") and rating is None and str(rating_hint).strip().lower() not in {"any", "all"}:
+        return _error("feedback must be negative, positive, neutral or any.")
+    has_comment = _preference_boolean(params.get("has_comment"))
+    own = user.userdata.my_lots_qs
+    admin_auctions = user.userdata.auctions_i_admin
+    if _str(params, "auction"):
+        auction, problem = _auction_or_problem(request, params)
+        if problem:
+            return problem
+        lots = Lot.objects.filter(auction=auction, is_deleted=False)
+        if not _is_auction_admin(user, auction):
+            lots = lots.filter(pk__in=own.values("pk"))
+        scope = f"in {auction.title}"
+    else:
+        lots = Lot.objects.filter(Q(pk__in=own.values("pk")) | Q(auction__in=admin_auctions), is_deleted=False)
+        scope = "you sold or that are in auctions you run"
+    if rating is not None:
+        lots = lots.filter(feedback_rating=rating)
+    else:
+        lots = lots.filter(~Q(feedback_rating=0) | (Q(feedback_text__isnull=False) & ~Q(feedback_text="")))
+    if has_comment is True:
+        lots = lots.exclude(feedback_text__isnull=True).exclude(feedback_text="")
+    elif has_comment is False:
+        lots = lots.filter(Q(feedback_text__isnull=True) | Q(feedback_text=""))
+    total = lots.count()
+    limit, offset = _slice(params)
+    words = {1: "positive", 0: "neutral", -1: "negative"}
+    rows = []
+    for lot in lots.select_related("auction", "auctiontos_seller").order_by("-date_posted")[offset : offset + limit]:
+        row: dict[str, Any] = {
+            "lot_number": lot.lot_number_display,
+            "name": untrusted_short(lot.lot_name),
+            "auction": lot.auction.title if lot.auction else None,
+            "rating": words[lot.feedback_rating],
+            "comment": untrusted_short(lot.feedback_text or "") or None,
+            "url": lot.lot_link,
+        }
+        if lot.auctiontos_seller and not own.filter(pk=lot.pk).exists():
+            row["seller"] = untrusted_short(lot.auctiontos_seller.name)
+        rows.append(row)
+    return {
+        "found": bool(total),
+        "lots": rows,
+        "count": total,
+        "showing": len(rows),
+        "offset": offset,
+        "summary": f"{total} lots {scope} have matching feedback.{_showing(total, limit, offset)}",
+    }
+
+
+def set_gift_card_code(request, params: dict[str, Any]) -> dict[str, Any]:
+    """Set or clear the private gift card code on a lot. The seller and the auction's admins only.
+
+    The one place the code is written. It is never echoed back, never put in history, and the MCP call
+    log drops it (``mcp.usage.SECRET_ARGUMENTS``).
+    """
+    user = request.user
+    lot, problem = _resolve_lot(request, params)
+    if problem:
+        return problem
+    is_admin = bool(lot.auction and _is_auction_admin(user, lot.auction))
+    if not (lot.is_owned_by(user) or is_admin):
+        return _error(f"You can't edit {untrusted_short(lot.lot_name)}.")
+    code = str(params.get("code") or "").strip()
+    clear = _preference_boolean(params.get("clear")) is True
+    if not code and not clear:
+        return _need("What is the gift card code? To remove it, say clear.")
+    if len(code) > 200:
+        return _error("A gift card code can be up to 200 characters.")
+    lot.gift_card_code = "" if clear else code
+    lot.gift_card_code_sent_on = None
+    lot.gift_card_code_sent_to = ""
+    lot.save(update_fields=["gift_card_code", "gift_card_code_sent_on", "gift_card_code_sent_to"])
+    if lot.auction:
+        lot.auction.create_history(
+            applies_to="LOTS",
+            action=f"{'Cleared' if clear else 'Set'} the gift card code on lot {lot.lot_number_display} {via(request)}",
+            user=user,
+        )
+    if not clear:
+        # A code added after the winner already paid goes out an hour after payment, or now if that has passed.
+        invoice = lot.winner_invoice
+        if invoice and invoice.status == "PAID" and invoice.date_paid:
+            from .tasks import GIFT_CARD_DELAY_SECONDS
+
+            due = invoice.date_paid + timezone.timedelta(seconds=GIFT_CARD_DELAY_SECONDS)
+            invoice.schedule_gift_card_codes(countdown=int((due - timezone.now()).total_seconds()))
+    return _ok(
+        f"Cleared the gift card code on lot {lot.lot_number_display}."
+        if clear
+        else f"Saved the gift card code on lot {lot.lot_number_display}. It is emailed to the winner an hour after "
+        "their invoice is paid.",
+        **_lot_echo(lot),
+    )
 
 
 def hide_chat_message(request, params: dict[str, Any]) -> dict[str, Any]:
@@ -15763,6 +15861,28 @@ register(
 
 register(
     Action(
+        name="find_lots_by_feedback",
+        description=(
+            "Find lots that have feedback left about their seller, by rating or by whether it has a "
+            "comment: 'which of my lots got a negative rating?', 'any feedback with a comment on my "
+            "auction's lots?'. Covers the lots the user sold and every lot in an auction they "
+            "administer, nobody else's."
+        ),
+        params={
+            "feedback": "string, optional. negative, positive, neutral or any. Default any.",
+            "has_comment": "boolean, optional. True for only feedback with a comment, false for only without.",
+            "auction": "string, optional. Auction slug or title. Default: all the user's lots and the auctions they run.",
+            **PAGING_PARAMS,
+        },
+        danger=DANGER_SAFE,
+        resolver=find_lots_by_feedback,
+        lookup=True,
+        examples=["which of my lots got negative feedback?", "show feedback with comments on my auction"],
+    )
+)
+
+register(
+    Action(
         name="price_history",
         description=(
             "What one thing has sold for before, out of the auctions this user is part of. This is "
@@ -16829,7 +16949,10 @@ register(
         params={
             "lot": "string, required. The lot number, or its name.",
             "rating": ("string, optional. positive, neutral or negative. Give a rating, a comment, or both."),
-            "text": "string, optional. What to say about the other person, up to 500 characters.",
+            "text": (
+                "string, optional. What to say about the other person, up to 500 characters. "
+                "Required with a negative rating."
+            ),
             "as": (
                 "string, optional. buyer or seller, for a lot the caller both bought and sold. "
                 "Worked out from the lot when it is left out."
@@ -16844,6 +16967,29 @@ register(
         aliases={"name", "query", "lot_id", "comment", "feedback", "role"},
         confirm_template="Leave feedback",
         examples=["leave positive feedback on lot 9", "the fish arrived dead, negative feedback on lot 12"],
+    )
+)
+
+register(
+    Action(
+        name="set_gift_card_code",
+        description=(
+            "Set or clear the private gift card code on a lot that is a digital gift card, for the lot's "
+            "seller or an auction admin. The code is emailed to the winner an hour after their invoice is "
+            "paid, and is never shown anywhere else. 'the code for lot 9 is ABCD-1234'."
+        ),
+        params={
+            "lot": "string, required. The lot number, or its name.",
+            "code": "string, required unless clearing. The gift card code.",
+            "clear": "boolean, optional. True to remove the code from the lot.",
+            "auction": "string, optional. Auction slug or title. See my_context.",
+        },
+        danger=DANGER_CONFIRM,
+        idempotent=True,
+        resolver=set_gift_card_code,
+        aliases={"name", "query", "lot_id"},
+        confirm_template="Set a lot's gift card code",
+        examples=["the gift card code for lot 9 is ABCD-1234", "clear the gift card code on lot 9"],
     )
 )
 
@@ -17832,6 +17978,10 @@ _DONATION_DESK = (
 
 #: Actions offered over ``/mcp/`` and left off the palette's tool list: name -> why.
 MCP_ONLY_SKILLS: dict[str, str] = {
+    "set_gift_card_code": (
+        "A secret typed to an assistant: the palette stores what people say to it, and a code has no "
+        "business in a transcript."
+    ),
     "my_requests": (
         "The palette writes a request down by itself when it fails, so the people it asked for "
         "mostly never knew they asked; the ones who did asked their own assistant, which is where "
