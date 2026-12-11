@@ -12846,6 +12846,65 @@ def _feedback_rating(params: dict[str, Any]) -> int | None:
     return value
 
 
+def find_lots_by_feedback(request, params: dict[str, Any]) -> dict[str, Any]:
+    """Lots with feedback left about their seller, filtered by rating or by having a comment.
+
+    Scope is the caller's own sold lots, plus every lot in an auction they administer; naming an auction
+    that they don't administer narrows to their own lots in it.
+    """
+    user = request.user
+    rating_hint = params.get("feedback") if params.get("feedback") not in (None, "") else params.get("rating")
+    rating = _feedback_rating({"rating": rating_hint}) if rating_hint not in (None, "") else None
+    if rating_hint not in (None, "") and rating is None and str(rating_hint).strip().lower() not in {"any", "all"}:
+        return _error("feedback must be negative, positive, neutral or any.")
+    has_comment = _preference_boolean(params.get("has_comment"))
+    own = user.userdata.my_lots_qs
+    admin_auctions = user.userdata.auctions_i_admin
+    if _str(params, "auction"):
+        auction, problem = _auction_or_problem(request, params)
+        if problem:
+            return problem
+        lots = Lot.objects.filter(auction=auction, is_deleted=False)
+        if not _is_auction_admin(user, auction):
+            lots = lots.filter(pk__in=own.values("pk"))
+        scope = f"in {auction.title}"
+    else:
+        lots = Lot.objects.filter(Q(pk__in=own.values("pk")) | Q(auction__in=admin_auctions), is_deleted=False)
+        scope = "you sold or that are in auctions you run"
+    if rating is not None:
+        lots = lots.filter(feedback_rating=rating)
+    else:
+        lots = lots.filter(~Q(feedback_rating=0) | (Q(feedback_text__isnull=False) & ~Q(feedback_text="")))
+    if has_comment is True:
+        lots = lots.exclude(feedback_text__isnull=True).exclude(feedback_text="")
+    elif has_comment is False:
+        lots = lots.filter(Q(feedback_text__isnull=True) | Q(feedback_text=""))
+    total = lots.count()
+    limit, offset = _slice(params)
+    words = {1: "positive", 0: "neutral", -1: "negative"}
+    rows = []
+    for lot in lots.select_related("auction", "auctiontos_seller").order_by("-date_posted")[offset : offset + limit]:
+        row: dict[str, Any] = {
+            "lot_number": lot.lot_number_display,
+            "name": untrusted_short(lot.lot_name),
+            "auction": lot.auction.title if lot.auction else None,
+            "rating": words[lot.feedback_rating],
+            "comment": untrusted_short(lot.feedback_text or "") or None,
+            "url": lot.lot_link,
+        }
+        if lot.auctiontos_seller and not own.filter(pk=lot.pk).exists():
+            row["seller"] = untrusted_short(lot.auctiontos_seller.name)
+        rows.append(row)
+    return {
+        "found": bool(total),
+        "lots": rows,
+        "count": total,
+        "showing": len(rows),
+        "offset": offset,
+        "summary": f"{total} lots {scope} have matching feedback.{_showing(total, limit, offset)}",
+    }
+
+
 def hide_chat_message(request, params: dict[str, Any]) -> dict[str, Any]:
     """Hide a lot's chat message or restore one (``AuctionChatDeleteUndelete``). Admins only. Named by a
     phrase from it; several matches is a question. Quotes stay fenced.
@@ -15751,6 +15810,28 @@ register(
         aliases={"filter", "name"},
         lookup=True,
         examples=["which lots haven't sold?", "show me the remaining daphnia", "what's left?"],
+    )
+)
+
+register(
+    Action(
+        name="find_lots_by_feedback",
+        description=(
+            "Find lots that have feedback left about their seller, by rating or by whether it has a "
+            "comment: 'which of my lots got a negative rating?', 'any feedback with a comment on my "
+            "auction's lots?'. Covers the lots the user sold and every lot in an auction they "
+            "administer, nobody else's."
+        ),
+        params={
+            "feedback": "string, optional. negative, positive, neutral or any. Default any.",
+            "has_comment": "boolean, optional. True for only feedback with a comment, false for only without.",
+            "auction": "string, optional. Auction slug or title. Default: all the user's lots and the auctions they run.",
+            **PAGING_PARAMS,
+        },
+        danger=DANGER_SAFE,
+        resolver=find_lots_by_feedback,
+        lookup=True,
+        examples=["which of my lots got negative feedback?", "show feedback with comments on my auction"],
     )
 )
 

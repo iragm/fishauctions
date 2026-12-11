@@ -2844,6 +2844,48 @@ class LeaveFeedbackTests(SkillTestCase):
         self.assertIn("more_info_needed", result)
 
 
+class FindLotsByFeedbackTests(SkillTestCase):
+    """Own sold lots and administered auctions' lots only; and a -1 is refused without a comment."""
+
+    def setUp(self):
+        super().setUp()
+        self.lot.feedback_rating = -1
+        self.lot.feedback_text = "arrived dead"
+        self.lot.save()
+        self.lotB.feedback_rating = 1
+        self.lotB.save()
+
+    def _find(self, params, user=None):
+        return self._run("find_lots_by_feedback", params, user=user or self.user)
+
+    def test_the_seller_filters_by_rating(self):
+        negative = self._find({"feedback": "negative"})
+        self.assertEqual(negative["count"], 1)
+        self.assertEqual(negative["lots"][0]["rating"], "negative")
+        self.assertIn("arrived dead", negative["lots"][0]["comment"])
+        self.assertEqual(self._find({"feedback": "positive"})["count"], 1)
+        self.assertEqual(self._find({})["count"], 2)
+
+    def test_the_comment_filter(self):
+        self.assertEqual(self._find({"has_comment": True})["count"], 1)
+        self.assertEqual(self._find({"has_comment": False})["count"], 1)
+
+    def test_a_buyer_sees_nothing_and_an_admin_sees_the_auctions_lots(self):
+        self.assertEqual(self._find({"feedback": "negative"}, user=self.userB)["count"], 0)
+        admin = self._find({"feedback": "negative"}, user=self.admin_user)
+        self.assertEqual(admin["count"], 1)
+        self.assertEqual(self._find({"auction": self.online_auction.slug}, user=self.userB)["count"], 0)
+
+    def test_a_negative_needs_a_comment(self):
+        self.lotB.feedback_rating = 0
+        self.lotB.save()
+        result = self._run("leave_feedback", {"lot": self.lotB.lot_name, "rating": "negative"}, user=self.userB)
+        self.assertIn("error", result)
+        self.assertIn("comment", result["error"].lower())
+        self.lotB.refresh_from_db()
+        self.assertEqual(self.lotB.feedback_rating, 0)
+
+
 class HideChatMessageTests(SkillTestCase):
     def setUp(self):
         super().setUp()
