@@ -9980,11 +9980,11 @@ def _auction_setting_choices() -> str:
     from .models import Auction
 
     parts = []
-    for field in Auction._meta.get_fields():
-        choices = getattr(field, "choices", None)
-        if choices and field.name not in _AUCTION_SETTINGS_NOT_SPOKEN:
+    for model_field in Auction._meta.get_fields():
+        choices = getattr(model_field, "choices", None)
+        if choices and model_field.name not in _AUCTION_SETTINGS_NOT_SPOKEN:
             values = ", ".join(str(value) for value, _label in choices if value not in (None, ""))
-            parts.append(f"{field.name}: {values}")
+            parts.append(f"{model_field.name}: {values}")
     return "; ".join(parts)
 
 

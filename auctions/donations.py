@@ -654,8 +654,7 @@ def record_offsite_contact(vendor, *, note="", user=None, channel=None):
         # Email is the one channel this site performs itself, so there is nothing here to report:
         # filing it as one would leave a row that reads as a sent message with no message in it.
         msg = (
-            f"{vendor.name} is contacted by email, which this site sends itself. "
-            "Send it with contact_donation_vendor."
+            f"{vendor.name} is contacted by email, which this site sends itself. Send it with contact_donation_vendor."
         )
         raise DonationSendError(msg)
     if not vendor.can_be_contacted:
@@ -967,7 +966,7 @@ def import_vendors_csv(club, raw, *, user=None):
 
     existing = DonationVendor.objects.filter(club=club, is_deleted=False)
     names = {name.strip().lower() for name in existing.values_list("name", flat=True)}
-    emails = {email for email in existing.exclude(email="").values_list("email", flat=True)}
+    emails = {email.strip().lower() for email in existing.exclude(email="").values_list("email", flat=True)}
     try:
         rows = list(reader)
     except csv.Error:
@@ -985,7 +984,7 @@ def import_vendors_csv(club, raw, *, user=None):
         if not name:
             result["invalid"].append((number, "no name"))
             continue
-        if name.lower() in names or (email and email in emails):
+        if name.lower() in names or (email and email.lower() in emails):
             result["skipped"] += 1
             continue
         method = _import_choice(row.get("contact_method"), DonationVendor.CONTACT_METHOD_CHOICES)
@@ -1018,7 +1017,7 @@ def import_vendors_csv(club, raw, *, user=None):
         vendor.save()
         names.add(vendor.name.strip().lower())
         if vendor.email:
-            emails.add(vendor.email)
+            emails.add(vendor.email.strip().lower())
         result["added"] += 1
     if len(rows) > IMPORT_MAX_ROWS:
         result["problem"] = f"Only the first {IMPORT_MAX_ROWS} rows were read."

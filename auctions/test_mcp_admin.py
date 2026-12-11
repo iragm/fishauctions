@@ -182,9 +182,7 @@ class AdminKeyTests(AdminEndpointCase):
         for allow_writes in (False, True):
             raw = self.make_key(for_admin=True, allow_writes=allow_writes)
             self.refused_with(raw, admin.ADMIN_KEY_ONLY_HERE, url="/mcp/")
-            response = self.rpc(
-                "tools/call", {"name": "set_my_club", "arguments": {"club": "x"}}, key=raw, url="/mcp/"
-            )
+            response = self.rpc("tools/call", {"name": "set_my_club", "arguments": {"club": "x"}}, key=raw, url="/mcp/")
             self.assertEqual(response.status_code, 403)
 
     def test_an_ordinary_key_stays_refused_and_still_works_on_the_everyday_endpoint(self):
@@ -2157,7 +2155,9 @@ class SiteHealthTests(AdminEndpointCase):
             {"request": "«GET /lots/all/»", "times": 2, "slowest_seconds": 99.0, "statuses": {"200": 1, "504": 1}},
         )
         self.assertEqual(slow["busiest"][1]["request"], "«GET /lots/<id>/»")
-        self.assertIn("3 slow requests in the last hour, most often «GET /lots/all/» (2).", result["structuredContent"]["summary"])
+        self.assertIn(
+            "3 slow requests in the last hour, most often «GET /lots/all/» (2).", result["structuredContent"]["summary"]
+        )
 
     def test_it_says_when_the_host_and_containers_started(self):
         facts = self.call("site_health")["structuredContent"]
@@ -2445,7 +2445,9 @@ class MemberTextIsFencedTests(AdminEndpointCase):
         )
 
         cls.payload = INJECTION
-        Lot.objects.filter(pk=cls.lot.pk).update(lot_name=INJECTION, summernote_description=INJECTION, custom_field_1=INJECTION)
+        Lot.objects.filter(pk=cls.lot.pk).update(
+            lot_name=INJECTION, summernote_description=INJECTION, custom_field_1=INJECTION
+        )
         LotHistory.objects.create(lot=cls.lot, user=cls.user, message=INJECTION)
         AuctionTOS.objects.filter(pk=cls.online_tos.pk).update(
             name=INJECTION, survey_comments=INJECTION, survey_answer="3", survey_answered_on=timezone.now()
@@ -2544,5 +2546,5 @@ class MemberTextIsFencedTests(AdminEndpointCase):
                     leaks.setdefault(tool, set()).add(excerpt)
         self.assertGreater(ran, 100)
         self.assertEqual(sorted(set(self.fenced_somewhere) & set(self.must_show_it)), sorted(self.must_show_it))
-        report = [f"{tool}: {sorted(found)[0]!r}" for tool, found in sorted(leaks.items())]
+        report = [f"{tool}: {min(found)!r}" for tool, found in sorted(leaks.items())]
         self.assertEqual(report, [])

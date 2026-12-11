@@ -20,7 +20,7 @@ from django.urls import reverse
 from django.utils import timezone
 from rest_framework_simplejwt.tokens import RefreshToken
 
-from auctions import donations, palette_actions
+from auctions import palette_actions
 from auctions.mobile.services.devices import DeviceService
 from auctions.mobile.services.payments import PaymentService
 from auctions.mobile.views import MobileGoogleAuthView
@@ -33,14 +33,12 @@ from auctions.models import (
     Club,
     ClubAPIKey,
     ClubMember,
-    DonationEmail,
     Invoice,
     Lot,
     MobileDevice,
     PickupLocation,
     SquareSeller,
 )
-from auctions.test_donations import ROUTING_SETTINGS, DonationTestMixin
 from auctions.test_support import isolated_cache
 from auctions.tests import StandardTestCase
 

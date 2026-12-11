@@ -8,7 +8,6 @@ the email, which is what makes them worth a test. See :mod:`auctions.email_foote
 from django.contrib.auth.models import User
 from django.template import Context, Template
 from django.test import TestCase, override_settings
-from django.urls import reverse
 
 from auctions.email_footer import EXAMPLE_MAILING_ADDRESS, UNSET_MAILING_ADDRESS, mailing_address
 from auctions.models import Club, DonationVendor, UserData

@@ -38,7 +38,7 @@ this only quotes its opening sentence.
 - **`account_nav.py`** (201 lines)
   The **Account setup** menu: which pages are in it, which one you're on, and where /account/setup/ lands.
   `Row`, `Group`, `active_page`, `remember`, `landing_url`, `groups_for`
-- **`admin.py`** (1638 lines)
+- **`admin.py`** (1648 lines)
   The Django admin: staff-only, and the few jobs that only live here.
 - **`admin_paginator.py`** (50 lines)
   Paginate the admin's biggest changelists without counting the whole table.
@@ -157,7 +157,7 @@ this only quotes its opening sentence.
 - **`donation_views.py`** (381 lines)
   Donation tracking views: the vendor table, the vendor panel and the CSV import.
   `DonationPermissionMixin`, `ClubDonationVendorsView`, `ClubDonationSettingsView`, `DonationVendorPanelView`, `DonationVendorImportView`, `DonationVendorDeleteView`, `DonationEmailPreviewView`, `DonationUnsubscribeView`, `InboundDonationEmailView`
-- **`donations.py`** (1081 lines)
+- **`donations.py`** (1080 lines)
   Donation tracking: asking vendors for donations and reading their replies.
 - **`duplicate_accounts.py`** (271 lines)
   Finding people who seem to have two accounts, and telling each account once that merging exists.
@@ -184,7 +184,7 @@ this only quotes its opening sentence.
 - **`form_friction.py`** (177 lines)
   The view mixin that writes :class:`auctions.friction_models.FormFailure` rows.
   `error_codes`, `abandon_token`, `read_abandon_token`, `record_form_failure`, `FormFrictionMixin`
-- **`forms.py`** (6802 lines)
+- **`forms.py`** (6799 lines)
   Every form on the site.
 - **`free_text_usage.py`** (212 lines)
   What clubs type into invoice adjustment notes and custom lot fields, grouped by common terms.
@@ -498,7 +498,7 @@ this only quotes its opening sentence.
 - **`test_club_users.py`** (1490 lines)
   Managing people through a club rather than through an auction, and the bid API.
   `ManageUsersThroughClubTests`, `PlaceBidApiTests`
-- **`test_clubs.py`** (1395 lines)
+- **`test_clubs.py`** (1394 lines)
   Clubs: the model, the pages, and who is allowed to do what inside one.
   `ClubModelTests`, `ClubViewTests`, `ClubPermissionTests`, `ClubMemberUpdateTests`, `ClosedToNewMembersLineTests`
 - **`test_crawler_sessions.py`** (334 lines)
@@ -532,7 +532,7 @@ this only quotes its opening sentence.
 - **`test_duplicate_accounts.py`** (204 lines)
   Likely duplicate accounts and the one-time email telling them merging exists (``auctions/duplicate_accounts.py``).
   `DuplicateAccountTests`
-- **`test_email_compliance.py`** (165 lines)
+- **`test_email_compliance.py`** (164 lines)
   The parts of an outgoing email that anti-spam law requires, and the donation footer's address.
   `render`, `EveryEmailTemplateCarriesTheFooterTests`, `FooterContentsTests`, `UnconfiguredAddressTests`, `DonationRequestNeedsAnAddressTests`
 - **`test_email_layout.py`** (212 lines)
@@ -632,7 +632,7 @@ this only quotes its opening sentence.
   Gaps left by test_marketing.py and test_celery_tasks.py: the per-member Mailchimp and Brevo sync
 - **`test_mcp.py`** (1589 lines)
   Tests for the MCP tool catalogue.
-- **`test_mcp_admin.py`** (2548 lines)
+- **`test_mcp_admin.py`** (2550 lines)
   The superusers' read-only endpoint, ``/mcp/admin/``, and the proposals that are its only way to change
 - **`test_mcp_admin_reports.py`** (693 lines)
   The growth reports on ``/mcp/admin/`` (:mod:`auctions.mcp.admin_reports`), the 404 page's title they
@@ -851,7 +851,7 @@ this only quotes its opening sentence.
 - **`test_sweep_round_three.py`** (117 lines)
   Round three of the sweep: writes that clobbered live rows, and who may grant auction admin.
   `InvoiceOpenedTests`, `MaxBidPeekTests`, `RefundDialogTests`, `GrantingAuctionAdminTests`, `SellToOnlineHighBidderTests`, `BulkInvoiceStatusTests`
-- **`test_sweep_round_two.py`** (678 lines)
+- **`test_sweep_round_two.py`** (676 lines)
   Regression tests for the second review sweep: club member merge roles, BAP award lots, the API-key member
 - **`test_tap_to_pay.py`** (1189 lines)
   Tests for the Tap to Pay on iPhone review-guide work (TTP-1..4).

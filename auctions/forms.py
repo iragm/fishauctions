@@ -72,7 +72,6 @@ from .models import (
     ClubEvent,
     ClubMember,
     ClubMoney,
-    DonationEmail,
     DonationVendor,
     Invoice,
     InvoiceAdjustment,
@@ -6562,9 +6561,7 @@ class ClubDonationSettingsForm(forms.ModelForm):
             LiteralHTML(mailing_address_note),
             Fieldset(
                 "Your details, for their form",
-                HTML(
-                    '<p class="text-muted">The answers a vendor\'s request form asks for, kept once.</p>'
-                ),
+                HTML('<p class="text-muted">The answers a vendor\'s request form asks for, kept once.</p>'),
                 "donation_legal_name",
                 "donation_tax_id",
                 "donation_tax_status",

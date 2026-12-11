@@ -1392,4 +1392,3 @@ class ClosedToNewMembersLineTests(TestCase):
         self.assertNotContains(self.client.get(page), "not currently accepting new members")
         ClubMember.objects.create(club=club, user=user, name="Member")
         self.assertNotContains(self.client.get(page), "not currently accepting new members")
-
