@@ -6,7 +6,7 @@ from django.db import migrations, models
 class Migration(migrations.Migration):
 
     dependencies = [
-        ('auctions', '0555_club_site_round5'),
+        ('auctions', '0558_userapikey_for_admin'),
     ]
 
     operations = [

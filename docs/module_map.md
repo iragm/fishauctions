@@ -38,7 +38,7 @@ this only quotes its opening sentence.
 - **`account_nav.py`** (201 lines)
   The **Account setup** menu: which pages are in it, which one you're on, and where /account/setup/ lands.
   `Row`, `Group`, `active_page`, `remember`, `landing_url`, `groups_for`
-- **`admin.py`** (1629 lines)
+- **`admin.py`** (1638 lines)
   The Django admin: staff-only, and the few jobs that only live here.
 - **`admin_paginator.py`** (50 lines)
   Paginate the admin's biggest changelists without counting the whole table.
@@ -91,7 +91,7 @@ this only quotes its opening sentence.
 - **`bidding.py`** (441 lines)
   Bidding logic for lots.
   `check_bidding_permissions`, `reset_lot_end_time`, `bid_on_lot`, `place_bid_and_broadcast`
-- **`blockers.py`** (285 lines)
+- **`blockers.py`** (306 lines)
   Record every wall a person hits that no other table sees, so the weekly blocker review can act on it.
 - **`brevo.py`** (573 lines)
   One-way Django -> Brevo sync for clubs, built like auctions/mailchimp.py.
@@ -109,7 +109,7 @@ this only quotes its opening sentence.
   `CloudflareImagesError`, `enabled`, `delivery_url`, `image_url`, `upload`, `delete`, `sync_variants`
 - **`club_discord.py`** (236 lines)
   Send a visitor to a club's Discord server, straight in if they have already joined.
-- **`club_domains.py`** (674 lines)
+- **`club_domains.py`** (688 lines)
   A club website on the club's own domain: Cloudflare for SaaS, the DNS steps, and the checks that it still points here.
 - **`club_emails.py`** (515 lines)
   Five emails to clubs that already use the site, each once per club ever.
@@ -154,10 +154,10 @@ this only quotes its opening sentence.
 - **`dmca.py`** (252 lines)
   The DMCA designated agent, the takedown, and the repeat-infringer policy.
   `agent`, `is_configured`, `agent_email`, `strike_count`, `record_strike`, `take_down`, `terminate`
-- **`donation_views.py`** (610 lines)
-  Donation tracking views: the vendor table, the vendor panel, and the contact dialog.
-  `DonationPermissionMixin`, `ClubDonationVendorsView`, `ClubDonationSettingsView`, `DonationVendorPanelView`, `DonationVendorDeleteView`, `DonationContactView`, `DonationDossierView`, `DonationEmailPreviewView`, `DonationUnsubscribeView`, `InboundDonationEmailView`
-- **`donations.py`** (1163 lines)
+- **`donation_views.py`** (381 lines)
+  Donation tracking views: the vendor table, the vendor panel and the CSV import.
+  `DonationPermissionMixin`, `ClubDonationVendorsView`, `ClubDonationSettingsView`, `DonationVendorPanelView`, `DonationVendorImportView`, `DonationVendorDeleteView`, `DonationEmailPreviewView`, `DonationUnsubscribeView`, `InboundDonationEmailView`
+- **`donations.py`** (1081 lines)
   Donation tracking: asking vendors for donations and reading their replies.
 - **`duplicate_accounts.py`** (271 lines)
   Finding people who seem to have two accounts, and telling each account once that merging exists.
@@ -184,7 +184,7 @@ this only quotes its opening sentence.
 - **`form_friction.py`** (177 lines)
   The view mixin that writes :class:`auctions.friction_models.FormFailure` rows.
   `error_codes`, `abandon_token`, `read_abandon_token`, `record_form_failure`, `FormFrictionMixin`
-- **`forms.py`** (6873 lines)
+- **`forms.py`** (6802 lines)
   Every form on the site.
 - **`free_text_usage.py`** (212 lines)
   What clubs type into invoice adjustment notes and custom lot fields, grouped by common terms.
@@ -200,7 +200,7 @@ this only quotes its opening sentence.
 - **`google_wallet.py`** (302 lines)
   Helpers for the Google Wallet REST API.
   `is_configured`, `get_access_token`, `member_text_modules`, `update_generic_object_for_member`, `expire_generic_object_for_member`, `create_generic_class`
-- **`help_guides.py`** (1016 lines)
+- **`help_guides.py`** (1023 lines)
   The help guides at /help/: which guides exist, how they're grouped, and what each one has to cover.
 - **`help_stats.py`** (1164 lines)
   The numbers the help guides quote: facts from every auction on the site, and from the reader's own.
@@ -210,7 +210,7 @@ this only quotes its opening sentence.
 - **`history.py`** (148 lines)
   What an edit changed, in a form a query can answer.
   `is_secret_field`, `jsonable`, `truncate`, `changed_field_summary`, `record_club_history`, `field_label`
-- **`html_sanitize.py`** (228 lines)
+- **`html_sanitize.py`** (245 lines)
   Sanitizing the rich text people paste into Summernote.
   `sanitize_summernote_html`, `remove_html_color_tags`
 - **`image_links.py`** (200 lines)
@@ -227,15 +227,18 @@ this only quotes its opening sentence.
   Sign in with an emailed code: no password, no username, and the code is the verification.
 - **`logistics.py`** (375 lines)
   After an online auction: who comes to which pickup, and how far along the club is.
+- **`lot_feedback.py`** (98 lines)
+  Every change to a lot's feedback goes through here, so each one lands in the auction's history.
+  `FeedbackRefused`, `clean_source`, `record_change`, `set_feedback`
 - **`mailchimp.py`** (656 lines)
   One-way Django -> Mailchimp sync for clubs.
-- **`middleware.py`** (259 lines)
+- **`middleware.py`** (264 lines)
   Custom middleware for the auctions application.
   `ContentSecurityPolicyMiddleware`, `ShortAnonymousSessionMiddleware`, `CrawlerSessionMiddleware`, `PrivatePageMiddleware`, `MobileAppMiddleware`, `SlowRequestMiddleware`, `ClubSiteHostMiddleware`
 - **`model_caching.py`** (79 lines)
   ``@cached_property`` on a model, and the invalidation that makes it safe.
   `InvalidatesRelatedCache`, `CachedPropertiesMixin`
-- **`models.py`** (16438 lines)
+- **`models.py`** (16482 lines)
   The database: 80 models, mostly in one file because 29 of them form a single dependency cycle
 - **`moderation_admin.py`** (175 lines)
   The Django admin for the moderation queue: reports, copyright notices, strikes, and library documents.
@@ -255,11 +258,11 @@ this only quotes its opening sentence.
 - **`notifications.py`** (317 lines)
   Email to mobile-push routing.
   `push_configured`, `user_prefers_push`, `user_has_app_push`, `notify_user`, `notify_running_total`, `send_fcm_message`, `send_fcm_data_message`
-- **`palette_actions.py`** (18643 lines)
+- **`palette_actions.py`** (18938 lines)
   The things the command palette's assist, and ``/mcp/``, are allowed to do.
 - **`palette_assist.py`** (2319 lines)
   Natural-language orchestration for the command palette.
-- **`palette_routes.py`** (2189 lines)
+- **`palette_routes.py`** (2246 lines)
   Every named URL, as a :class:`Route` the palette assistant can reach or an :data:`EXCLUDED` entry
 - **`passkit_views.py`** (188 lines)
   Apple PassKit web service: the endpoints installed Wallet passes talk to.
@@ -291,7 +294,7 @@ this only quotes its opening sentence.
   `SampleResult`, `load_fixture`, `auction_has_lots`, `offer_sample_data`, `scaled_price`, `load_sample_data`
 - **`serializers.py`** (871 lines)
   DRF serializers for the club API.
-- **`services.py`** (1840 lines)
+- **`services.py`** (1979 lines)
   Operations that are the same whoever asks: web page, API, app or assistant.
 - **`session_store.py`** (54 lines)
   ``cached_db`` sessions that fall back to the database on a Redis stall and leave Redis after two weeks idle.
@@ -318,7 +321,7 @@ this only quotes its opening sentence.
 - **`speaker_topics.py`** (200 lines)
   The speaker directory's fixed topic vocabulary.
   `canonical_topic_name`, `topic_needs_review`, `ensure_speaker_topics`
-- **`species_admin.py`** (570 lines)
+- **`species_admin.py`** (608 lines)
   The species list's upkeep: every superuser decision about it, written once.
 - **`species_categories.py`** (421 lines)
   Turn a species' taxonomy into one of the site's :class:`~auctions.models.Category` rows.
@@ -336,9 +339,9 @@ this only quotes its opening sentence.
 - **`structured_data.py`** (147 lines)
   schema.org Event data (JSON-LD) for the auction page and the club page, so a search engine can show
   `script_tag`, `club_url`, `auction_summary`, `auction_description`, `auction_event`, `club_events`
-- **`tables.py`** (1839 lines)
+- **`tables.py`** (1819 lines)
   The ``django_tables2`` tables behind every list on the site.
-- **`tasks.py`** (2117 lines)
+- **`tasks.py`** (2165 lines)
   Celery tasks for the auctions app. Many wrap the management command of the same name.
 - **`template_a11y.py`** (93 lines)
   Two accessibility rules a template cannot break twice, checked against template source.
@@ -402,9 +405,9 @@ this only quotes its opening sentence.
 - **`test_auction_survey.py`** (341 lines)
   The post-auction survey: answering by link, the free-text box, the admin page, the emails.
   `render`, `SurveyPageTests`, `SurveyResultsTests`, `SurveyEmailTests`, `SendSurveyEmailsTests`, `SurveyInThePaletteTests`, `SurveyOnTheInvoicePageTests`
-- **`test_auction_views.py`** (776 lines)
+- **`test_auction_views.py`** (832 lines)
   Auction pages an admin edits: permissions, the edit form, custom fields and cloning.
-  `AuctionViewPermissionTests`, `AuctionEditViewTests`, `AuctionCustomFieldsViewTests`, `AuctionCloneCustomFieldsTests`, `PayPalFormFieldVisibilityTests`, `LotListViewTests`, `MyLotsViewTests`, `AuctionUsersViewTests`, `MovingAnOnlineAuctionsEndTests`
+  `AuctionViewPermissionTests`, `AuctionEditViewTests`, `AuctionCustomFieldsViewTests`, `AuctionCloneCustomFieldsTests`, `PayPalFormFieldVisibilityTests`, `LotListViewTests`, `MyLotsViewTests`, `AuctionUsersViewTests`, `MovingAnOnlineAuctionsEndTests`, `PromoteFromBannerTests`
 - **`test_auctiontos.py`** (797 lines)
   ``AuctionTOS``: the admin filter over it, feedback, and merging two participants.
   `LotAdminFilterTests`, `FeedbackTestCase`, `AuctionHistoryTestCase`, `MergeAuctionTOSTests`, `AuctionTOSMergeViewTests`, `LetWaitingSellersSellTests`
@@ -421,9 +424,9 @@ this only quotes its opening sentence.
 - **`test_blank_email.py`** (49 lines)
   An account with no email address matches nobody by email.
   `BlankEmailTests`
-- **`test_blockers.py`** (275 lines)
+- **`test_blockers.py`** (327 lines)
   Every wall a person hits is recorded (:mod:`auctions.blockers`) and read back by ``user_blockers``.
-  `NeedsAName`, `BlockerTestCase`, `RefusalTests`, `ForbiddenTests`, `FormRejectTests`, `SupportTests`, `ScriptErrorTests`, `ReportTests`, `CapAndRetentionTests`
+  `NeedsAName`, `BlockerTestCase`, `RefusalTests`, `ForbiddenTests`, `FormRejectTests`, `SupportTests`, `ScriptErrorTests`, `RefusalReasonTests`, `ReportTests`, `CapAndRetentionTests`
 - **`test_bulk_add_lots.py`** (1271 lines)
   The bulk add-lots table, its per-row save, and the CSV import view.
   `BulkAddLotsAutoTests`, `UpdateAuctionStatsCommandTestCase`, `LotsByUserViewTest`, `ImportLotsFromCSVViewTests`
@@ -455,7 +458,7 @@ this only quotes its opening sentence.
   `ClubDiscordTests`, `ClubDiscordAcrossHostsTests`, `ClubDiscordCrawlerTests`
 - **`test_club_emails.py`** (519 lines)
   The club emails (``auctions/club_emails.py``), the page that takes a club's
-- **`test_club_events.py`** (3092 lines)
+- **`test_club_events.py`** (3170 lines)
   Tests for club events, Google Calendar sync, and Discord events.
 - **`test_club_finder.py`** (327 lines)
   Tests for the public club finder: what it lists, and what it refuses to say about a club.
@@ -490,14 +493,14 @@ this only quotes its opening sentence.
 - **`test_club_settings.py`** (691 lines)
   A club's own settings pages: BAP, general settings and email routing.
   `ClubBapSettingsViewTests`, `ClubSettingsViewTests`, `ClubEmailRoutingTests`, `RoutedSenderDisplayNameTests`, `SesSendsTheMessagesOwnFromAddressTests`, `InboundEmailRoutingAPITests`, `AuctionSlugSanitizationTests`, `AuctionEmailSenderTests`, `ClubEmailSettingsFormTests`
-- **`test_club_sites.py`** (3203 lines)
+- **`test_club_sites.py`** (3284 lines)
   Club websites (``auctions/club_sites.py``): routing by host, sign-in across, the editor and its skills.
 - **`test_club_users.py`** (1490 lines)
   Managing people through a club rather than through an auction, and the bid API.
   `ManageUsersThroughClubTests`, `PlaceBidApiTests`
-- **`test_clubs.py`** (1379 lines)
+- **`test_clubs.py`** (1395 lines)
   Clubs: the model, the pages, and who is allowed to do what inside one.
-  `ClubModelTests`, `ClubViewTests`, `ClubPermissionTests`, `ClubMemberUpdateTests`
+  `ClubModelTests`, `ClubViewTests`, `ClubPermissionTests`, `ClubMemberUpdateTests`, `ClosedToNewMembersLineTests`
 - **`test_crawler_sessions.py`** (334 lines)
   Bots kept out of sessions and page views, and a Redis outage that must not cost a visitor a session.
   `IsCrawlerTests`, `desktop_chrome`, `AutomatedBrowserTests`, `ScraperNetworkTests`, `CrawlerSessionTests`, `SessionCacheOutageTests`, `SessionCacheLifetimeTests`
@@ -524,12 +527,12 @@ this only quotes its opening sentence.
   `AgentConfigurationTests`, `DmcaPageTests`, `NoticeIntakeTests`, `NoticeRoutingTests`, `ReportContentTests`, `StrikeTests`, `TakedownRemovesTheMaterialTests`, `MobileConfigTests`, `ImageSourceLabelTests`, `AccountDeletionTests`
 - **`test_documents.py`** (1792 lines)
   The library (``auctions/documents/``): reading files, passages, tags, search, who sees what, the pages,
-- **`test_donations.py`** (3014 lines)
+- **`test_donations.py`** (2616 lines)
   Tests for donation tracking: routing, the inbound webhook, the LLM seams, and the UI gates.
 - **`test_duplicate_accounts.py`** (204 lines)
   Likely duplicate accounts and the one-time email telling them merging exists (``auctions/duplicate_accounts.py``).
   `DuplicateAccountTests`
-- **`test_email_compliance.py`** (166 lines)
+- **`test_email_compliance.py`** (165 lines)
   The parts of an outgoing email that anti-spam law requires, and the donation footer's address.
   `render`, `EveryEmailTemplateCarriesTheFooterTests`, `FooterContentsTests`, `UnconfiguredAddressTests`, `DonationRequestNeedsAnAddressTests`
 - **`test_email_layout.py`** (212 lines)
@@ -552,15 +555,15 @@ this only quotes its opening sentence.
 - **`test_form_filter_fixes.py`** (413 lines)
   Regression tests for a batch of form and filter fixes: edit locks and limits on lot forms, the posted
   `BulkAddFormsetEditLockTests`, `CreateLotFormAuctionMoveTests`, `ManageUsersThroughClubPermissionTests`, `EditLotUsesItsOwnAuctionTests`, `PickupLocationFormAuctionTests`, `NumericLimitTests`, `LotFilterTests`, `NumericLookingSearchTests`, `AuctionTOSKeywordBoundaryTests`, `GetClubsTests`
-- **`test_form_friction.py`** (537 lines)
+- **`test_form_friction.py`** (542 lines)
   Tests for the friction instrument: which form, which field, how many attempts, did they finish.
 - **`test_free_text_usage.py`** (46 lines)
   `FreeTextUsageTests`
-- **`test_help.py`** (1067 lines)
+- **`test_help.py`** (1093 lines)
   The help guides: that they cover every page and rule, that they are public, and that they talk about your auction.
-- **`test_helpers.py`** (1389 lines)
+- **`test_helpers.py`** (1401 lines)
   Tests for helper functions, model utilities, template tags and context processors.
-  `HelperFunctionsTestCase`, `ModelUtilityFunctionsTestCase`, `FormsUtilityTestCase`, `TemplateTagsTestCase`, `ContextProcessorsTestCase`, `FooterIconTests`, `SiteWebmanifestTests`, `GoogleLoginTemplateVisibilityTests`, `AdminSetupChecklistViewTests`
+  `HelperFunctionsTestCase`, `ModelUtilityFunctionsTestCase`, `FormsUtilityTestCase`, `TemplateTagsTestCase`, `ContextProcessorsTestCase`, `FooterIconTests`, `SignInEmailFieldTests`, `SiteWebmanifestTests`, `GoogleLoginTemplateVisibilityTests`, `AdminSetupChecklistViewTests`
 - **`test_history_tools.py`** (108 lines)
   ``recent_changes`` and ``club_history``: the filters, and a superuser reading every auction or club.
   `HistoryToolTests`
@@ -582,6 +585,9 @@ this only quotes its opening sentence.
 - **`test_leave_auction.py`** (268 lines)
   The X next to Join: undoing your own join, and the cases that send you to the organizer.
   `LeaveAuctionTests`
+- **`test_leave_club.py`** (250 lines)
+  A member leaving their club from the club page: who may, and what happens to the auction rows.
+  `LeaveClubTests`
 - **`test_lifecycle.py`** (404 lines)
   Tests for phase 9: milestones, lapsing definition, session replay and cohorts.
   `ClubHistoryFixture`, `LapsingTests`, `CohortTests`, `SignInStitchTests`, `SessionTimelineTests`, `MedianMemberTests`, `UnreachedShareTests`, `MilestoneReachTests`, `SessionReplayPageTests`
@@ -624,9 +630,9 @@ this only quotes its opening sentence.
   Mailchimp and Brevo: syncing members, webhooks, self-service and what gets redacted.
 - **`test_marketing_sync_and_tasks.py`** (763 lines)
   Gaps left by test_marketing.py and test_celery_tasks.py: the per-member Mailchimp and Brevo sync
-- **`test_mcp.py`** (1582 lines)
+- **`test_mcp.py`** (1589 lines)
   Tests for the MCP tool catalogue.
-- **`test_mcp_admin.py`** (2283 lines)
+- **`test_mcp_admin.py`** (2548 lines)
   The superusers' read-only endpoint, ``/mcp/admin/``, and the proposals that are its only way to change
 - **`test_mcp_admin_reports.py`** (693 lines)
   The growth reports on ``/mcp/admin/`` (:mod:`auctions.mcp.admin_reports`), the 404 page's title they
@@ -703,9 +709,9 @@ this only quotes its opening sentence.
 - **`test_page_view_url.py`** (116 lines)
   The shape of ``PageView.url``: a site-relative path, on the way in and on the rows already there.
   `PageViewPathTests`, `MigrationHostListTests`, `PageViewCreateStoresAPathTests`
-- **`test_palette_account.py`** (891 lines)
+- **`test_palette_account.py`** (935 lines)
   The rest of the account, and the auction and club setup pages behind it.
-- **`test_palette_assist.py`** (5589 lines)
+- **`test_palette_assist.py`** (5590 lines)
   Tests for the command palette's natural-language assist.
 - **`test_palette_core.py`** (1303 lines)
   The command palette itself, and the mobile surfaces that call into it.
@@ -716,7 +722,7 @@ this only quotes its opening sentence.
 - **`test_palette_routes.py`** (164 lines)
   Tests for the palette's page catalog.
   `RouteAuditTests`, `RouteMatchingTests`, `PageContextTests`
-- **`test_palette_skills.py`** (3303 lines)
+- **`test_palette_skills.py`** (3458 lines)
   Tests for what the command palette assistant can *do*.
 - **`test_palette_sweep_fixes.py`** (457 lines)
   Regression tests for one sweep over ``palette_actions``' writes.
@@ -784,7 +790,7 @@ this only quotes its opening sentence.
 - **`test_signup_links.py`** (177 lines)
   Sign-in links, the one-tap claim on an invoice, and the shortcuts on the selling, buying, lots and new-lot pages.
   `SocialButtonNextTests`, `InvoiceClaimTests`, `SellingAddLotTests`, `EndedAuctionLinksCurrentTests`, `NewLotJoinsSilentlyTests`
-- **`test_site_account_fixes.py`** (595 lines)
+- **`test_site_account_fixes.py`** (668 lines)
   Regression tests for a sweep of site and account fixes.
 - **`test_site_checks.py`** (256 lines)
   The checks for the site quietly not doing its job (:mod:`auctions.site_checks`), and the log context
@@ -804,7 +810,7 @@ this only quotes its opening sentence.
   Tests for the speaker directory: the NEC WordPress import, visibility, the list and map view,
 - **`test_species.py`** (5160 lines)
   Tests for scientific names on lots: matching, the picker, labels, and genus BAP points.
-- **`test_species_flags.py`** (371 lines)
+- **`test_species_flags.py`** (424 lines)
   Readers flagging a lot's species (``auctions/species_flags.py``), and the batch of feature requests built
   `SpeciesFlagTests`, `SpeciesFlagsOnTheAdminEndpointTests`, `RequestAndProposalStatusTests`, `MakeClubAdminByEmailTests`, `GoToPageLotAddressTests`, `LinkClubBannerTests`, `ClubAuctionBannerTests`, `InvoiceTotalsFollowTypingTests`, `ReviewFixTests`, `MakeClubAdminUsernameWithAtTests`
 - **`test_species_page.py`** (132 lines)
@@ -845,7 +851,7 @@ this only quotes its opening sentence.
 - **`test_sweep_round_three.py`** (117 lines)
   Round three of the sweep: writes that clobbered live rows, and who may grant auction admin.
   `InvoiceOpenedTests`, `MaxBidPeekTests`, `RefundDialogTests`, `GrantingAuctionAdminTests`, `SellToOnlineHighBidderTests`, `BulkInvoiceStatusTests`
-- **`test_sweep_round_two.py`** (709 lines)
+- **`test_sweep_round_two.py`** (678 lines)
   Regression tests for the second review sweep: club member merge roles, BAP award lots, the API-key member
 - **`test_tap_to_pay.py`** (1189 lines)
   Tests for the Tap to Pay on iPhone review-guide work (TTP-1..4).
@@ -855,7 +861,7 @@ this only quotes its opening sentence.
 - **`test_template_hygiene.py`** (141 lines)
   Guards against the template mistakes that produce a wrong page without an error.
   `TemplateTagsAreParseableTests`, `TemplateLintTests`, `OneModalContainerPerPageTests`
-- **`test_tenancy.py`** (417 lines)
+- **`test_tenancy.py`** (418 lines)
   Three guards that hold whether or not anyone remembered.
   `RouteAuthorizationTests`, `TenancyInvariantTests`, `BidderNumberTests`
 - **`test_timezones.py`** (85 lines)
@@ -897,7 +903,7 @@ this only quotes its opening sentence.
 - **`uptime.py`** (142 lines)
   When the server and each container last started, and the longest stretch with no page views.
   `host_booted`, `container_started`, `record_start`, `longest_quiet`, `uptime`
-- **`urls.py`** (1481 lines)
+- **`urls.py`** (1488 lines)
   Every URL on the site, and the one place a new one has to be declared.
 - **`usability_report.py`** (276 lines)
   The usability measurements for the dashboard.
@@ -1070,16 +1076,16 @@ The library: documents people upload, read into text, and searched from ``/libra
 
 The site's Model Context Protocol server, and the tool catalogue behind it.
 
-- **`admin.py`** (3896 lines)
+- **`admin.py`** (3965 lines)
   ``/mcp/admin/``: the site as its superusers' agents read it, and the changes they may only propose.
-- **`admin_reports.py`** (2094 lines)
+- **`admin_reports.py`** (2127 lines)
   Nineteen reports on ``/mcp/admin/`` that each settle one growth decision, read-only and with nobody named.
-- **`admin_species.py`** (1100 lines)
+- **`admin_species.py`** (1154 lines)
   The species list's upkeep on ``/mcp/admin/``: five reads, and nine changes only a proposal makes.
 - **`admin_struggles.py`** (655 lines)
   Where people struggle, read out of what auctions already record: two reads on ``/mcp/admin/``.
   `organizer_struggles`, `buyer_struggles`
-- **`auth.py`** (410 lines)
+- **`auth.py`** (426 lines)
   Who is calling ``/mcp/``, and what they may do.
 - **`cimd.py`** (75 lines)
   Client ID Metadata Document handling for the clients that actually turn up.
@@ -1096,7 +1102,7 @@ The site's Model Context Protocol server, and the tool catalogue behind it.
 - **`oidc.py`** (118 lines)
   OpenID Connect on top of the OAuth 2.1 server, for the one thing OAuth alone can't say: who.
   `Validator`, `sign_with_rs256`
-- **`prompts.py`** (502 lines)
+- **`prompts.py`** (500 lines)
   Prompts: multi-step recipes offered to the *person* to pick off a menu, not to the model.
   `Argument`, `Prompt`, `descriptors`, `prompt_list`, `render`, `complete`, `completes`
 - **`protocol.py`** (274 lines)
@@ -1107,10 +1113,10 @@ The site's Model Context Protocol server, and the tool catalogue behind it.
   `Template`, `offered_to`, `template_descriptors`, `fixed_descriptors`, `match`, `read`, `links_for`
 - **`tools.py`** (520 lines)
   The action registry, as MCP tools.
-- **`transport.py`** (169 lines)
+- **`transport.py`** (172 lines)
   The HTTP end of the MCP server: one view, at ``/mcp/``. Nothing here knows what a tool is.
   `MCPEndpointView`, `AdminMCPEndpointView`
-- **`usage.py`** (395 lines)
+- **`usage.py`** (401 lines)
   Recording what agents ask ``/mcp/`` for, and reading it back for ``mcp_usage`` on ``/mcp/admin/``.
   `catalog_version`, `result_metadata`, `outcome_of`, `record`, `report`, `admin_report`
 - **`verification.py`** (28 lines)
@@ -1185,7 +1191,7 @@ The site's Model Context Protocol server, and the tool catalogue behind it.
 
 ## `auctions/templatetags/`
 
-- **`auction_nav_tags.py`** (54 lines)
+- **`auction_nav_tags.py`** (55 lines)
   `auction_nav_groups`, `ai_agent_banner`, `club_auction_banner`
 - **`bap_filters.py`** (9 lines)
   `get_attr`
@@ -1197,14 +1203,14 @@ The site's Model Context Protocol server, and the tool catalogue behind it.
   `convert_distance`, `distance_display`
 - **`email_tags.py`** (220 lines)
   Tags for emailed templates: the footer, the club header, the button and the greeting's first name.
-- **`help_tags.py`** (458 lines)
+- **`help_tags.py`** (459 lines)
   Tags for writing help guides (``auctions/templates/help/guides/``).
 - **`membership_tags.py`** (115 lines)
   `membership_barcode`, `google_wallet_save_url`
 - **`seo_tags.py`** (58 lines)
   Template tags for what a search engine or a link preview reads: absolute URLs, a plain-text excerpt,
   `absolute_uri`, `plain_excerpt`, `auction_summary`, `auction_json_ld`, `club_json_ld`
-- **`sign_in_tags.py`** (22 lines)
+- **`sign_in_tags.py`** (28 lines)
   The email box on the one sign-in page (``account/partials/sign_in_choices.html``).
   `login_code_form`
 - **`species_tags.py`** (11 lines)
@@ -1219,20 +1225,20 @@ Every view on the site, split by the part of it the view belongs to.
 - **`admin_checklist.py`** (1053 lines)
   The admin setup checklist: the one page that says what a new site still needs.
   `AdminSetupChecklistView`
-- **`ajax.py`** (886 lines)
+- **`ajax.py`** (882 lines)
   The small endpoints pages call: POST targets, HTMx fragments and moderation actions.
 - **`auction_admin.py`** (1292 lines)
   Setting an auction up and running the room: pickup locations, users, check-in.
-- **`auction_extras.py`** (749 lines)
+- **`auction_extras.py`** (760 lines)
   The rest of an auction's admin surface: label config, bulk printing, no-shows, chat.
-- **`auction_pages.py`** (1232 lines)
+- **`auction_pages.py`** (1253 lines)
   The auction as a thing you join: the TOS, creating one, and the auction's own page.
   `AuctionTOSDelete`, `AuctionTOSAdmin`, `AuctionConfirmView`, `AuctionCreateView`, `AuctionPageAction`, `creator_club_admin_offer`, `AuctionInfo`, `AuctionLeave`, `AuctionSurvey`
 - **`auction_stats.py`** (1081 lines)
   The JSON behind the charts on one auction's stats page, one view per chart, all behind
 - **`bap.py`** (638 lines)
   The breeder award program: settings, overrides, awards and the lots behind them.
-- **`base.py`** (1286 lines)
+- **`base.py`** (1287 lines)
   Shared view machinery: the mixins that decide who may see a page.
 - **`browse.py`** (1014 lines)
   The lot lists people browse, and what they do to a lot without opening it.
@@ -1242,7 +1248,7 @@ Every view on the site, split by the part of it the view belongs to.
 - **`bulk_add.py`** (916 lines)
   Bulk-adding people: bulk add users, and a club's shared spreadsheet.
   `CSVContactImportMixin`, `BulkAddUsers`, `ImportFromGoogleDrive`
-- **`bulk_add_lots.py`** (928 lines)
+- **`bulk_add_lots.py`** (931 lines)
   Getting lots in at once: the bulk table, the quick-add page, and the CSV importer.
   `BulkAddLots`, `BulkAddLotsAuto`, `SaveLotAjax`, `ImportLotsFromCSV`
 - **`club_admin.py`** (1084 lines)
@@ -1259,20 +1265,20 @@ Every view on the site, split by the part of it the view belongs to.
   The outside accounts a club connects: Mailchimp, Brevo, Google Calendar, Square links.
 - **`club_members.py`** (1108 lines)
   The club's list of people: joining, renewing, permissions, cards.
-- **`club_pages.py`** (644 lines)
+- **`club_pages.py`** (668 lines)
   A club's public page, the two links that identify a member on it, and the answer link in a club email.
-  `ClubDetailView`, `ClubMemberByUUIDView`, `ClubMemberByNumberView`, `ClubAdminView`, `ClubCadenceAnswerView`
+  `ClubDetailView`, `ClubLeave`, `ClubMemberByUUIDView`, `ClubMemberByNumberView`, `ClubAdminView`, `ClubCadenceAnswerView`
 - **`club_reports.py`** (858 lines)
   What a club's officers read: history, stats, the treasurer's report, money in and out.
   `ClubHistoryView`, `ClubStatsView`, `ClubTreasurerReportView`, `ClubTreasurerReportExportView`, `ClubMoneyCreateView`, `ClubMoneyBalanceView`, `ClubMemberCSVImportView`, `ClubMemberCSVExportView`
-- **`club_site.py`** (1378 lines)
+- **`club_site.py`** (1392 lines)
   A club's own website: the pages it serves on its own host, sign-in across to it, and the editor.
 - **`discord.py`** (982 lines)
   Discord: verifying signatures, answering interactions, and syncing roles.
   `InboundEmailRoutingView`, `verify_discord_signature`, `assign_discord_role`, `DiscordInteractionsView`, `LotBapPointsView`, `ClubDiscordConfigView`, `ClubDiscordFetchRolesView`, `ClubDiscordEditRoleView`, `ClubDiscordSetDefaultRoleView`, `ClubDiscordSendJoinMessageView`
 - **`documents.py`** (647 lines)
   The library: the list of your own and your clubs' documents (``/library/``), adding them
-- **`embeds.py`** (663 lines)
+- **`embeds.py`** (763 lines)
   The snippets a club puts on its own website, and the pages behind them.
 - **`exports.py`** (978 lines)
   Taking data back out: the CSV exports, the reports, and the mailing list.
@@ -1285,7 +1291,7 @@ Every view on the site, split by the part of it the view belongs to.
 - **`logistics.py`** (95 lines)
   Online auctions after bidding: the logistics page, its tap to cross a name off, its scanner, and the admin's
   `AuctionLogistics`, `AuctionLogisticsMark`, `AuctionLogisticsScan`, `AuctionPostEndBanner`
-- **`lot_pages.py`** (1402 lines)
+- **`lot_pages.py`** (1410 lines)
   One lot: its page, its photos, and creating or editing it.
 - **`moderation.py`** (224 lines)
   The copyright policy page, the notice form, and the report button on a lot.
@@ -1296,7 +1302,7 @@ Every view on the site, split by the part of it the view belongs to.
 - **`paddles.py`** (251 lines)
   Bidder paddles: a sheet of paper per person, with their number on both halves, folded so it stands up.
   `paper_for`, `needs_paper_check`, `font_path`, `width_in_ems`, `barcode_svg`, `lay_out`, `PaddleViewMixin`, `AuctionPaddles`, `AuctionPaddlesPDF`
-- **`palette.py`** (632 lines)
+- **`palette.py`** (635 lines)
   The command palette's views (ask, execute, cancel, report), ``/ai/`` (asking the site's own model,
 - **`payments.py`** (1187 lines)
   Connecting PayPal and Square accounts and taking payments through them.
@@ -1307,7 +1313,7 @@ Every view on the site, split by the part of it the view belongs to.
   Auction night: setting winners, the lot queue, and volunteers.
 - **`site_admin.py`** (507 lines)
   The superuser's dashboard: traffic, signups, referrers, the user map.
-- **`site_pages.py`** (832 lines)
+- **`site_pages.py`** (833 lines)
   Pages that belong to the site rather than to an auction or club: the FAQ, support, requests, the promo site,
 - **`speakers.py`** (807 lines)
   The speaker directory: who will come and talk to a club, and what about.
@@ -1349,7 +1355,7 @@ This will make sure the app is always imported when
 - **`firebase_config.py`** (88 lines)
   Parse the public Firebase client-config files that ship with the mobile build.
   `load_android_config`, `load_ios_config`, `load_firebase_client_config`
-- **`settings.py`** (1352 lines)
+- **`settings.py`** (1353 lines)
   Django settings for fishauctions. Reads .env; variables are documented in .env.example.
 - **`static_storage.py`** (52 lines)
   Content-hashed names for `/static/`, tolerant of the two things that would break a deploy.
