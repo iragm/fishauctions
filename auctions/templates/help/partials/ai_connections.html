@@ -51,6 +51,13 @@
           <label class="form-check-label" for="allow-writes">Let this key change things</label>
           <div class="form-text">Off, the key can look things up but can't add lots, check people in, or change an invoice.</div>
         </div>
+        {% if is_superuser %}
+        <div class="form-check mb-3">
+          <input class="form-check-input" type="checkbox" name="for_admin" id="for-admin">
+          <label class="form-check-label" for="for-admin">Admin: for /mcp/admin/</label>
+          <div class="form-text">Read only, and opens nothing else. Give it an end date.</div>
+        </div>
+        {% endif %}
         <div class="mb-3">
           <label class="form-label" for="expires-in">Stop working after</label>
           <select class="form-select" name="expires_in" id="expires-in">
@@ -71,7 +78,7 @@
         <tbody>
           {% for key in keys %}
           <tr{% if not key.is_active %} class="text-muted"{% endif %}>
-            <td>{{ key.name }}</td>
+            <td>{{ key.name }}{% if key.for_admin %} (admin){% endif %}</td>
             <td><code>{{ key.prefix }}&hellip;</code></td>
             <td>{% if key.allow_writes %}Yes{% else %}No, read only{% endif %}</td>
             <td>{% if key.expires_at %}{{ key.expires_at|date:"N j, Y" }}{% else %}Never{% endif %}</td>

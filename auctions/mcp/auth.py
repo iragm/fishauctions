@@ -186,6 +186,11 @@ def minted_for_admin(credential: Credential) -> bool:
     return any(is_admin_path(path) for path in resource_paths(credential))
 
 
+def is_admin_key(credential: Credential) -> bool:
+    """Whether this credential is a ``UserAPIKey`` made for ``/mcp/admin/``."""
+    return credential.kind == "key" and bool(getattr(credential.token, "for_admin", False))
+
+
 def _from_oauth(request) -> Credential | Refusal | None:
     """An OAuth 2.1 access token issued by this site's authorization server."""
     if not oauth_enabled():
@@ -223,7 +228,8 @@ def _from_api_key(request) -> Credential | Refusal | None:
     if not key.user.is_active:
         return Refusal(INACTIVE_MESSAGE)
     _touch(key)
-    return Credential(user=key.user, writes=key.allow_writes, kind="key", token=key)
+    # An admin key reads on /mcp/admin/ and nowhere else, exactly like an admin OAuth token.
+    return Credential(user=key.user, writes=key.allow_writes and not key.for_admin, kind="key", token=key)
 
 
 def _touch(key) -> None:

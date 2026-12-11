@@ -120,6 +120,7 @@ class UserAPIKeyView(View):
         if not name:
             messages.error(request, "Give the key a name so you can tell it apart later.")
             return redirect(reverse("user_api_keys"))
+        for_admin = request.POST.get("for_admin") == "on" and request.user.is_superuser
         raw_key, prefix, key_hash = UserAPIKey.generate()
         # Blank means never expires.
         expiry_days = {"30": 30, "90": 90, "365": 365}.get(request.POST.get("expires_in", ""))
@@ -129,7 +130,9 @@ class UserAPIKeyView(View):
             name=name[:100],
             prefix=prefix,
             key_hash=key_hash,
-            allow_writes=request.POST.get("allow_writes") == "on",
+            # An admin key is a superuser's, and read-only: it can never also write.
+            allow_writes=request.POST.get("allow_writes") == "on" and not for_admin,
+            for_admin=for_admin,
             expires_at=expires_at,
         )
         # In the session, so refreshing doesn't show the secret again.

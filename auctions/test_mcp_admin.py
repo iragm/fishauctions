@@ -157,6 +157,86 @@ class WhoMayConnectTests(AdminEndpointCase):
         self.assertEqual(result["instructions"], admin.INSTRUCTIONS)
 
 
+class AdminKeyTests(AdminEndpointCase):
+    """A superuser's API key marked ``for_admin``: the admin endpoint's read-only credential, and nothing else."""
+
+    def make_key(self, user=None, **fields):
+        raw, prefix, key_hash = UserAPIKey.generate()
+        fields.setdefault("allow_writes", False)
+        UserAPIKey.objects.create(user=user or self.owner, name="k", prefix=prefix, key_hash=key_hash, **fields)
+        return raw
+
+    def test_it_opens_the_admin_endpoint_and_lists_the_same_reads_as_oauth(self):
+        raw = self.make_key(for_admin=True)
+        self.assertEqual(set(self.listed(key=raw)), set(self.listed()))
+        self.assertFalse(self.call("my_context", key=raw)["isError"])
+
+    def test_even_a_key_that_allows_writes_cannot_write_here(self):
+        raw = self.make_key(for_admin=True, allow_writes=True)
+        result = self.call("set_my_club", {"club": "anything"}, key=raw)
+        self.assertTrue(result["isError"])
+        writes = {n for n, t in self.listed(key=raw).items() if not t["annotations"]["readOnlyHint"]}
+        self.assertEqual(writes, {"backup_database", "propose_change", "suggest_feature"})
+
+    def test_it_opens_nothing_else(self):
+        for allow_writes in (False, True):
+            raw = self.make_key(for_admin=True, allow_writes=allow_writes)
+            self.refused_with(raw, admin.ADMIN_KEY_ONLY_HERE, url="/mcp/")
+            response = self.rpc(
+                "tools/call", {"name": "set_my_club", "arguments": {"club": "x"}}, key=raw, url="/mcp/"
+            )
+            self.assertEqual(response.status_code, 403)
+
+    def test_an_ordinary_key_stays_refused_and_still_works_on_the_everyday_endpoint(self):
+        raw = self.make_key()
+        self.refused_with(raw, admin.NOT_A_KEY)
+        self.assertEqual(self.rpc("initialize", key=raw, url="/mcp/").status_code, 200)
+
+    def test_it_stops_working_when_the_owner_stops_being_a_superuser(self):
+        raw = self.make_key(for_admin=True)
+        self.assertEqual(self.rpc("initialize", key=raw).status_code, 200)
+        User.objects.filter(pk=self.owner.pk).update(is_superuser=False)
+        self.refused_with(raw, admin.FOR_SUPERUSERS)
+
+    def test_a_member_cannot_use_one_even_if_the_flag_is_set(self):
+        self.refused_with(self.make_key(user=self.user, for_admin=True), admin.FOR_SUPERUSERS)
+
+    def test_revoked_and_expired_keys_are_refused(self):
+        revoked = self.make_key(for_admin=True, is_active=False)
+        expired = self.make_key(for_admin=True, expires_at=timezone.now() - datetime.timedelta(days=1))
+        for raw in (revoked, expired):
+            self.assertEqual(self.rpc("initialize", key=raw).status_code, 401)
+
+    def test_it_has_its_own_read_budget(self):
+        raw = self.make_key(for_admin=True, rate_limit=1)
+        self.assertEqual(self.rpc("initialize", key=raw).status_code, 200)
+        self.assertEqual(self.rpc("initialize", key=raw).status_code, 429)
+        self.assertEqual(self.rpc("initialize", key=self.owner_key).status_code, 200)
+
+    def test_only_a_superuser_can_make_one(self):
+        self.client.force_login(self.user)
+        self.client.post(reverse("user_api_keys"), {"name": "mine", "for_admin": "on", "allow_writes": "on"})
+        key = UserAPIKey.objects.get(user=self.user)
+        self.assertFalse(key.for_admin)
+        self.client.force_login(self.owner)
+        self.client.post(reverse("user_api_keys"), {"name": "owners", "for_admin": "on", "allow_writes": "on"})
+        key = UserAPIKey.objects.get(user=self.owner)
+        self.assertTrue(key.for_admin)
+        self.assertFalse(key.allow_writes)
+
+    def test_the_checkbox_is_shown_to_superusers_only(self):
+        for user, shown in ((self.user, False), (self.owner, True)):
+            self.client.force_login(user)
+            page = self.client.get("/help/ai-agents/").content.decode()
+            self.assertEqual('name="for_admin"' in page, shown)
+
+    def test_a_revoke_works_like_any_key(self):
+        raw = self.make_key(for_admin=True)
+        self.client.force_login(self.owner)
+        self.client.post(reverse("user_api_keys"), {"revoke": UserAPIKey.objects.get(user=self.owner).pk})
+        self.assertEqual(self.rpc("initialize", key=raw).status_code, 401)
+
+
 class NothingWritesTests(AdminEndpointCase):
     def test_only_reads_are_listed_however_much_the_token_could_write(self):
         listed = self.listed()
