@@ -10406,6 +10406,7 @@ def club_website_snippets(request, params: dict[str, Any]) -> dict[str, Any]:
     embeds = [
         ("events", "Upcoming events", "club_events_embed", True),
         ("past_events", "What we've been doing", "club_past_events_embed", True),
+        ("next_event", "Our next event", "club_next_event_embed", True),
         ("auction", "The current auction", "club_auction_embed", club.current_auction_id is not None),
         ("announcement", "Our latest announcement", "club_announcements_embed", True),
         ("leaderboard", "Breeder award leaderboard", "bap_embed", club.enable_breeder_award_program),
@@ -14952,7 +14953,7 @@ register(
     Action(
         name="club_website_snippets",
         description=(
-            "What a club can put on its OWN website: embeds for its events, past events, current "
+            "What a club can put on its OWN website: embeds for its events, past events, next event, current "
             "auction, latest announcement and breeder award leaderboard, plus a calendar members "
             "can subscribe to. Each says whether it would show anything right now, and comes with "
             "the one-line script tag to paste. Read-only."

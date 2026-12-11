@@ -3090,3 +3090,77 @@ class SyncAllTests(TestCase):
         self.assertEqual(len(started), 1)
         # The lock is released, so the next scheduled run still happens.
         self.assertIsNone(cache.get(CALENDAR_SYNC_LOCK_KEY))
+
+
+class NextEventEmbedAndLinkTests(TestCase):
+    def setUp(self):
+        self.client = Client()
+        self.club = Club.objects.create(name="Next Event Club")
+        self.admin = User.objects.create_user(username="ne_admin", password="pw", email="ne@example.com")
+        ClubMember.objects.create(club=self.club, user=self.admin, permission_admin=True)
+        self.embed = reverse("club_next_event_embed", kwargs={"slug": self.club.url_key})
+        self.link = reverse("club_next_event", kwargs={"slug": self.club.slug})
+
+    def _meeting(self, days, **extra):
+        return ClubEvent.objects.create(
+            club=self.club,
+            title="Monthly meeting",
+            date_start=timezone.now() + datetime.timedelta(days=days),
+            location="1 Main St",
+            **extra,
+        )
+
+    def _auction(self):
+        return Auction.objects.create(
+            title="Fall Auction",
+            date_start=timezone.now() + datetime.timedelta(days=10),
+            date_end=timezone.now() + datetime.timedelta(days=12),
+            club=self.club,
+            is_online=True,
+            promote_this_auction=True,
+            created_by=self.admin,
+        )
+
+    def test_nothing_coming_up(self):
+        self.assertIsNone(self.client.get(self.embed).json()["event"])
+        self.assertContains(self.client.get(self.embed, {"format": "js"}), "Nothing coming up")
+        self.assertRedirects(
+            self.client.get(self.link),
+            reverse("club_detail", kwargs={"slug": self.club.slug}),
+            fetch_redirect_response=False,
+        )
+
+    def test_a_meeting_is_text_only_and_the_link_opens_the_club_page(self):
+        meeting = self._meeting(3)
+        self._meeting(8)
+        row = self.client.get(self.embed).json()["event"]
+        self.assertEqual((row["title"], row["location"], row["url"], row["is_auction"]), ("Monthly meeting", "1 Main St", "", False))
+        self.assertTrue(row["when"])
+        html = self.client.get(self.embed, {"format": "js"}).content.decode()
+        self.assertIn("Monthly meeting", html)
+        self.assertNotIn("<a ", html)
+        self.assertEqual(self.client.get(self.link)["Location"], meeting.get_absolute_url())
+
+    def test_an_auction_links_to_the_auction_with_its_calendar_wording(self):
+        auction = self._auction()
+        event = ClubEvent.objects.get(auction=auction)
+        event.description = "Speaker: a guest"
+        event.description_is_custom = True
+        event.save()
+        row = self.client.get(self.embed).json()["event"]
+        self.assertTrue(row["is_auction"])
+        self.assertEqual(row["details"], "Speaker: a guest")
+        self.assertIn(auction.get_absolute_url(), row["url"])
+        self.assertTrue(row["url"].endswith("?src=embed"))
+        self.assertContains(self.client.get(self.embed, {"format": "js"}), "Speaker: a guest")
+        self.assertEqual(self.client.get(self.link)["Location"], auction.get_absolute_url())
+
+    def test_cancelled_and_past_events_are_skipped(self):
+        self._meeting(2, cancelled=True)
+        self._meeting(-5)
+        self.assertIsNone(self.client.get(self.embed).json()["event"])
+
+    def test_it_is_listed_with_the_other_snippets(self):
+        self.client.force_login(self.admin)
+        page = self.client.get(reverse("club_website_integration", kwargs={"slug": self.club.slug}))
+        self.assertContains(page, "next-event-embed")

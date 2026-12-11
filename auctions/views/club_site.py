@@ -36,7 +36,7 @@ from django.utils import timezone
 from django.utils.http import url_has_allowed_host_and_scheme
 from django.views import View
 
-from auctions import club_discord, club_domains, club_mail, club_sites, site_forms, site_import
+from auctions import club_discord, club_domains, club_events, club_mail, club_sites, site_forms, site_import
 from auctions.client_ip import rate_limit_address
 from auctions.club_site_forms import (
     ClubSiteForm,
@@ -101,6 +101,7 @@ __all__ = [
     "ClubSiteImportProgressView",
     "ClubSiteAddressCheckView",
     "club_current_auction",
+    "club_next_event",
     "ClubSitePictureView",
     "club_site_authorize",
     "club_site_logout",
@@ -1292,6 +1293,18 @@ def club_current_auction(request, slug):
     if auction is None:
         return redirect("club_detail", slug=club.slug)
     return HttpResponseRedirect(auction.get_absolute_url())
+
+
+def club_next_event(request, slug):
+    """A link that stays good from one event to the next: the club's next event (an auction's page for an
+    auction), or the club page when nothing is coming up."""
+    club = club_from_url(slug)
+    if club is None:
+        raise Http404
+    event = club_events.next_member_facing_event(club)
+    if event is None:
+        return redirect("club_detail", slug=club.slug)
+    return HttpResponseRedirect(event.get_absolute_url())
 
 
 class ClubSiteFormsView(_SiteEditorMixin, View):

@@ -403,6 +403,49 @@ def _club_auction_embed_row(request, auction):
     }
 
 
+def _club_next_event_embed_row(request, club):
+    """The club's next event in brief, or None. Only an auction's event links to anything: the auction.
+
+    An auction's calendar wording (a custom title, a description) wins over the auction's own, as on
+    the auction embed.
+    """
+    event = club_events.next_member_facing_event(club)
+    if not event:
+        return None
+    auction = event.related_auction
+    return {
+        "title": event.title,
+        "when": event.when_display,
+        "starts": timezone.localtime(event.date_start).isoformat(),
+        "all_day": event.all_day,
+        "location": event.location,
+        "details": _embed_details(event),
+        "is_auction": auction is not None,
+        "url": _from_embed(request, auction.get_absolute_url()) if auction else "",
+    }
+
+
+@method_decorator(xframe_options_exempt, name="dispatch")
+class ClubNextEventEmbedView(View):
+    """Public, embeddable one-event summary: the club's next event, for under its latest announcement."""
+
+    def get(self, request, slug):
+        club = club_from_url(slug)
+        if not club:
+            raise Http404
+        row = _club_next_event_embed_row(request, club)
+        if not _viewer_runs_this_club(request, club):
+            club_events.record_website_view(club)
+        embed_mode = embed_mode_from_request(request)
+        if embed_mode is None:
+            return embed_json({"club": club.name, "event": row})
+        return embed_response(
+            "next_event",
+            embed_mode,
+            {"embed_mode": embed_mode, "club_name": club.name, "event": row},
+        )
+
+
 @method_decorator(xframe_options_exempt, name="dispatch")
 class ClubAuctionEmbedView(View):
     """Public, embeddable strip for the club's current auction; empty between auctions."""
@@ -561,6 +604,15 @@ class ClubWebsiteIntegrationView(LoginRequiredMixin, ClubViewMixin, TemplateView
         context["club"] = club
         base = f"{self.request.scheme}://{self.request.get_host()}"
         context["snippets"] = [
+            {
+                "key": "next_event",
+                "title": "Next event",
+                "icon": "bi-calendar2-event",
+                "blurb": "The next thing on your calendar in a few lines; an auction links to its page.",
+                "url": base + reverse("club_next_event_embed", kwargs={"slug": club.url_key}),
+                "counts": False,
+                "available": True,
+            },
             {
                 "key": "events",
                 "title": "Upcoming events",

@@ -738,6 +738,13 @@ ROUTE_LIST: list[Route] = [
         keywords=["announcement embed", "widget", "news"],
     ),
     _r(
+        "club_next_event_embed",
+        "Embeddable next club event",
+        "Club",
+        scope=SCOPE_CLUB,
+        keywords=["next event embed", "widget"],
+    ),
+    _r(
         "club_auction_embed",
         "Embeddable current auction",
         "Club",
@@ -1291,6 +1298,7 @@ EXCLUDED: dict[str, str] = {
     "discord_connect": "Sends a browser to Discord to check which servers it is in; reached only by a redirect.",
     "discord_callback": "Discord's redirect back after Connect with Discord; never opened by hand.",
     "club_current_auction": "A link a club puts on its website that always opens its current auction.",
+    "club_next_event": "A link a club puts on its website that always opens its next event.",
     "club_site_address_check": "Answers the website address field as it is typed; nothing to open.",
     "club_site_dialog": "A small form opened by a pencil in edit mode on the club's own site.",
     "club_site_dialog_item": "A small form opened by a pencil in edit mode on the club's own site.",
