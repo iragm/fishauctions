@@ -17,6 +17,7 @@ from django.urls import reverse
 from auctions import blockers, error_views
 from auctions.friction_models import Blocker, FormFailure
 from auctions.mcp import admin, admin_reports
+from auctions.models import AuctionTOS
 from auctions.test_support import isolated_cache
 from auctions.tests import StandardTestCase
 
@@ -209,6 +210,57 @@ class ScriptErrorTests(BlockerTestCase):
         html = self.client.get(reverse("support")).content.decode()
         self.assertIn("js/script_errors", html)
         self.assertIn(reverse("script_error"), html)
+
+
+class RefusalReasonTests(BlockerTestCase):
+    """One line of code that can say no for several reasons is told apart (``blockers.refusing_because``)."""
+
+    def refused(self, user):
+        self.client.force_login(user)
+        self.client.get(
+            reverse("bulk_add_lots_auto_for_myself", kwargs={"slug": self.online_auction.slug}),
+            HTTP_USER_AGENT=BROWSER,
+        )
+
+    def test_bulk_add_records_which_reason_it_refused_for(self):
+        AuctionTOS.objects.filter(pk=self.tosB.pk).update(selling_allowed=False)
+        stranger = User.objects.create_user(username="bulk_stranger", password="testpassword")
+        self.refused(self.userB)
+        self.refused(stranger)
+        reasons = sorted(Blocker.objects.values_list("message", flat=True))
+        self.assertEqual(len(reasons), 2, reasons)
+        self.assertTrue(reasons[0].startswith("no_tos: "), reasons)
+        self.assertTrue(reasons[1].startswith("selling_not_allowed: "), reasons)
+        self.assertEqual(len(set(Blocker.objects.values_list("key", flat=True))), 1)
+
+    def test_the_report_groups_by_reason_and_never_names_the_auction(self):
+        Blocker.objects.create(
+            kind="refusal", key="auctions/views/bulk_add_lots.py:296", message="no_tos: join", user=self.user
+        )
+        Blocker.objects.create(
+            kind="refusal",
+            key="auctions/views/bulk_add_lots.py:296",
+            message="submission_ended: Lot submission has ended for <name>",
+            user=self.user,
+        )
+        owner = User.objects.create_superuser("blocker_owner2", "blocker_owner2@example.com", "pw")
+        request = RequestFactory().get("/mcp/admin/")
+        request.user = owner
+        walls = admin_reports.user_blockers(request, {})["walls"]
+        self.assertEqual(len(walls), 2)
+        self.assertEqual(
+            sorted(wall["example"] for wall in walls),
+            ["«no_tos: join»", "«submission_ended: Lot submission has ended for <name>»"],
+        )
+
+    def test_the_auction_title_is_taken_out_of_the_reason(self):
+        request = self.request(user=self.user)
+        title = self.online_auction.title
+        blockers.refusing_because(request, "submission_ended", f"Lot submission has ended for {title}", title)
+        blockers.RecordingMessageStorage(request).add(constants.ERROR, "x")
+        message = Blocker.objects.get().message
+        self.assertNotIn(self.online_auction.title, message)
+        self.assertEqual(message, "submission_ended: Lot submission has ended for <name>")
 
 
 class ReportTests(BlockerTestCase):

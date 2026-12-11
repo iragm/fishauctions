@@ -1595,7 +1595,7 @@ def user_blockers(request, params: dict[str, Any]) -> dict[str, Any]:
     stopped = len(rows) > MAX_ROWS
     rows = rows[:MAX_ROWS]
     rows.reverse()
-    groups: dict[tuple[str, str], dict[str, Any]] = {}
+    groups: dict[tuple[str, str, str], dict[str, Any]] = {}
     support = []
     counts: Counter = Counter()
     for index, (kind, key, url, message, user_id, session_id, when) in enumerate(rows):
@@ -1604,8 +1604,10 @@ def user_blockers(request, params: dict[str, Any]) -> dict[str, Any]:
         if kind == "support":
             support.append({"on": when.date().isoformat(), "page": fence(path_family(url)), "message": text})
             continue
+        # A refusal's message is the reason a line that can say no several ways gave (blockers.refusing_because).
+        reason = text if kind == "refusal" else ""
         group = groups.setdefault(
-            (kind, key),
+            (kind, key, reason),
             {"kind": kind, "where": key, "times": 0, "people": set(), "pages": Counter(), "said": text, "last": when},
         )
         group["times"] += 1
