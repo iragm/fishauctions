@@ -53,6 +53,7 @@ from . import command_palette, palette_routes, source_code
 from .documents.models import TOPIC_LABELS, TOPICS
 from .documents.search import can_use_library
 from .helper_functions import known_timezones, placed_timezone
+from .lot_feedback import FeedbackRefused, set_feedback
 from .models import AuctionTOS, ClubMember, DonationEmail, DonationVendor, Lot
 from .services import (
     apply_club_member_to_tos,
@@ -12763,8 +12764,6 @@ def leave_feedback(request, params: dict[str, Any]) -> dict[str, Any]:
     """Leave feedback on a lot as its buyer or seller (``Feedback``). The side is read off the lot: buyer
     feedback lands in ``Lot.feedback_*``, seller feedback in ``Lot.winner_feedback_*``.
     """
-    from .views import FEEDBACK_TEXT_MAX_LENGTH
-
     user = request.user
     lot, problem = _resolve_lot(request, params)
     if problem:
@@ -12792,24 +12791,18 @@ def leave_feedback(request, params: dict[str, Any]) -> dict[str, Any]:
             "Was it good, bad or neither, and is there anything you want to say about it? "
             "I can record a rating, a comment, or both."
         )
-    fields = []
-    if as_buyer:
-        if rating is not None:
-            lot.feedback_rating = rating
-            fields.append("feedback_rating")
-        if text:
-            lot.feedback_text = text[:FEEDBACK_TEXT_MAX_LENGTH]
-            fields.append("feedback_text")
-        about = "the seller"
-    else:
-        if rating is not None:
-            lot.winner_feedback_rating = rating
-            fields.append("winner_feedback_rating")
-        if text:
-            lot.winner_feedback_text = text[:FEEDBACK_TEXT_MAX_LENGTH]
-            fields.append("winner_feedback_text")
-        about = "the buyer"
-    lot.save(update_fields=fields)
+    try:
+        set_feedback(
+            lot,
+            "winner" if as_buyer else "seller",
+            user=user,
+            source="assistant",
+            rating=rating,
+            text=text,
+        )
+    except FeedbackRefused as error:
+        return _error(f"{error} Tell me what went wrong with lot {lot.lot_number_display} and I'll record both.")
+    about = "the seller" if as_buyer else "the buyer"
     words = {1: "positive", 0: "neutral", -1: "negative"}
     said = f"{words[rating]} feedback" if rating is not None else "a comment"
     return _ok(
@@ -16829,7 +16822,10 @@ register(
         params={
             "lot": "string, required. The lot number, or its name.",
             "rating": ("string, optional. positive, neutral or negative. Give a rating, a comment, or both."),
-            "text": "string, optional. What to say about the other person, up to 500 characters.",
+            "text": (
+                "string, optional. What to say about the other person, up to 500 characters. "
+                "Required with a negative rating."
+            ),
             "as": (
                 "string, optional. buyer or seller, for a lot the caller both bought and sold. "
                 "Worked out from the lot when it is left out."

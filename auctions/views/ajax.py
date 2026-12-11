@@ -53,6 +53,7 @@ from auctions.form_friction import (
     read_abandon_token,
 )
 from auctions.friction_models import BID_STAGE_ORDER
+from auctions.lot_feedback import FeedbackRefused, clean_source, set_feedback
 from auctions.models import (
     AbandonedBid,
     Auction,
@@ -79,7 +80,6 @@ from auctions.tasks import (
 )
 
 from .base import (
-    FEEDBACK_TEXT_MAX_LENGTH,
     INVOICE_NOTIFICATION_DELAY_SECONDS,
     UNASSIGNED_BIDDER_NUMBER_LABEL,
     AuctionViewMixin,
@@ -271,37 +271,33 @@ class Feedback(APIView):
         except Lot.DoesNotExist:
             msg = f"No lot found with key {pk}"
             raise Http404(msg)
-        winner_checks_pass = False
-        seller_checks_pass = False
         if leave_as == "winner":
-            winner_checks_pass = lot.won_by(request.user)
+            allowed = lot.won_by(request.user)
+        elif leave_as == "seller":
+            allowed = bool(lot.is_owned_by(request.user))
+        else:
+            allowed = False
+        if not allowed:
+            messages.error(request, "Only the seller or winner of a lot can leave feedback")
+            return redirect(reverse("home"))
         # Anything else was a DataError 500, or a stored rating of 7 that no count reads.
         rating = data.get("rating")
         if rating not in FEEDBACK_RATINGS:
             rating = None
-        if winner_checks_pass:
-            if rating is not None:
-                lot.feedback_rating = int(rating)
-                lot.save()
-            text = data.get("text")
-            if text:
-                # Truncate text to max length to prevent database errors
-                lot.feedback_text = text[:FEEDBACK_TEXT_MAX_LENGTH]
-                lot.save()
-        if leave_as == "seller" and lot.is_owned_by(request.user):
-            seller_checks_pass = True
-        if seller_checks_pass:
-            if rating is not None:
-                lot.winner_feedback_rating = int(rating)
-                lot.save()
-            text = data.get("text")
-            if text:
-                # Truncate text to max length to prevent database errors
-                lot.winner_feedback_text = text[:FEEDBACK_TEXT_MAX_LENGTH]
-                lot.save()
-        if not winner_checks_pass and not seller_checks_pass:
-            messages.error(request, "Only the seller or winner of a lot can leave feedback")
-            return redirect(reverse("home"))
+        source = clean_source(data.get("source"))
+        if isinstance(request.successful_authenticator, TokenAuthentication):
+            source = "mobile_app"
+        try:
+            set_feedback(
+                lot,
+                leave_as,
+                user=request.user,
+                source=source,
+                rating=None if rating is None else int(rating),
+                text=data.get("text"),
+            )
+        except FeedbackRefused as error:
+            return HttpResponse(str(error), status=400)
         return HttpResponse("Success")
 
 

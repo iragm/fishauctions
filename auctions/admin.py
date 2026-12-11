@@ -16,6 +16,7 @@ from django.utils.html import format_html, format_html_join
 
 from .admin_paginator import EstimatedCountPaginator
 from .admin_performance import FlatInline, use_lookup_widgets
+from .lot_feedback import record_change
 from .models import (
     FAQ,
     AppleDeviceRegistration,
@@ -1019,6 +1020,14 @@ class LotAdmin(admin.ModelAdmin):
         BidInline,
         WatchInline,
     ]
+
+    def save_model(self, request, obj, form, change):
+        """A feedback edit made here is written to the auction's history like one made anywhere else."""
+        fields = ("feedback_rating", "feedback_text", "winner_feedback_rating", "winner_feedback_text")
+        before = Lot.objects.filter(pk=obj.pk).values(*fields).first() if change else None
+        super().save_model(request, obj, form, change)
+        if before:
+            record_change(obj, before, {f: getattr(obj, f) for f in fields}, request.user, "django_admin")
 
 
 class LotAutoCategory(Lot):

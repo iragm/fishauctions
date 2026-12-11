@@ -1309,12 +1309,22 @@ container-fluid unclosed. Balanced now: one wrapper, both contents optional.{% e
 <script>
 window.mountHtmxModal(document.currentScript.previousElementSibling);
 function feedback(pk, leave_as, rating, text) {
-  data = {};
+  data = {source: "lot_page"};
+  var box = $("#text_" + pk + "_" + leave_as);
+  if (rating === -1 && !text) {
+    // A -1 needs a comment: ask for it first, and send both together.
+    text = (box.val() || "").trim();
+    if (!text) {
+      box.addClass('is-invalid').attr('placeholder', 'Comment required for -1').focus();
+      return;
+    }
+  }
   if (rating !== null) {
     data.rating = rating;
   }
   if (text) {
     data.text = text;
+    box.removeClass('is-invalid');
   }
   $.ajax({
       type: "POST",
@@ -1323,6 +1333,11 @@ function feedback(pk, leave_as, rating, text) {
       },
       url: "/api/feedback/" + pk + "/" + leave_as + "/",
       data: data,
+      error: function(xhr) {
+        if (rating === -1) {
+          box.addClass('is-invalid').attr('placeholder', 'Comment required for -1').focus();
+        }
+      },
       success : function(result) {
         if (text) {
           $("#text_" + pk + "_" + leave_as).addClass('is-valid');
