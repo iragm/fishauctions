@@ -235,6 +235,11 @@ class ClubSiteHostMiddleware:
 
         request.club_site = None
         host = club_sites.host_of(request)
+        main = club_sites.site_domain()
+        if main and host == f"www.{main}" and request.method in ("GET", "HEAD"):
+            # Wildcard DNS sends www here, but it is in neither ALLOWED_HOSTS nor a club's hosts: the apex answers.
+            scheme = "http" if settings.DEBUG else "https"
+            return HttpResponsePermanentRedirect(f"{scheme}://{main}{request.get_full_path()}")
         if host and host not in settings.ALLOWED_HOSTS and host != club_sites.site_domain():
             site = club_sites.site_for_host(host)
             if site:

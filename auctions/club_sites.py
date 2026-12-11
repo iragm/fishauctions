@@ -578,7 +578,7 @@ def clean_body(html: str | None) -> str:
         sizes = [f"{name}:{tag[name]}px" for name in names if str(tag.get(name, "")).strip().isdigit()]
         if sizes:
             tag["style"] = ";".join([*sizes, tag.get("style", "")]).strip(";")
-    cleaned = sanitize_summernote_html(str(soup), allowed_tags=SITE_TAGS, keep_ids=True)
+    cleaned = sanitize_summernote_html(str(soup), allowed_tags=SITE_TAGS, keep_ids=True, bootstrap_classes=True)
     soup = BeautifulSoup(cleaned, "html.parser")
     for tag in soup.find_all("iframe"):
         if not _embed_allowed(tag.get("src", "")):

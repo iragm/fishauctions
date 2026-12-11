@@ -520,6 +520,7 @@ class AllAuctions(LocationMixin, HTMxTableView):
             last_auction_pk = self.request.user.userdata.last_auction_used.pk
         qs = (
             Auction.objects.all()
+            .select_related("club")
             .annotate(
                 is_last_used=Case(
                     When(pk=last_auction_pk, then=Value(1)),

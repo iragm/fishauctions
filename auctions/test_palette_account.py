@@ -688,7 +688,7 @@ class ClubIntegrationTests(AccountTestCase):
         result = self._run("club_website_snippets", {"club": self.club.name})
         self.assertTrue(result.get("found"), result)
         keys = {row["snippet"] for row in result["embeds"]}
-        self.assertEqual(keys, {"events", "past_events", "auction", "announcement", "leaderboard"})
+        self.assertEqual(keys, {"events", "past_events", "next_event", "auction", "announcement", "leaderboard"})
         leaderboard = next(row for row in result["embeds"] if row["snippet"] == "leaderboard")
         self.assertFalse(leaderboard["would_show_something_now"])
 

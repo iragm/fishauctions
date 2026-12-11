@@ -1085,6 +1085,7 @@ urlpatterns = [
         name="club_site_address_check",
     ),
     path("clubs/<slug:slug>/auction/", views.club_current_auction, name="club_current_auction"),
+    path("clubs/<slug:slug>/event/", views.club_next_event, name="club_next_event"),
     path("clubs/<slug:slug>/site/menu/add/", views.ClubSiteMenuLinkView.as_view(), name="club_site_link_add"),
     path("clubs/<slug:slug>/site/menu/<int:pk>/", views.ClubSiteMenuLinkView.as_view(), name="club_site_link_edit"),
     path(
@@ -1279,6 +1280,11 @@ urlpatterns = [
         "clubs/<slug:slug>/announcements-embed/",
         views.ClubAnnouncementsEmbedView.as_view(),
         name="club_announcements_embed",
+    ),
+    path(
+        "clubs/<slug:slug>/next-event-embed/",
+        views.ClubNextEventEmbedView.as_view(),
+        name="club_next_event_embed",
     ),
     path(
         "clubs/<slug:slug>/auction-embed/",

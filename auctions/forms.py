@@ -101,6 +101,7 @@ from .services import (
     clone_lot_hints,
     clone_lot_values,
     member_holding_bidder_number,
+    promotion_problem,
     user_can_clone_lot,
 )
 from .site_setup import SINGLE_CLUB_DEFAULT_MANAGE_MODE, get_single_club
@@ -2444,11 +2445,11 @@ class CreateAuctionForm(forms.ModelForm):
         self.helper.form_id = "auction-form"
         self.helper.form_class = "form"
         self.helper.form_tag = True
-        self.helper.layout = Layout(
-            "is_online",
-            "cloned_from",
-            "date_start",
-            "title",
+        # ?copy= names an auction this user may copy: copying it is then the only choice offered.
+        copy_only = bool(
+            self.cloned_from and self.auction and str(self.auction.slug).lower() == self.cloned_from.lower()
+        )
+        type_choices = [
             HTML("<div id='auction_type_fields'><h5>What kind of auction is this?</h5>"),
             Submit(
                 "online",
@@ -2472,6 +2473,13 @@ class CreateAuctionForm(forms.ModelForm):
                     "<span class='text-muted'><ul><li>You or your auctioneer will manually set the winners of lots.</li><li>All lots will be brought to your auction's location before bidding starts.</li></ul></span></div>"
                 ),
             ),
+        ]
+        self.helper.layout = Layout(
+            "is_online",
+            "cloned_from",
+            "date_start",
+            "title",
+            *([] if copy_only else type_choices),
             Submit(
                 "clone",
                 "Copy " + last_auction,
@@ -2841,22 +2849,10 @@ class AuctionEditForm(forms.ModelForm):
                     self.add_error(
                         "use_seller_dash_lot_numbering", "This option cannot be changed after lots have been added."
                     )
-        pattern = r"^(test|mock|trial|example)([-_]|$)|([-_])(test|mock|trial|example)([-_]|$)"
-        if cleaned_data.get("promote_this_auction") and re.search(pattern, existing_instance.slug, re.IGNORECASE):
-            self.add_error("promote_this_auction", "Test auctions cannot be promoted.")
-        elif cleaned_data.get("promote_this_auction") and not existing_instance.admin_checklist_location_set:
-            self.add_error("promote_this_auction", "Set the location before promoting this auction")
-        elif cleaned_data.get(
-            "promote_this_auction"
-        ) and "You should remove this line and edit this section to suit your auction." in cleaned_data.get(
-            "summernote_description"
-        ):
-            self.add_error(
-                "promote_this_auction",
-                "Edit the text in the rules section above before promoting this auction.  There's still placeholder text in there that needs to be removed.",
-            )
-        elif cleaned_data.get("promote_this_auction") and not existing_instance.created_by.userdata.is_trusted:
-            self.add_error("promote_this_auction", "Your account doesn't have permission to promote auctions.")
+        if cleaned_data.get("promote_this_auction"):
+            problem = promotion_problem(existing_instance, cleaned_data.get("summernote_description"))
+            if problem:
+                self.add_error("promote_this_auction", problem)
         if cleaned_data.get("only_whole_dollar_bids"):
             minimum_bid = cleaned_data.get("minimum_bid")
             if minimum_bid is not None and minimum_bid != minimum_bid.to_integral_value():

@@ -99,6 +99,14 @@ iframe { max-width: 100%; }
 .site-tool[hidden] { display: none; }
 .theme-dark a.site-tool, .theme-app a.site-tool { color: #fff; }
 .site-tool-save { background: #2e7d32; border-color: #2e7d32; }
+.site-tool-short { display: none; }
+/* A phone: the tools fit one row, with the short labels and less room around them. */
+@media (max-width: 48rem) {
+  .site-tools .site-wrap { gap: .3rem .4rem; flex-wrap: nowrap; overflow-x: auto; }
+  .site-tool { padding: .2rem .45rem; white-space: nowrap; }
+  .site-tool-long { display: none; }
+  .site-tool-short { display: inline; }
+}
 .site-tool-status { color: #ddd; }
 .site-draft { background: #fff3cd; color: #5c4400; border: 1px solid #f0d58a; border-radius: .25rem; padding: .5rem .75rem; }
 .site-edit-only { display: none; }

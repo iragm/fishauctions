@@ -1111,6 +1111,30 @@ def copy_lot_images(original_lot, new_lot):
     return copies
 
 
+PLACEHOLDER_RULES_TEXT = "You should remove this line and edit this section to suit your auction."
+
+
+def promotion_problem(auction, description=None) -> str:
+    """Why *auction* can't be promoted yet, or "". One rule for the rules page and the banner's button;
+    *description* is the rules text being saved, where the page has one."""
+    import re
+
+    pattern = r"^(test|mock|trial|example)([-_]|$)|([-_])(test|mock|trial|example)([-_]|$)"
+    if re.search(pattern, auction.slug, re.IGNORECASE):
+        return "Test auctions cannot be promoted."
+    if not auction.admin_checklist_location_set:
+        return "Set the location before promoting this auction"
+    text = (auction.summernote_description if description is None else description) or ""
+    if PLACEHOLDER_RULES_TEXT in text:
+        return (
+            "Edit the text in the rules section above before promoting this auction.  "
+            "There's still placeholder text in there that needs to be removed."
+        )
+    if not auction.created_by.userdata.is_trusted:
+        return "Your account doesn't have permission to promote auctions."
+    return ""
+
+
 def promoting_makes_it_the_clubs_current_auction(auction, was_promoted) -> bool:
     """Turning promotion on makes an auction its club's current one. True if it did.
 
@@ -1510,6 +1534,25 @@ def club_needs_an_auction(club, now=None):
         Q(date_end__gt=cutoff) | Q(date_end__isnull=True, date_start__gt=cutoff)
     )
     return not current.exists()
+
+
+#: How recently a club's auction must have been made to be offered as the one to copy.
+COPY_WINDOW = timedelta(days=548)
+
+
+def club_auctions_to_copy(user, club, now=None) -> dict:
+    """The club's last online and last in-person auction made in the past 18 months (one *user* may copy),
+    as ``{"online": auction or None, "in_person": auction or None}``."""
+    since = (now or timezone.now()) - COPY_WINDOW
+    found = {"online": None, "in_person": None}
+    recent = Auction.objects.filter(club=club, is_deleted=False, date_posted__gte=since).order_by("-date_posted")
+    for auction in recent[:20]:
+        key = "online" if auction.is_online else "in_person"
+        if found[key] is None and auction.permission_check(user):
+            found[key] = auction
+        if all(found.values()):
+            break
+    return found
 
 
 def can_start_club_auction(user, club) -> bool:
