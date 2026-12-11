@@ -79,11 +79,12 @@
 
   function valueOf(el) {
     if (el.type === "checkbox" || el.type === "radio") { return el.checked ? "1" : ""; }
+    // A file input can carry multiple too, and has no options: test its type before the multiple select.
+    if (el.type === "file") { return el.files && el.files.length ? String(el.files.length) : ""; }
     if (el.multiple) {
       return Array.prototype.filter.call(el.options, function (o) { return o.selected; })
         .map(function (o) { return o.value; }).join(",");
     }
-    if (el.type === "file") { return el.files && el.files.length ? String(el.files.length) : ""; }
     return el.value == null ? "" : String(el.value);
   }
 
