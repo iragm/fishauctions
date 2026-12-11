@@ -287,6 +287,10 @@ Nothing has been dropped -- see the git history of this file if a fact looks mis
     <div class="row">
         <div class="col-12 col-xl-8">
             <div class="mt-2 mb-4">
+                {% if gift_card_winner %}
+                <div class="alert alert-info py-2">{% if gift_card_sent_on %}The gift card code was sent to {{ gift_card_sent_to }} on {{ gift_card_sent_on|date:"M j, Y" }}. Check your spam folder if it is missing.{% else %}The gift card code will be emailed to you within an hour of your invoice being paid.{% endif %}</div>
+                {% endif %}
+                {% if is_gift_card %}<div class="text-muted small mb-2"><i class="bi bi-gift"></i> This lot is a digital gift card. The code is emailed to the winner after the invoice is paid.</div>{% endif %}
 
                 {% comment %}Everything you can do to this lot, in one place. Watching, finding it in the
                 room, printing its label, editing it and the admin actions used to be spread over three

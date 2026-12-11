@@ -13,7 +13,9 @@ from django.conf import settings
 from django.contrib.sites.models import Site
 from django.core.management import call_command
 from django.db import connections
+from django.db.models import Q
 from django.template.loader import render_to_string
+from django.utils import timezone
 from django.utils.safestring import mark_safe
 from django_celery_beat.models import ClockedSchedule, PeriodicTask
 from post_office import mail
@@ -27,6 +29,9 @@ STATS_UPDATE_LOCK_MINUTES = 5  # Minutes to lock auction before recalculation to
 STATS_UPDATE_MAX_DELAY_SECONDS = 3600  # Maximum delay (1 hour) before checking for new auctions
 STATS_UPDATE_FALLBACK_DELAY_SECONDS = 3600  # Fallback delay when no auctions need updates
 AUCTION_STATS_TASK_NAME = "auction_stats_update"  # Name for the one-off scheduled task
+
+# How long after an invoice is paid a winner is emailed a gift card lot's code.
+GIFT_CARD_DELAY_SECONDS = 3600
 
 # Constants for BAP recalculation scheduling
 BAP_RECALCULATION_TASK_PREFIX = "bap_recalculation_club_"
@@ -536,6 +541,49 @@ def copy_club_site_media(self, site_pk, token):
         return
     if site_import.copy_batch(site, token):
         transaction.on_commit(lambda: copy_club_site_media.delay(site_pk, token))
+
+
+@shared_task(bind=True, ignore_result=True)
+def send_gift_card_codes(self, invoice_pk):
+    """Email the winner the code of each gift card lot on a paid invoice, once (``Lot.gift_card_code_sent_on``)."""
+    from auctions.models import Invoice, Lot
+
+    invoice = Invoice.objects.select_related("auctiontos_user__user").filter(pk=invoice_pk).first()
+    tos = invoice.auctiontos_user if invoice else None
+    if not invoice or invoice.status != "PAID" or not tos:
+        return
+    winner = Q(auctiontos_winner_id=tos.pk)
+    if tos.user_id:
+        winner |= Q(winner_id=tos.user_id)
+    lots = Lot.objects.filter(
+        winner, auction_id=invoice.auction_id, is_deleted=False, gift_card_code_sent_on__isnull=True
+    )
+    recipient = (tos.user.email if tos.user_id and tos.user.email else tos.email) or ""
+    domain = Site.objects.get_current().domain
+    for lot in lots.exclude(gift_card_code=""):
+        if not recipient:
+            continue
+        # Claim the lot first, so two runs can't both send it.
+        claimed = Lot.objects.filter(pk=lot.pk, gift_card_code_sent_on__isnull=True).update(
+            gift_card_code_sent_on=timezone.now(), gift_card_code_sent_to=recipient
+        )
+        if not claimed:
+            continue
+        try:
+            mail.send(
+                recipient,
+                template="gift_card_code",
+                context={
+                    "lot_name": lot.lot_name,
+                    "code": lot.gift_card_code,
+                    "lot_url": f"https://{domain}{lot.lot_link}",
+                    "first_name": tos.user.first_name if tos.user_id else "",
+                },
+            )
+        except Exception:
+            Lot.objects.filter(pk=lot.pk).update(gift_card_code_sent_on=None, gift_card_code_sent_to="")
+            logger.exception("Gift card email for lot %s failed", lot.pk)
+            raise
 
 
 @shared_task(bind=True, ignore_result=True, max_retries=3, default_retry_delay=600)

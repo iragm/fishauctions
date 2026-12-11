@@ -16,6 +16,7 @@ from auctions.models import (
     Auction,
     AuctionHistory,
     AuctionTOS,
+    Bid,
     Club,
     ClubHistory,
     ClubMember,
@@ -2884,6 +2885,118 @@ class FindLotsByFeedbackTests(SkillTestCase):
         self.assertIn("comment", result["error"].lower())
         self.lotB.refresh_from_db()
         self.assertEqual(self.lotB.feedback_rating, 0)
+
+
+class GiftCardCodeTests(SkillTestCase):
+    """The private gift card code: set only by the action, never shown, emailed once an hour after payment."""
+
+    CODE = "GC-SECRET-4821"
+
+    def _set(self, user, **params):
+        return self._run("set_gift_card_code", {"lot": self.lotB.lot_name, **params}, user=user)
+
+    def test_the_seller_and_an_admin_set_it_and_nobody_else(self):
+        result = self._set(self.user, code=self.CODE)
+        self.assertTrue(result.get("ok"), result)
+        self.assertNotIn(self.CODE, json.dumps(result, default=str))
+        self.lotB.refresh_from_db()
+        self.assertEqual(self.lotB.gift_card_code, self.CODE)
+        self.assertIn("error", self._set(self.userB, code="X"))
+        self.assertTrue(self._set(self.admin_user, code="ADMIN-1").get("ok"))
+        self.assertTrue(self._set(self.user, clear=True).get("ok"))
+        self.lotB.refresh_from_db()
+        self.assertEqual(self.lotB.gift_card_code, "")
+
+    def test_it_is_in_no_form_read_or_history(self):
+        from auctions.forms import QUICK_ADD_LOT_FIELDS, CreateLotForm
+
+        self._set(self.user, code=self.CODE)
+        self.assertNotIn("gift_card_code", QUICK_ADD_LOT_FIELDS)
+        self.assertNotIn("gift_card_code", CreateLotForm.base_fields)
+        for name, params in (("describe_lot", {"lot": self.lotB.lot_name}), ("find_lot", {"lot": self.lotB.lot_name})):
+            self.assertNotIn(self.CODE, json.dumps(self._run(name, params), default=str))
+        self.assertNotIn(self.CODE, json.dumps(self._run("list_lots", {"status": "all"}), default=str))
+        self.assertFalse(AuctionHistory.objects.filter(action__contains=self.CODE).exists())
+
+    def test_the_call_log_drops_the_code(self):
+        from auctions.mcp.usage import SECRET_ARGUMENTS
+
+        self.assertEqual(SECRET_ARGUMENTS["set_gift_card_code"], ("code",))
+
+    def test_the_lot_page_says_so_and_never_shows_the_code(self):
+        self._set(self.user, code=self.CODE)
+        self.client.force_login(self.user_with_no_lots)
+        page = self.client.get(self.lotB.get_absolute_url())
+        self.assertContains(page, "digital gift card")
+        self.assertNotContains(page, self.CODE)
+        self.lot.gift_card_code = self.CODE
+        self.lot.save(update_fields=["gift_card_code"])
+        self.client.force_login(self.userB)
+        page = self.client.get(self.lot.get_absolute_url())
+        self.assertContains(page, "emailed to you within an hour")
+        self.assertNotContains(page, self.CODE)
+
+    def test_it_is_emailed_once_after_the_invoice_is_paid(self):
+        from unittest.mock import patch
+
+        from post_office.models import Email
+
+        from auctions.tasks import send_gift_card_codes
+
+        self.userB.email = "winner@example.com"
+        self.userB.save()
+        self.lot.gift_card_code = self.CODE
+        self.lot.save(update_fields=["gift_card_code"])
+        invoice = Invoice.objects.get_or_create(auctiontos_user=self.tosB, auction=self.online_auction)[0]
+        with patch("auctions.tasks.send_gift_card_codes.apply_async") as queued:
+            with self.captureOnCommitCallbacks(execute=True):
+                invoice.status = "PAID"
+                invoice.save()
+        queued.assert_called_once_with(args=[invoice.pk], countdown=3600)
+        before = Email.objects.count()
+        send_gift_card_codes(invoice.pk)
+        send_gift_card_codes(invoice.pk)
+        self.assertEqual(Email.objects.count(), before + 1)
+        email = Email.objects.latest("pk")
+        self.assertEqual(email.to, ["winner@example.com"])
+        self.lot.refresh_from_db()
+        self.assertEqual(self.lot.gift_card_code_sent_to, "winner@example.com")
+        self.client.force_login(self.userB)
+        self.assertContains(self.client.get(self.lot.get_absolute_url()), "winner@example.com")
+
+    def test_an_unpaid_invoice_is_not_sent(self):
+        from post_office.models import Email
+
+        from auctions.tasks import send_gift_card_codes
+
+        self.lot.gift_card_code = self.CODE
+        self.lot.save(update_fields=["gift_card_code"])
+        invoice = Invoice.objects.get_or_create(auctiontos_user=self.tosB, auction=self.online_auction)[0]
+        before = Email.objects.count()
+        send_gift_card_codes(invoice.pk)
+        self.assertEqual(Email.objects.count(), before)
+
+    def test_a_copy_keeps_the_code_only_from_an_unsold_lot_with_no_bids(self):
+        from auctions.services import copy_gift_card_code
+
+        unsold = Lot.objects.create(
+            lot_name="Unsold card", auction=self.online_auction, auctiontos_seller=self.online_tos, active=False
+        )
+        unsold.gift_card_code = self.CODE
+        unsold.save(update_fields=["gift_card_code"])
+        fresh = Lot.objects.create(lot_name="Copy", auction=self.online_auction, auctiontos_seller=self.online_tos)
+        self.assertTrue(copy_gift_card_code(unsold, fresh))
+        fresh.refresh_from_db()
+        self.assertEqual(fresh.gift_card_code, self.CODE)
+        # Sold: never.
+        self.lot.gift_card_code = self.CODE
+        self.lot.save(update_fields=["gift_card_code"])
+        other = Lot.objects.create(lot_name="Copy 2", auction=self.online_auction, auctiontos_seller=self.online_tos)
+        self.assertFalse(copy_gift_card_code(self.lot, other))
+        # A bid: never.
+        Bid.objects.create(user=self.userB, lot_number=unsold, amount=5)
+        third = Lot.objects.create(lot_name="Copy 3", auction=self.online_auction, auctiontos_seller=self.online_tos)
+        self.assertFalse(copy_gift_card_code(unsold, third))
 
 
 class HideChatMessageTests(SkillTestCase):

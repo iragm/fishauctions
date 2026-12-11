@@ -1562,6 +1562,19 @@
         "destructive_justification": "It changes the address a club's website answers on, so links to the old one stop working."
       }
     },
+    "set_gift_card_code": {
+      "annotations": {
+        "readOnlyHint": false,
+        "openWorldHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true
+      },
+      "justifications": {
+        "read_only_justification": "Changes data on this site: set or clear the private gift card code on a lot that is a digital gift card, for the lot's seller or an auction admin.",
+        "open_world_justification": "Stays inside this site's own auctions and clubs, scoped to what the signed-in user may already see or do there.",
+        "destructive_justification": "It deletes nothing and takes no payment, and whatever it adds or changes can be corrected afterwards, on the website or with another tool here."
+      }
+    },
     "set_invoice_renewal": {
       "annotations": {
         "readOnlyHint": false,

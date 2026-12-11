@@ -12905,6 +12905,52 @@ def find_lots_by_feedback(request, params: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def set_gift_card_code(request, params: dict[str, Any]) -> dict[str, Any]:
+    """Set or clear the private gift card code on a lot. The seller and the auction's admins only.
+
+    The one place the code is written. It is never echoed back, never put in history, and the MCP call
+    log drops it (``mcp.usage.SECRET_ARGUMENTS``).
+    """
+    user = request.user
+    lot, problem = _resolve_lot(request, params)
+    if problem:
+        return problem
+    is_admin = bool(lot.auction and _is_auction_admin(user, lot.auction))
+    if not (lot.is_owned_by(user) or is_admin):
+        return _error(f"You can't edit {untrusted_short(lot.lot_name)}.")
+    code = str(params.get("code") or "").strip()
+    clear = _preference_boolean(params.get("clear")) is True
+    if not code and not clear:
+        return _need("What is the gift card code? To remove it, say clear.")
+    if len(code) > 200:
+        return _error("A gift card code can be up to 200 characters.")
+    lot.gift_card_code = "" if clear else code
+    lot.gift_card_code_sent_on = None
+    lot.gift_card_code_sent_to = ""
+    lot.save(update_fields=["gift_card_code", "gift_card_code_sent_on", "gift_card_code_sent_to"])
+    if lot.auction:
+        lot.auction.create_history(
+            applies_to="LOTS",
+            action=f"{'Cleared' if clear else 'Set'} the gift card code on lot {lot.lot_number_display} {via(request)}",
+            user=user,
+        )
+    if not clear:
+        # A code added after the winner already paid goes out an hour after payment, or now if that has passed.
+        invoice = lot.winner_invoice
+        if invoice and invoice.status == "PAID" and invoice.date_paid:
+            from .tasks import GIFT_CARD_DELAY_SECONDS
+
+            due = invoice.date_paid + timezone.timedelta(seconds=GIFT_CARD_DELAY_SECONDS)
+            invoice.schedule_gift_card_codes(countdown=int((due - timezone.now()).total_seconds()))
+    return _ok(
+        f"Cleared the gift card code on lot {lot.lot_number_display}."
+        if clear
+        else f"Saved the gift card code on lot {lot.lot_number_display}. It is emailed to the winner an hour after "
+        "their invoice is paid.",
+        **_lot_echo(lot),
+    )
+
+
 def hide_chat_message(request, params: dict[str, Any]) -> dict[str, Any]:
     """Hide a lot's chat message or restore one (``AuctionChatDeleteUndelete``). Admins only. Named by a
     phrase from it; several matches is a question. Quotes stay fenced.
@@ -16926,6 +16972,29 @@ register(
 
 register(
     Action(
+        name="set_gift_card_code",
+        description=(
+            "Set or clear the private gift card code on a lot that is a digital gift card, for the lot's "
+            "seller or an auction admin. The code is emailed to the winner an hour after their invoice is "
+            "paid, and is never shown anywhere else. 'the code for lot 9 is ABCD-1234'."
+        ),
+        params={
+            "lot": "string, required. The lot number, or its name.",
+            "code": "string, required unless clearing. The gift card code.",
+            "clear": "boolean, optional. True to remove the code from the lot.",
+            "auction": "string, optional. Auction slug or title. See my_context.",
+        },
+        danger=DANGER_CONFIRM,
+        idempotent=True,
+        resolver=set_gift_card_code,
+        aliases={"name", "query", "lot_id"},
+        confirm_template="Set a lot's gift card code",
+        examples=["the gift card code for lot 9 is ABCD-1234", "clear the gift card code on lot 9"],
+    )
+)
+
+register(
+    Action(
         name="hide_chat_message",
         description=(
             "Hide a chat message somebody posted on a lot, or put a hidden one back. Auction admins "
@@ -17909,6 +17978,10 @@ _DONATION_DESK = (
 
 #: Actions offered over ``/mcp/`` and left off the palette's tool list: name -> why.
 MCP_ONLY_SKILLS: dict[str, str] = {
+    "set_gift_card_code": (
+        "A secret typed to an assistant: the palette stores what people say to it, and a code has no "
+        "business in a transcript."
+    ),
     "my_requests": (
         "The palette writes a request down by itself when it fails, so the people it asked for "
         "mostly never knew they asked; the ones who did asked their own assistant, which is where "

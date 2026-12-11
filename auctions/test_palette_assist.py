@@ -2273,7 +2273,8 @@ class DriftTests(PaletteAssistTestCase):
                 f"{absent} is excused because {twin} covers the page, and it doesn't",
             )
         # Its own page is allauth's, which palette_routes excludes as third-party.
-        no_view_of_its_own = {"change_email"}
+        # And a gift card code is deliberately in no form: the assistant is the only way to set it.
+        no_view_of_its_own = {"change_email", "set_gift_card_code"}
         self.assertEqual(named, writes - set(self.SHARES_A_VIEW_WITH_ITS_TWIN) - no_view_of_its_own)
 
     def test_the_palette_will_not_run_a_tool_it_never_offered(self):
