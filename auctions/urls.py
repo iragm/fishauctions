@@ -994,6 +994,7 @@ urlpatterns = [
         name="club_detail_tab",
     ),
     path("clubs/<slug:slug>/", views.ClubDetailView.as_view(), name="club_detail"),
+    path("clubs/<slug:slug>/leave/", views.ClubLeave.as_view(), name="club_leave"),
     path(
         "clubs/<slug:slug>/member/<uuid:uuid>/",
         views.ClubMemberByUUIDView.as_view(),

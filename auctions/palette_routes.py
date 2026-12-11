@@ -1382,6 +1382,7 @@ EXCLUDED: dict[str, str] = {
     "guess_category": _AUTOCOMPLETE,
     "get_auction_info": _API,
     "auction_page_action": "POST-only: the auction page's banner buttons. Nothing to look at.",
+    "club_leave": "POST-only: the Leave club button beside your membership on the club page. Nothing to look at.",
     "auction_leave": "POST-only: the X next to Join on the auction page. Nothing to look at.",
     "reverify_email": (
         "Only for someone whose mail recently bounced, who reaches it from Join (and join_auction's error); "

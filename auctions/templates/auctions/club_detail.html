@@ -77,6 +77,14 @@ regulars" from "put this on the front page". See auctions/announcements.py.{% en
       {% elif club.charges_dues and membership_is_paid_member and not membership_is_expired and not membership_expiring_soon %}
         <p class="text-muted small text-center mt-3">You're all paid up. You can renew again when your membership is close to expiring.</p>
       {% endif %}
+      {% if is_membership_owner %}
+      {% comment %}Clickable even when paid up, which the server then refuses with its reason (style_reference.md: unavailable actions stay clickable). Confirmation only when leaving can happen.{% endcomment %}
+      <form method="post" action="{% url 'club_leave' club.slug %}" class="text-center mt-3"
+            {% if not membership_is_paid_member %}data-confirm="Leave {{ club.name }}? You can join again later." data-confirm-title="Leave {{ club.name }}?" data-confirm-ok="Leave club" data-confirm-variant="danger"{% endif %}>
+        {% csrf_token %}
+        <button type="submit" class="btn btn-sm btn-primary"><i class="bi bi-box-arrow-right"></i> Leave club</button>
+      </form>
+      {% endif %}
     </div>
   </div>
 {% endif %}

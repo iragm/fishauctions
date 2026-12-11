@@ -3172,6 +3172,28 @@ def leave_auction(request, params: dict[str, Any]) -> dict[str, Any]:
     return _ok(summary, auction=auction.slug)
 
 
+def leave_club(request, params: dict[str, Any]) -> dict[str, Any]:
+    """End the caller's own club membership, the Leave club button. ``services.leave_club_problem`` says when
+    they can't; only the caller's own membership is ever touched.
+    """
+    from .services import LEAVE_CLUB_REFUSALS
+    from .services import leave_club as leave_club_service
+
+    members, problem = _my_memberships(request.user, _str(params, "club"))
+    if problem:
+        return problem
+    if len(members) > 1:
+        return _need(
+            "Which club do you want to leave?",
+            [{"label": member.club.name, "value": member.club.slug} for member in members[:AMBIGUOUS_LIMIT]],
+        )
+    member = members[0]
+    why = leave_club_service(member)
+    if why:
+        return _error(f"{member.club.name}: {LEAVE_CLUB_REFUSALS[why]}")
+    return _ok(f"You've left {member.club.name}.", club=member.club.slug)
+
+
 def _membership_card(member) -> dict[str, Any]:
     """One of the caller's own memberships, as the card widget and model read it.
 
@@ -13768,6 +13790,25 @@ register(
 
 register(
     Action(
+        name="leave_club",
+        description=(
+            "Take the user out of a club they are a member of. Refuses, saying why, while their paid "
+            "membership is current. It removes their membership and the auction participant rows it made, "
+            "keeping rows the club added by hand and rows with an invoice. It only ever removes the "
+            "person asking."
+        ),
+        params={"club": "string, optional. Club name; omit when they belong to only one."},
+        danger=DANGER_CONFIRM,
+        resolver=leave_club,
+        destructive=True,
+        aliases={"name"},
+        confirm_template="Leave",
+        examples=["take me out of the aquarium club", "I want to leave this club"],
+    )
+)
+
+register(
+    Action(
         name="my_membership",
         description=(
             "Show the user their OWN club membership card: their membership number and its "
@@ -17935,6 +17976,10 @@ MCP_ONLY_SKILLS: dict[str, str] = {
     "set_invoice_renewal": _PRECISE_TARGET,
     "resend_member_card": _PRECISE_TARGET,
     "leave_feedback": _PRECISE_TARGET,
+    "leave_club": (
+        "Said once per club at most, and refused with a reason while dues are paid; the button is right "
+        "there on the club page."
+    ),
     "leave_auction": (
         "Said once per auction at most, and often refused with a reason to read; the X next to Join "
         "is right there on the auction page."
@@ -18094,6 +18139,7 @@ SKILLS: dict[str, str] = {
     "ImageDelete": "remove_lot_image",
     "AuctionInfo": "join_auction",
     "AuctionLeave": "leave_auction",
+    "ClubLeave": "leave_club",
     "ClubAnnouncementsView": "send_club_announcement",
     "ClubAnnouncementRetractView": "retract_announcement",
     "ClubEditView": "update_club_setting",
