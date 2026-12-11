@@ -3946,6 +3946,11 @@ class UserAPIKey(HashedAPIKey):
         default=False,
         help_text="Lets this key add and change lots, check-ins, invoices and members.",
     )
+    for_admin = models.BooleanField(
+        default=False,
+        help_text="A superuser's read-only key for /mcp/admin/. It opens nothing else, and stops working "
+        "if its owner stops being a superuser.",
+    )
     expires_at = models.DateTimeField(
         null=True,
         blank=True,

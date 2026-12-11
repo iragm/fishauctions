@@ -790,9 +790,9 @@ class UserAPIKeyAdmin(admin.ModelAdmin):
     """
 
     model = UserAPIKey
-    list_display = ("name", "user", "prefix", "allow_writes", "is_active", "created_at", "last_used_at", "expires_at")
+    list_display = ("name", "user", "prefix", "allow_writes", "for_admin", "is_active", "created_at", "last_used_at", "expires_at")
     list_select_related = ("user",)
-    list_filter = ("is_active", "allow_writes")
+    list_filter = ("is_active", "allow_writes", "for_admin")
     search_fields = ("name", "prefix", "user__username", "user__email")
     readonly_fields = ("prefix", "key_hash", "created_at", "last_used_at")
     raw_id_fields = ("user",)

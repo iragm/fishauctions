@@ -4,7 +4,8 @@ The same endpoint as ``/mcp/`` (:class:`auctions.mcp.transport.AdminMCPEndpointV
 differences, all enforced here or in the transport rather than by any client's approval prompt:
 
 * **Superusers only, through claude.ai, on a connection made for this endpoint.** :func:`refusal`
-  answers anything else with a ``403``: an API key, a client outside ``MCP_ADMIN_CLIENT_IDS``, a
+  answers anything else with a ``403``: an ordinary API key (a superuser's key marked ``for_admin`` is
+  the one exception, read-only and refused on every other endpoint), a client outside ``MCP_ADMIN_CLIENT_IDS``, a
   token that didn't name this endpoint. :mod:`auctions.mcp.consent` and the token endpoint
   (``oidc.Validator``) hold the same line where the token is made. The URL is advertised nowhere.
 * **Nothing writes to the site.** Every read on ``/mcp/`` is listed, every write is refused with a
@@ -84,9 +85,11 @@ INSTRUCTIONS = (
 
 FOR_SUPERUSERS = "This endpoint is for the site's administrators."
 NOT_A_KEY = (
-    "API keys can't open this endpoint. Add it as a connector in Claude, which signs in with OAuth "
-    "and shows you the consent screen for exactly this connection."
+    "This API key can't open this endpoint. Make a key marked for the admin endpoint on the AI agents "
+    "page, or add it as a connector in Claude, which signs in with OAuth and shows you the consent "
+    "screen for exactly this connection."
 )
+ADMIN_KEY_ONLY_HERE = "This API key was made for /mcp/admin/ and opens nothing else."
 NOT_THIS_CLIENT = "Only the clients in MCP_ADMIN_CLIENT_IDS can open this endpoint."
 WRONG_CONNECTION = (
     "This connection was made for another endpoint. Add /mcp/admin/ as a connector of its own; it "
@@ -132,6 +135,10 @@ def refusal(credential, request) -> str:
     """Why this credential may not use the admin endpoint, or ``""``. Answered with a ``403``."""
     if not getattr(credential.user, "is_superuser", False):
         return FOR_SUPERUSERS
+    if credential.kind == "key":
+        # A superuser's key marked for this endpoint; ordinary keys stay refused. Whether the owner is
+        # still a superuser is the check above, on every request.
+        return "" if getattr(credential.token, "for_admin", False) else NOT_A_KEY
     if credential.kind != "oauth":
         return NOT_A_KEY
     application = getattr(credential.token, "application", None)

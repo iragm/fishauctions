@@ -449,6 +449,7 @@ def ai_connections(context, part):
         "csrf_token": context.get("csrf_token"),
         "guide_path": request.path if request else "",
         "mcp_address": mcp_url(context),
+        "is_superuser": bool(signed_in and user.is_superuser),
     }
     if signed_in and part == "apps":
         values["connected_apps"] = connected_apps(user)
