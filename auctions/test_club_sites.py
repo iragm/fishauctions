@@ -244,6 +244,32 @@ class PublicSiteTests(ClubSiteCase):
         self.assertNotEqual(getattr(response.wsgi_request, "urlconf", None), "auctions.club_site_urls")
 
 
+class BootstrapBodyTests(TestCase):
+    def test_buttons_and_layout_classes_survive(self):
+        html = (
+            '<div class="row"><div class="col-md-6 card"><div class="card-body alert alert-info">'
+            '<a class="btn btn-primary btn-lg" href="https://example.org/join">Join</a>'
+            '<a class="btn btn-outline-success" href="/about/">About</a></div></div></div>'
+        )
+        self.assertEqual(club_sites.clean_body(html), html)
+
+    def test_other_classes_and_dangerous_attributes_go(self):
+        cleaned = club_sites.clean_body(
+            '<div class="row position-fixed w-100 fixed-top z-3" onclick="x()" style="position:fixed">'
+            '<a class="btn btn-primary" href="javascript:alert(1)" onmouseover="x()">Go</a>'
+            '<div class="position-fixed">Hi</div></div>'
+        )
+        self.assertTrue(cleaned.startswith('<div class="row">'))
+        for bad in ("position-fixed", "fixed-top", "w-100", "z-3", "onclick", "onmouseover", "javascript:", "position:"):
+            self.assertNotIn(bad, cleaned)
+        self.assertIn('class="btn btn-primary"', cleaned)
+
+    def test_other_sanitisers_still_refuse_bootstrap_classes(self):
+        from auctions.html_sanitize import sanitize_summernote_html
+
+        self.assertNotIn("btn", sanitize_summernote_html('<a class="btn btn-primary" href="/x/">Go</a>'))
+
+
 class WwwRedirectTests(ClubSiteCase):
     def test_www_goes_to_the_apex_keeping_path_and_query(self):
         response = self.client.get("/lots/?q=fish", HTTP_HOST=f"www.{DOMAIN}")

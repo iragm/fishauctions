@@ -80,6 +80,18 @@ ALLOWED_SUMMERNOTE_CLASSES = frozenset(
     {"table", "table-bordered", "note-float-left", "note-float-right", "site-columns"}
 )
 
+_COLORS = "primary|secondary|success|danger|warning|info|light|dark"
+
+#: Bootstrap layout and component classes a club website's pages may use, on a ``div`` or a link made into a
+#: button. Layout and components only: nothing that positions (``position-fixed``, ``fixed-top``), sizes to
+#: the viewport (``vw-100``) or stacks (``z-*``), so stored content still can't cover the page showing it.
+BOOTSTRAP_CLASS = re.compile(
+    rf"^(?:btn|btn-(?:{_COLORS}|link|sm|lg|outline-(?:{_COLORS}))|row|row-cols-(?:auto|\d{{1,2}})"
+    r"|col(?:-(?:sm|md|lg|xl|xxl))?(?:-(?:auto|\d{1,2}))?|offset-(?:(?:sm|md|lg|xl|xxl)-)?\d{1,2}"
+    r"|container(?:-(?:fluid|sm|md|lg|xl|xxl))?|g[xy]?-[0-5]|gap-[0-5]|d-grid"
+    rf"|card|card-(?:body|title|subtitle|text|header|footer|group|link)|alert|alert-(?:{_COLORS}|link))$"
+)
+
 #: CSS properties Summernote's toolbar produces. Everything else goes: ``position``/``z-index`` alone
 #: let stored content cover the page it is displayed on.
 ALLOWED_STYLE_PROPERTIES = frozenset(
@@ -113,12 +125,13 @@ def _id_allowed(value) -> bool:
     return value not in RESERVED_IDS and not re.match(r"^(form-\d+|bap-chart-.*)$", value)
 
 
-def sanitize_summernote_html(text, allowed_tags=None, keep_ids=False):
+def sanitize_summernote_html(text, allowed_tags=None, keep_ids=False, bootstrap_classes=False):
     """Remove disallowed Summernote content while preserving supported formatting.
 
     *allowed_tags* narrows the tag allowlist for a caller that renders somewhere tighter than a page
     -- a printed label wants ``{"br"}`` and nothing else. *keep_ids* lets a safe ``id`` through (see
     ``SAFE_ID`` and ``RESERVED_IDS``) so a page can have anchors; only the club website's pages ask for it.
+    *bootstrap_classes* likewise keeps ``BOOTSTRAP_CLASS`` values, so a page can have buttons and columns.
     """
     if text is None:
         return None
@@ -164,7 +177,8 @@ def sanitize_summernote_html(text, allowed_tags=None, keep_ids=False):
             if normalized_attr == "class":
                 # bs4 parses ``class`` as a list; a string value is split the same way.
                 tokens = attr_value if isinstance(attr_value, list) else str(attr_value).split()
-                kept = [token for token in tokens if token in ALLOWED_SUMMERNOTE_CLASSES]
+                kept = [token for token in tokens if token in ALLOWED_SUMMERNOTE_CLASSES or (bootstrap_classes and BOOTSTRAP_CLASS.match(token))
+                ]
                 if kept:
                     tag[attr_name] = kept
                 else:
