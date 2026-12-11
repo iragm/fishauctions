@@ -625,6 +625,9 @@ class EditingOnTheSiteTests(ClubSiteCase):
         page = self.get("/", client=client)
         self.assertContains(page, "data-edit-toggle")
         self.assertContains(page, "Add a page")
+        # Phones get short labels so the tools fit one row; the full name stays for screen readers.
+        self.assertContains(page, 'aria-label="Website settings"')
+        self.assertContains(page, '<span class="site-tool-short" aria-hidden="true">Site</span>')
         url = reverse("club_site_page_inline", kwargs={"slug": self.club.slug, "pk": self.home.pk})
         response = client.post(
             "/a" + url,

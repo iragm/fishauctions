@@ -35,9 +35,9 @@
 <div class="site-tools" id="site-tools" data-dialog-url="{{ dialog_url }}" data-picture-url="{{ picture_url }}">{% csrf_token %}
   <div class="site-wrap">
     {% if inline_url %}<button type="button" class="site-tool" data-edit-toggle>Edit</button><button type="button" class="site-tool site-tool-save" data-edit-save hidden>Save</button><button type="button" class="site-tool" data-edit-cancel hidden>Cancel</button>{% else %}<button type="button" class="site-tool" data-menu-toggle>Arrange</button>{% endif %}
-    {% if page.pk %}<button type="button" class="site-tool" data-dialog="page/{{ page.pk }}/">Page settings</button>{% endif %}
-    <button type="button" class="site-tool" data-dialog="newpage/">Add a page</button>
-    <a class="site-tool" href="{{ settings_url }}">Website settings</a>
+    {% if page.pk %}<button type="button" class="site-tool" data-dialog="page/{{ page.pk }}/" aria-label="Page settings" title="Page settings"><span class="site-tool-long">Page settings</span><span class="site-tool-short" aria-hidden="true">Page</span></button>{% endif %}
+    <button type="button" class="site-tool" data-dialog="newpage/" aria-label="Add a page" title="Add a page"><span class="site-tool-long">Add a page</span><span class="site-tool-short" aria-hidden="true">Add</span></button>
+    <a class="site-tool" href="{{ settings_url }}" aria-label="Website settings" title="Website settings"><span class="site-tool-long">Website settings</span><span class="site-tool-short" aria-hidden="true">Site</span></a>
     {% if club_edit_url %}<a class="site-tool" href="{{ club_edit_url }}" data-short-name-note hidden></a>{% endif %}
     <span class="site-tool-status" data-edit-status role="status"></span>
   </div>
