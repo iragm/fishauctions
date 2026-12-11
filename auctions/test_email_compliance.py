@@ -142,7 +142,11 @@ class DonationRequestNeedsAnAddressTests(TestCase):
         self.club.mailing_address = "PO Box 1, Burlington VT 05401"
         self.club.donation_unsubscribe_link = False
         self.club.save()
-        self.assertEqual(donations.unsubscribe_footer(self.vendor), "")
+        # off only drops it from the club's own-mailbox drafts; mail this site sends keeps both
+        self.assertEqual(donations.unsubscribe_footer(self.vendor, own_mailbox=True), "")
+        footer = donations.unsubscribe_footer(self.vendor)
+        self.assertIn("PO Box 1", footer)
+        self.assertIn(str(self.vendor.unsubscribe_url), footer)
         self.club.mailing_address = ""
         self.club.save()
         with self.assertRaises(donations.MissingMailingAddress):
