@@ -35,7 +35,7 @@
             });
         }, function () {
             // A format this browser can't draw (HEIC in most of them).
-            throw tooLargeError();
+            throw new Error("This browser can't open that photo. Try a JPEG or PNG, or a screenshot of it.");
         });
     }
 
@@ -88,19 +88,43 @@
         return promise;
     }
 
-    // Shrink whatever is picked in *input* when it is too big. *onError* gets the message when it
-    // can't be, and '' whenever a usable file is picked.
+    function unreadableError() {
+        return new Error("We couldn't read that photo from your device. Pick it again, or save it to your device first.");
+    }
+
+    // A picked file copied into memory. A phone's picker can hand over a file that is empty or
+    // vanishes before the form is sent (a cloud photo still downloading, a content:// address the
+    // WebView closes), and the server then sees no file at all. A copy that reads cleanly is
+    // safe to send.
+    function snapshot(file) {
+        if (!file.size) return Promise.reject(unreadableError());
+        if (!file.arrayBuffer) return Promise.resolve(file);
+        return file.arrayBuffer().then(function (buffer) {
+            if (!buffer.byteLength) throw unreadableError();
+            return new File([buffer], file.name, {type: file.type, lastModified: file.lastModified});
+        }, function () {
+            throw unreadableError();
+        });
+    }
+
+    // Shrink whatever is picked in *input* when it is too big, and keep a copy of it that can't
+    // disappear before the form is sent. *onError* gets the message when it can't be, and '' whenever
+    // a usable file is picked.
     function guardInput(input, onError) {
+        var settled = null;
         input.addEventListener('change', function () {
             var file = input.files && input.files[0];
-            if (!file || file.size <= MAX_UPLOAD_BYTES) {
-                if (file) onError('');
+            if (!file || file === settled) {
                 return;
             }
-            whileBusy(input.form, fitForUpload(file)).then(function (small) {
-                setInputFile(input, small);
+            var ready = file.size > MAX_UPLOAD_BYTES ? fitForUpload(file) : snapshot(file);
+            whileBusy(input.form, ready).then(function (usable) {
+                settled = usable;
+                setInputFile(input, usable);
+                onError('');
                 input.dispatchEvent(new Event('change', {bubbles: true}));
             }, function (error) {
+                settled = null;
                 setInputFile(input, null);
                 input.dispatchEvent(new Event('change', {bubbles: true}));
                 onError(error.message);
