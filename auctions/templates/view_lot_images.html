@@ -15,7 +15,7 @@
     webpush.js dereferences the subscribe button on load, so only load it when the button is
     actually rendered -- app users and the app's own WebView never get the button.
     {% endcomment %}
-    {% if push_notifications_possible and can_subscribe_to_webpush %}{% webpush_header %}{% endif %}
+    {% if push_notifications_possible and can_subscribe_to_webpush %}{% include "webpush_guarded_header.html" %}{% endif %}
 {% endblock %}
 {% block extra_css %}
 <link rel="stylesheet" type="text/css" href="{% static 'css/lot.css' %}">

@@ -9,7 +9,7 @@
     webpush.js dereferences the subscribe button on load, so only load it when we're actually
     offering the browser subscription.
     {% endcomment %}
-    {% if form.can_subscribe_to_webpush %}{% webpush_header %}{% endif %}
+    {% if form.can_subscribe_to_webpush %}{% include "webpush_guarded_header.html" %}{% endif %}
 {% endblock %}
 {% block extra_js %}
 <script type='text/javascript'>
