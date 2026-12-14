@@ -711,7 +711,12 @@ class SuperuserIsOrdinaryHereTests(StandardTestCase):
         UserData.objects.update(use_llm_search=True)
 
     def call(self, name, arguments=None):
-        body = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": arguments or {}}}
+        body = {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {"name": name, "arguments": arguments or {}},
+        }
         response = self.client.post(
             self.url,
             data=json.dumps(body),
@@ -803,7 +808,10 @@ class AuctionNotFoundOffersNeighboursTests(StandardTestCase):
         from auctions.models import Auction
 
         hidden = Auction.objects.create(
-            created_by=self.user, title="Hidden Zebra Sale", promote_this_auction=False, is_online=True,
+            created_by=self.user,
+            title="Hidden Zebra Sale",
+            promote_this_auction=False,
+            is_online=True,
             date_start=timezone.now() + datetime.timedelta(days=3),
             date_end=timezone.now() + datetime.timedelta(days=5),
         )

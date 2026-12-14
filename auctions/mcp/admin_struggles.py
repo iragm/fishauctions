@@ -216,9 +216,7 @@ def _next_actions(rows: list[tuple]) -> dict[str, int]:
             events[user_id].append((when, "page", lot_id, None))
     counts: Counter = Counter()
     for lot_id, auction_id, user_id, _stage, when in rows:
-        later = sorted(
-            (e for e in events[user_id] if when < e[0] <= when + NEXT_ACTION_WINDOW), key=lambda e: e[0]
-        )
+        later = sorted((e for e in events[user_id] if when < e[0] <= when + NEXT_ACTION_WINDOW), key=lambda e: e[0])
         # A bid or join elsewhere isn't this cancel's follow-up; a page view of this lot is a reload.
         for _when, kind, event_lot, event_auction in later:
             if kind == "join" and event_auction != auction_id:

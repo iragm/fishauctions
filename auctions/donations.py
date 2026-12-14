@@ -51,6 +51,7 @@ _SCRIPT_STYLE_CLOSE_RE = {
 _DATA_URI_RE = re.compile(r"data:[^\s\"'>]{40,}", re.IGNORECASE)
 _BLANK_LINES_RE = re.compile(r"\n{3,}")
 
+
 def _strip_script_and_style(text):
     """Drop ``<script>``/``<style>`` blocks, contents included.
 
@@ -111,6 +112,7 @@ def sender_address(raw):
 
 
 # --- replies -----------------------------------------------------------------
+
 
 def apply_incoming_status(vendor, status, *, user=None):
     """Move *vendor* to *status* unless pinned. True when changed. "Do not contact" and unsubscribed are

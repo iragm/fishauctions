@@ -449,9 +449,7 @@ class ContactQueueTests(Helpers):
     def test_the_cursor_returns_nothing_twice(self):
         first = self.queue()
         result = self.run_report("read_contact_queue")
-        again = self.run_report(
-            "read_contact_queue", {"since": result["next_since"], "seen": result["next_seen"]}
-        )
+        again = self.run_report("read_contact_queue", {"since": result["next_since"], "seen": result["next_seen"]})
         self.assertEqual(again["messages"], [])
         second = self.queue(message="later")
         later = self.run_report("read_contact_queue", {"since": result["next_since"], "seen": str(first.pk)})

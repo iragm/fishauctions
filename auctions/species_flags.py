@@ -133,7 +133,7 @@ def can_switch(lot, user) -> bool:
 
 
 def switch(request, lot) -> dict:
-    """"Not this?": put :func:`second_choice` on the lot, through the same code as "Fix", which records the
+    """ "Not this?": put :func:`second_choice` on the lot, through the same code as "Fix", which records the
     lot's :class:`~auctions.models.SpeciesNameVote`. The lot is then stamped reviewed, so it is offered once."""
     from auctions.models import Lot
     from auctions.palette_actions import _error

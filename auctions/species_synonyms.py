@@ -71,9 +71,7 @@ def import_fishbase_synonyms(rows, source="fishbase", today=None):
     :func:`renamed_duplicates`). Re-runs touch nothing already stored. Returns ``(added, renamed)``.
     """
     today = today or timezone.localdate()
-    by_code = {
-        species.speccode: species for species in Species.objects.filter(source=source, speccode__isnull=False)
-    }
+    by_code = {species.speccode: species for species in Species.objects.filter(source=source, speccode__isnull=False)}
     live = {}
     for pk, name in Species.objects.filter(variety="", is_hybrid=False).values_list("pk", "scientific_name"):
         live.setdefault(normalize_species_name(name), set()).add(pk)

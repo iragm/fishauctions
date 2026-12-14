@@ -1092,8 +1092,10 @@ def read_contact_queue(request, params: dict[str, Any]) -> dict[str, Any]:
         )
     limit = max(1, min(_int(params, "limit", 50) or 50, 200))
     seen = _ids(str(params.get("seen") or ""))
-    rows = ContactMessage.objects.filter(handled=False, createdon__gte=since).exclude(pk__in=seen).order_by(
-        "createdon", "pk"
+    rows = (
+        ContactMessage.objects.filter(handled=False, createdon__gte=since)
+        .exclude(pk__in=seen)
+        .order_by("createdon", "pk")
     )
     found = list(rows[: limit + 1])
     more = len(found) > limit

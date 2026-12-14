@@ -313,7 +313,9 @@ class AbandonedBidTests(StandardTestCase):
         Lot.objects.filter(pk=self.lot.pk).update(
             date_end=timezone.now() + datetime.timedelta(days=1),
             date_posted=timezone.now() - datetime.timedelta(days=1),
-            active=True, winner=None, winning_price=None
+            active=True,
+            winner=None,
+            winning_price=None,
         )
         self.client.force_login(self.userB)
         response = self.client.get(self.lot.get_absolute_url())

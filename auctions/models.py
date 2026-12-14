@@ -4189,9 +4189,11 @@ class Species(models.Model):
                 synonym.save()
                 carried.add(synonym.name_normalized)
         lost_name = normalize_species_name(duplicate.scientific_name)
-        if lost_name and not duplicate.variety and lost_name not in carried | {
-            normalize_species_name(self.scientific_name)
-        }:
+        if (
+            lost_name
+            and not duplicate.variety
+            and lost_name not in carried | {normalize_species_name(self.scientific_name)}
+        ):
             SpeciesSynonym.objects.create(species=self, name=duplicate.scientific_name, source="admin")
         # Cache rows follow the species, minus collisions (search_text is unique).
         kept_texts = set(SpeciesSearchCache.objects.filter(species=self).values_list("search_text", flat=True))

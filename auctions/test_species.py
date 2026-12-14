@@ -5324,9 +5324,7 @@ class SpeciesNeedsAPersonTests(StandardTestCase):
         self.assertNotIn("Black neon tetra", self.names())
         self.client.post(self.url + "not-a-species/", {"lot_name": "Heater"})
         self.assertNotIn("Heater", self.names())
-        self.assertTrue(
-            SpeciesSearchCache.objects.filter(search_text="heater", species=None, source="user").exists()
-        )
+        self.assertTrue(SpeciesSearchCache.objects.filter(search_text="heater", species=None, source="user").exists())
 
     def test_the_buttons_are_for_superusers(self):
         self.client.logout()

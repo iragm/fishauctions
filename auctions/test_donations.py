@@ -996,7 +996,6 @@ class DonationSkillTests(DonationTestMixin, TestCase):
             self.assertTrue(palette_actions.get_action(skill).mcp_only, skill)
 
 
-
 @isolated_cache("donations")
 @override_settings(**ROUTING_SETTINGS)
 class WebformVendorTests(DonationTestMixin, TestCase):

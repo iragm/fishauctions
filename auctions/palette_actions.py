@@ -282,9 +282,7 @@ def _closest_auctions(user, hint: str) -> str:
         title, slug = candidate
         title = (title or "").lower()
         slug_words = re.sub(r"[_-]+", " ", slug or "").lower()
-        score = max(
-            SequenceMatcher(None, wanted, title).ratio(), SequenceMatcher(None, wanted, slug_words).ratio()
-        )
+        score = max(SequenceMatcher(None, wanted, title).ratio(), SequenceMatcher(None, wanted, slug_words).ratio())
         words = set(re.findall(r"\w+", wanted)) - _GENERIC_HINTS
         if words and words & set(re.findall(r"\w+", f"{title} {slug_words}")):
             score += 0.5
@@ -18539,7 +18537,7 @@ NOT_A_SKILL: dict[str, str] = {
     ),
     "LotSpeciesFlagView": (
         "A reader saying the fish in a lot's photos isn't the species named under it, and the seller's "
-        "answer on that page (Fix, Label correct, and \"Not this?\", the matcher's other close candidate). "
+        'answer on that page (Fix, Label correct, and "Not this?", the matcher\'s other close candidate). '
         "Judging it means looking at the photos; the seller's fix is the same code as set_lot_species, "
         "and superusers read the flags with species_flags on the admin endpoint."
     ),

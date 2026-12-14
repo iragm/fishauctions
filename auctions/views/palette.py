@@ -327,7 +327,6 @@ class CommandPaletteReportView(View):
 
     def post(self, request, *args, **kwargs):
         from auctions import palette_assist
-        from auctions.mcp.auth import ordinary_user
 
         try:
             data = json.loads((request.body or b"").decode("utf-8") or "{}")
@@ -479,7 +478,6 @@ class CommandPaletteAnalyticsView(AdminOnlyViewMixin, TemplateView):
 
     def get_context_data(self, **kwargs):
         from auctions import palette_assist
-        from auctions.mcp.auth import ordinary_user
 
         context = super().get_context_data(**kwargs)
         base = CommandPaletteSearch.objects.exclude(search="")

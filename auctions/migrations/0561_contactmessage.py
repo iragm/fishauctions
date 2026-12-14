@@ -4,24 +4,23 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
-
     dependencies = [
-        ('auctions', '0560_club_donation_sponsors_embed'),
+        ("auctions", "0560_club_donation_sponsors_embed"),
     ]
 
     operations = [
         migrations.CreateModel(
-            name='ContactMessage',
+            name="ContactMessage",
             fields=[
-                ('id', models.AutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
-                ('name', models.CharField(max_length=100)),
-                ('email', models.EmailField(max_length=254)),
-                ('message', models.TextField(max_length=5000)),
-                ('createdon', models.DateTimeField(auto_now_add=True, db_index=True)),
-                ('handled', models.BooleanField(db_index=True, default=False)),
+                ("id", models.AutoField(auto_created=True, primary_key=True, serialize=False, verbose_name="ID")),
+                ("name", models.CharField(max_length=100)),
+                ("email", models.EmailField(max_length=254)),
+                ("message", models.TextField(max_length=5000)),
+                ("createdon", models.DateTimeField(auto_now_add=True, db_index=True)),
+                ("handled", models.BooleanField(db_index=True, default=False)),
             ],
             options={
-                'ordering': ['createdon', 'pk'],
+                "ordering": ["createdon", "pk"],
             },
         ),
     ]

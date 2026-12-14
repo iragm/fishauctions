@@ -248,11 +248,8 @@ class SupportFormDeliveryTests(TestCase):
         self.assertTrue(ContactMessage.objects.filter(email="other@example.org").exists())
 
     def test_a_lookalike_domain_is_not_blocked(self):
-        from post_office.models import Email
 
-        from auctions.models import BlockedEmailDomain
-
-        from auctions.models import ContactMessage
+        from auctions.models import BlockedEmailDomain, ContactMessage
 
         BlockedEmailDomain.objects.create(domain="spam.example")
         self.client.post(self.url, {**self.body, "email": "bob@notspam.example"})
