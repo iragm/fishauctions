@@ -1302,9 +1302,10 @@ class SignInEmailFieldTests(TestCase):
         self.assertContains(response, 'aria-label="Email"')
         self.assertNotContains(response, '<label for="id_email"')
 
-    def test_signup_keeps_the_email_label(self):
+    def test_signup_is_the_same_box(self):
         response = self.client.get(reverse("account_signup"))
-        self.assertNotContains(response, 'placeholder="you@example.com"')
+        self.assertContains(response, 'placeholder="you@example.com"')
+        self.assertNotContains(response, '<label for="id_email"')
 
 
 class SiteWebmanifestTests(TestCase):

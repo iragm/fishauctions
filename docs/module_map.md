@@ -184,7 +184,7 @@ this only quotes its opening sentence.
 - **`form_friction.py`** (177 lines)
   The view mixin that writes :class:`auctions.friction_models.FormFailure` rows.
   `error_codes`, `abandon_token`, `read_abandon_token`, `record_form_failure`, `FormFrictionMixin`
-- **`forms.py`** (6774 lines)
+- **`forms.py`** (6790 lines)
   Every form on the site.
 - **`free_text_usage.py`** (212 lines)
   What clubs type into invoice adjustment notes and custom lot fields, grouped by common terms.
@@ -223,7 +223,7 @@ this only quotes its opening sentence.
 - **`log_context.py`** (111 lines)
   Who a log line was written for: a short request id and user pk, or the Celery task, on every record.
   `current`, `ContextFilter`, `set_user`, `RequestContextMiddleware`, `UserContextMiddleware`, `connect_celery`
-- **`login_code.py`** (697 lines)
+- **`login_code.py`** (698 lines)
   Sign in with an emailed code: no password, no username, and the code is the verification.
 - **`logistics.py`** (375 lines)
   After an online auction: who comes to which pickup, and how far along the club is.
@@ -299,6 +299,9 @@ this only quotes its opening sentence.
 - **`session_store.py`** (54 lines)
   ``cached_db`` sessions that fall back to the database on a Redis stall and leave Redis after two weeks idle.
   `SessionStore`
+- **`sign_in_forms.py`** (106 lines)
+  The sign-in system's fields: what each box is called and what a browser may fill in or remember.
+  `email_box`, `password_box`, `SignInLoginForm`, `SignInConfirmCodeForm`, `SignInChangePasswordForm`, `SignInSetPasswordForm`, `SignInResetPasswordKeyForm`, `SignInAddEmailForm`
 - **`signals.py`** (1185 lines)
   Signal handlers for the auctions app.
 - **`site_checks.py`** (259 lines)
@@ -564,7 +567,7 @@ this only quotes its opening sentence.
   `FreeTextUsageTests`
 - **`test_help.py`** (1093 lines)
   The help guides: that they cover every page and rule, that they are public, and that they talk about your auction.
-- **`test_helpers.py`** (1401 lines)
+- **`test_helpers.py`** (1402 lines)
   Tests for helper functions, model utilities, template tags and context processors.
   `HelperFunctionsTestCase`, `ModelUtilityFunctionsTestCase`, `FormsUtilityTestCase`, `TemplateTagsTestCase`, `ContextProcessorsTestCase`, `FooterIconTests`, `SignInEmailFieldTests`, `SiteWebmanifestTests`, `GoogleLoginTemplateVisibilityTests`, `AdminSetupChecklistViewTests`
 - **`test_history_tools.py`** (108 lines)
@@ -793,6 +796,9 @@ this only quotes its opening sentence.
 - **`test_security.py`** (616 lines)
   Tests that AuctionTOS and user data are protected: unauthenticated and non-admin users can't reach
   `AuctionTOSSecurityTestCase`, `LotOrderCookieTestCase`, `AttachmentFilenameTestCase`, `ExportFilenameTestCase`, `CsvCellTestCase`, `ContentSecurityPolicyTestCase`, `ClientIpTestCase`, `TableCellMarkupTests`, `SummernoteSanitizerTests`
+- **`test_sign_in_forms.py`** (78 lines)
+  What each sign-in box tells a browser to fill in or remember (auctions/sign_in_forms.py).
+  `inputs`, `SignInAutocompleteTests`
 - **`test_signup_links.py`** (177 lines)
   Sign-in links, the one-tap claim on an invoice, and the shortcuts on the selling, buying, lots and new-lot pages.
   `SocialButtonNextTests`, `InvoiceClaimTests`, `SellingAddLotTests`, `EndedAuctionLinksCurrentTests`, `NewLotJoinsSilentlyTests`
@@ -1218,8 +1224,8 @@ The site's Model Context Protocol server, and the tool catalogue behind it.
 - **`seo_tags.py`** (58 lines)
   Template tags for what a search engine or a link preview reads: absolute URLs, a plain-text excerpt,
   `absolute_uri`, `plain_excerpt`, `auction_summary`, `auction_json_ld`, `club_json_ld`
-- **`sign_in_tags.py`** (28 lines)
-  The email box on the one sign-in page (``account/partials/sign_in_choices.html``).
+- **`sign_in_tags.py`** (27 lines)
+  The email box in ``account/partials/sign_in_choices.html``, on the sign-in and sign-up pages alike.
   `login_code_form`
 - **`species_tags.py`** (11 lines)
   `fishbase_citation`
@@ -1366,7 +1372,7 @@ This will make sure the app is always imported when
 - **`retired_models.py`** (23 lines)
   OpenAI's retired model ids and the replacements it names, so a .env naming an old model keeps working.
   `current_openai_model`
-- **`settings.py`** (1361 lines)
+- **`settings.py`** (1367 lines)
   Django settings for fishauctions. Reads .env; variables are documented in .env.example.
 - **`static_storage.py`** (52 lines)
   Content-hashed names for `/static/`, tolerant of the two things that would break a deploy.

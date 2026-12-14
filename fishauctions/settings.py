@@ -427,6 +427,12 @@ ACCOUNT_FORMS = {
     "signup": "auctions.forms.CustomSignupForm",
     "reset_password": "auctions.forms.CustomResetPasswordForm",
     "request_login_code": "auctions.login_code.CustomRequestLoginCodeForm",
+    "login": "auctions.sign_in_forms.SignInLoginForm",
+    "confirm_login_code": "auctions.sign_in_forms.SignInConfirmCodeForm",
+    "change_password": "auctions.sign_in_forms.SignInChangePasswordForm",
+    "set_password": "auctions.sign_in_forms.SignInSetPasswordForm",
+    "reset_password_from_key": "auctions.sign_in_forms.SignInResetPasswordKeyForm",
+    "add_email": "auctions.sign_in_forms.SignInAddEmailForm",
 }
 # Sign in with an emailed code, including for an address with no account yet: see auctions/login_code.py.
 # The code proves the inbox, so it satisfies the mandatory verification below. Three tries make a

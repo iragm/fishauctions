@@ -521,8 +521,9 @@ class CustomRequestLoginCodeForm(RequestLoginCodeForm):
 
         if not recaptcha_is_configured():
             self.fields.pop("captcha", None)
-        self.fields["email"].label = "Email"
-        self.fields["email"].widget.attrs.update({"autocomplete": "email", "placeholder": ""})
+        from auctions.sign_in_forms import email_box
+
+        email_box(self.fields["email"])
 
     def clean_email(self):
         email = super().clean_email()
