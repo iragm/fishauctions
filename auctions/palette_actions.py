@@ -66,6 +66,7 @@ from .services import (
     lot_add_block,
     promoting_makes_it_the_clubs_current_auction,
     recalculate_seller_invoice,
+    same_name_hint,
     save_new_lot,
     undo_check_in_auctiontos,
     user_can_clone_lot,
@@ -1011,6 +1012,8 @@ def _create_one_lot(request, auction, tos, for_self, params: dict[str, Any]) -> 
     if reference_link:
         # Not a QuickAddLot field, so set on the instance.
         lot.reference_link = reference_link
+    # Before the save, so the lot isn't its own duplicate. A hint in the result, never a block.
+    same_name = same_name_hint(auction, tos, lot.lot_name)
     save_new_lot(lot, auction=auction, tos=tos, added_by=user)
     copied_images = copy_lot_images(previous, lot) if previous else []
     auction.create_history(
@@ -1034,6 +1037,8 @@ def _create_one_lot(request, auction, tos, for_self, params: dict[str, Any]) -> 
             ),
         }
         summary += f" Reused the {what} from the last one {whose}."
+    if same_name:
+        summary += f" {same_name}"
     return _ok(
         summary,
         # lot_id for tools; lot_number is what a person reads (answering only lot_id once told
@@ -1041,6 +1046,7 @@ def _create_one_lot(request, auction, tos, for_self, params: dict[str, Any]) -> 
         lot_id=lot.pk,
         **_lot_echo(lot),
         **({"reused_a_previous_lot": reused} if reused else {}),
+        **({"hint": same_name} if same_name else {}),
         followups=[
             {"label": "View this lot", "url": lot.lot_link},
             *([_lot_label_followup(lot)] if lot.label_can_be_printed else []),

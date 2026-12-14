@@ -1032,6 +1032,28 @@ def lot_add_block(auction, tos, is_admin, *, bulk=True):
     return None
 
 
+def _lot_name_key(name):
+    """A lot name as people would call it the same: case, spacing and punctuation ignored."""
+    return " ".join(re.sub(r"[\W_]+", " ", str(name or "")).casefold().split())
+
+
+def same_name_hint(auction, tos, lot_name, exclude_pk=None):
+    """One short line when ``tos`` already has a lot of the same (normalised) name in ``auction``, else "".
+
+    Only a hint: people add two of the same thing on purpose, so callers show it and never block.
+    """
+    key = _lot_name_key(lot_name)
+    if not key or not tos:
+        return ""
+    from .models import Lot
+
+    names = Lot.objects.filter(auction=auction, auctiontos_seller=tos, is_deleted=False).exclude(pk=exclude_pk)
+    for existing in names.values_list("lot_name", flat=True):
+        if _lot_name_key(existing) == key:
+            return f"You already have a lot called {str(lot_name).strip()} here."
+    return ""
+
+
 def save_new_lot(lot, *, auction, tos, added_by):
     """Attach a new lot to seller and auction and save it. The caller recalculates the seller's invoice
     (bulk add does it once per batch).
