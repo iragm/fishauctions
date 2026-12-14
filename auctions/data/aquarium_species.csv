@@ -19,6 +19,9 @@
 # name and the common names, leave family/order/kind/habitat blank, and the loader attaches the
 # names to the existing species without creating a second copy of it or touching its taxonomy.
 #
+# The optional last column, formerly, holds old scientific names, pipe-separated, that science renamed this
+# species from. They match forever and show as "formerly ..." for two years from the day they are first loaded.
+#
 # Rules for adding a row:
 #   * scientific_name is the currently accepted binomial.  A genus on its own is allowed when the
 #     trade genuinely sells at that rank (Bucephalandra, Tylomelania) -- leave the epithet off.
@@ -29,7 +32,7 @@
 #     "Bristlenose" is the example to keep in mind: everyone sells one, nobody agrees which
 #     Ancistrus it is, and so it is deliberately not in this file.
 #
-scientific_name,variety,common_names,family,order,kind,habitat
+scientific_name,variety,common_names,family,order,kind,habitat,formerly
 #
 # ---------------------------------------------------------------- plants: rosettes and stems ---
 Anubias barteri,,anubias|anubias barteri|broad leaf anubias,Araceae,Alismatales,plant,fresh

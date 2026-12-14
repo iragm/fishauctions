@@ -71,6 +71,7 @@ class SpeciesAutocomplete(LoginRequiredMixin, autocomplete.Select2QuerySetView):
                 | Q(common_name__icontains=self.q)
                 | Q(variety__icontains=self.q)
                 | Q(common_names__name_normalized__icontains=normalize_species_name(self.q))
+                | Q(synonyms__name_normalized__icontains=normalize_species_name(self.q))
             ).distinct()
         # Suggestions' ordering: freshwater and in-trade first (species_matching._rank).
         return queryset.order_by("-freshwater", "trade_rank", "scientific_name")
@@ -78,7 +79,7 @@ class SpeciesAutocomplete(LoginRequiredMixin, autocomplete.Select2QuerySetView):
     def get_result_label(self, result):
         # Plain text: none of the select2 boxes on this endpoint set data-html, so select2 escapes it
         # itself, and an escaped label showed "Hybrid &#x27;Tibee&#x27;".
-        return result.label
+        return result.label_with_formerly
 
 
 class SpeciesGapsView(AdminOnlyViewMixin, TemplateView):
@@ -509,6 +510,7 @@ class SpeciesDetailView(DetailView):
                 "page_title": title,
                 "meta_description": description,
                 "other_names": names[:8],
+                "formerly": species.formerly_line,
                 "habitat": habitat,
                 "varieties": species_stats.varieties_with_lots(species),
                 "fishbase_url": (

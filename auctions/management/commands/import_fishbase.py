@@ -6,9 +6,13 @@
     manage.py import_fishbase --databases slb # opt in to SeaLifeBase
     manage.py import_fishbase --purge slb     # delete rows from a source nothing points at
 
-Reads ``species.parquet``, ``comnames.parquet`` and ``families.parquet`` (joined on SpecCode and
+Reads ``species.parquet``, ``comnames.parquet``, ``families.parquet`` and ``synonyms.parquet`` (joined on SpecCode and
 FamCode; :mod:`auctions.fishbase` says why the version is pinned). Known misspellings are dropped,
 and rows are matched on (source, SpecCode) so a re-run updates in place.
+
+Old scientific names: ``synonyms.parquet`` rows with ``Status == "synonym"`` become
+:class:`~auctions.models.SpeciesSynonym`, and a species whose genus or epithet FishBase changed in place keeps its
+old name the same way (:mod:`auctions.species_synonyms`).
 
 Two idempotent passes follow, and can be run alone (``--only-categories``, ``--only-curated``): the
 curated aquarium list (:mod:`auctions.aquarium_species`) and categories
@@ -27,8 +31,9 @@ import httpx
 from django.core.management.base import BaseCommand
 from django.db import transaction
 from django.db.models import Count
+from django.utils import timezone
 
-from auctions import aquarium_species
+from auctions import aquarium_species, species_synonyms
 from auctions.fishbase import DATABASES, DEFAULT_DATABASES, FISHBASE_VERSION, available_versions, parquet_url
 from auctions.models import Lot, Species, SpeciesCommonName, normalize_species_name
 from auctions.species_categories import assign_categories
@@ -168,12 +173,18 @@ class Command(BaseCommand):
             common_rows = self._common_name_rows(comnames_table, languages, set(species_rows))
             self.stdout.write(f"  {sum(len(names) for names in common_rows.values())} common names")
 
+            synonyms = self._synonyms(parquet, version, database) if database == "fb" else []
+            self.stdout.write(f"  {len(synonyms)} old scientific names")
+
             if options["dry_run"]:
                 self.stdout.write(self.style.WARNING("Dry run — nothing written."))
                 self._report_sample(species_rows, common_rows)
                 continue
 
             created, updated = self._save(species_rows, common_rows, DATABASES[database])
+            if synonyms:
+                added, renamed = species_synonyms.import_fishbase_synonyms(synonyms)
+                self.stdout.write(f"  {added} old names added, {renamed} of them names a species row still carries")
             total_created += created
             total_updated += updated
         if options["dry_run"]:
@@ -358,6 +369,18 @@ class Command(BaseCommand):
         self.stdout.write(f"  {len(rows)} families")
         return rows
 
+    def _synonyms(self, parquet, version, database):
+        """``[(speccode, "Genus species")]`` of old names; a snapshot without the table has none."""
+        try:
+            table = self._read(parquet, "synonyms", version, database)
+        except httpx.HTTPError:
+            self.stdout.write(self.style.WARNING("  no synonyms table in this snapshot; old names not recorded"))
+            return []
+        columns = ("SpecCode", "SynGenus", "SynSpecies", "Status", "TaxonLevel", "Misspelling")
+        data = {name: self._column(table, name) for name in columns}
+        rows = [dict(zip(columns, values, strict=True)) for values in zip(*data.values(), strict=True)]
+        return species_synonyms.synonym_rows(rows)
+
     def _species_rows(self, table, source, families=None, limit=0):
         """``{speccode: {...field values...}}`` for every usable species row."""
         families = families or {}
@@ -451,6 +474,7 @@ class Command(BaseCommand):
                 created += 1
                 continue
             changed = False
+            old_name = species.scientific_name
             for field, value in fields.items():
                 if getattr(species, field) != value:
                     setattr(species, field, value)
@@ -459,6 +483,9 @@ class Command(BaseCommand):
                 # Not bulk_update: save() rebuilds scientific_name from genus and species.
                 species.save()
                 updated += 1
+                if old_name and old_name != species.scientific_name and not species.variety:
+                    # FishBase renamed it in place: keep the old name for matching, and show it for a while.
+                    species_synonyms.record(species, old_name, "fishbase", renamed_on=timezone.localdate())
         for index in range(0, len(to_create), BATCH_SIZE):
             batch = to_create[index : index + BATCH_SIZE]
             for species in batch:

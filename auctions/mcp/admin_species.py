@@ -19,7 +19,7 @@ from typing import Any
 from django.core.exceptions import PermissionDenied
 from django.db.models import F
 
-from auctions import palette_actions, species_admin
+from auctions import palette_actions, species_admin, species_synonyms
 from auctions.palette_actions import DANGER_CONFIRM, DANGER_SAFE, Action, _error, _int, _need, _ok, _str
 
 untrusted_short = palette_actions.untrusted_short
@@ -33,6 +33,7 @@ SECTIONS = {
     "not_a_species": "lot names remembered as no species, or identified but missing from the list",
     "retired": "pairings retired because lots kept taking them off",
     "duplicates": "pairs of species flagged as possibly the same",
+    "renamed": "species whose scientific name science has made a synonym of another species: merge candidates",
 }
 
 #: Names one ``backfill_species`` step may name: what fits on one approval and in one request.
@@ -215,6 +216,24 @@ def _duplicates(limit, offset):
     ], None
 
 
+def _renamed(limit, offset):
+    """Species still listed under an old name of another species, with that species. Reads only."""
+    rows = species_synonyms.renamed_duplicates()
+    total = rows.count()
+    out = []
+    for species in rows.select_related("category")[offset : offset + limit]:
+        for current, synonym in species_synonyms.current_species(species)[:1]:
+            out.append(
+                {
+                    "species": {**_echo(species), "lots": species.lots},
+                    "now_called": _echo(current),
+                    "renamed_on": synonym.renamed_on.isoformat() if synonym.renamed_on else None,
+                    "source": synonym.source,
+                }
+            )
+    return out, total
+
+
 def _summary() -> dict[str, Any]:
     from auctions.models import Species, SpeciesNameRejection, SpeciesSearchCache
 
@@ -236,6 +255,7 @@ def _summary() -> dict[str, Any]:
         "missing_from_the_list": cache.filter(species__isnull=True).exclude(scientific_name="").count(),
         "retired": SpeciesNameRejection.objects.count(),
         "duplicate_pairs": len(species_admin.duplicate_pairs(limit=1000)),
+        "renamed_duplicates": species_synonyms.renamed_duplicates().count(),
         "backlog_by_verdict": species_admin.backlog(),
     }
 
@@ -270,6 +290,7 @@ def species_dashboard(request, params: dict[str, Any]) -> dict[str, Any]:
         "not_a_species": _not_a_species,
         "retired": _retired,
         "duplicates": _duplicates,
+        "renamed": _renamed,
     }[section](limit, offset)
     result = {"section": section, "rows": rows}
     if total is not None:
@@ -489,7 +510,12 @@ def find_species(request, params: dict[str, Any]) -> dict[str, Any]:
     if len(text) < 3:
         return _need("Which species? Give at least three letters of a scientific or common name.")
     words = text.split()
-    match = Q(scientific_name__icontains=text) | Q(common_name__icontains=text) | Q(common_names__name__icontains=text)
+    match = (
+        Q(scientific_name__icontains=text)
+        | Q(common_name__icontains=text)
+        | Q(common_names__name__icontains=text)
+        | Q(synonyms__name__icontains=text)
+    )
     if len(words) > 1:
         # "Gymnocorys ternetzi": the epithet within a genus that starts the same way.
         match |= Q(genus__istartswith=words[0][:4], species__iexact=words[1])
