@@ -57,35 +57,29 @@ view or service it goes through. This file keeps only choices that look like mis
 
 ## Donation vendors
 
-- **Nothing rations sending, and the page can't send.** The donation page is a spreadsheet (Add vendor,
-  Import CSV, edit); only an agent over `/mcp/` writes and sends the mail, as the club's staff. Adding
-  a row sends nothing.
-- **Mail in somebody's own mailbox is recorded, never rationed.** `record_donation_email` files a
-  message an assistant read through the caller's own mail connector (Gmail's, say), either way, as
+- **This site sends no donation email, and the page can't send.** The donation page is a spreadsheet (Add vendor,
+  Import CSV, edit, a copy button beside each address). An agent over `/mcp/` writes and sends the mail from
+  the user's own mailbox, through their email connector, and the tools only record it. Adding a row sends
+  nothing, and nothing rations recording.
+- **Mail in somebody's own mailbox is recorded.** `record_donation_email` files a message an assistant
+  sent or read through the caller's own mail connector (Gmail's, say), either way, as
   `CHANNEL_OWN_EMAIL`. It is filed days late and in any order, so the
   message's own date decides what it does — only the newest message moves `last_contact` and the
   follow-up clock, only the newest reply moves the status — and its `message_id` is that mailbox's
-  own id, recorded once per vendor, which is what makes going over a mailbox twice harmless. That id
-  is no Message-ID, so `_thread_headers` never threads onto one. Mail from this site's own addresses
-  (`came_through_this_site`: the relay's forwards, the vendor aliases) is refused, because a club
-  that also forwards replies would otherwise get each one twice, and its contact and auction forwards
-  aren't donation mail. The rest of the mailbox is the prompt's to leave alone: nothing here can tell
-  a vendor's receipt from their reply. `describe_donation_vendor` hands the
-  caller `email_footer`, `unsubscribe_footer`'s own text (empty when the club turned the link off),
+  own id, recorded once per vendor, which is what makes going over a mailbox twice harmless. Mail from
+  this site's own addresses (`came_through_this_site`: the relay's forwards) is refused, because its
+  contact and auction forwards aren't donation mail. The rest of the mailbox is the prompt's to leave
+  alone: nothing here can tell a vendor's receipt from their reply. `describe_donation_vendor` hands the
+  caller `email_footer`, `unsubscribe_footer`'s own text (empty when the club turned the link off; that
+  setting only changes the text the agent is given),
   and the club's mailing address and tax ID with an instruction to put them only in the first email.
-- `contact_donation_vendor` takes a subject and body the **caller** wrote, which is the only part
-  this site was writing for itself before. Everything else is still the server's and cannot be
-  argued out of it: the unsubscribe link (a club setting, on by default), the per-vendor reply address
-  that lands the answer back on the row, the follow-up clock, the history line. It is `destructive`
-  — email to a stranger in the club's name.
 - `update_donation_vendor` reaches `received` and `do_not_contact`, which are exactly the two
-  statuses `DonationVendor.LLM_ASSIGNABLE_STATUSES` withholds from the reply summarizer. Somebody
+  statuses `DonationVendor.LLM_ASSIGNABLE_STATUSES` withholds from a reply's status. Somebody
   has to have the thing in their hands. An unsubscribed vendor's status and email are refused rather
   than silently kept: the form disables both fields, so saving would report a change that never
   happened.
 - `describe_donation_vendor` returns the thread with **their** words fenced and the club's own not,
-  and strips our appended footer off both — it is added on the way out and is not part of what
-  anybody said.
+  and strips the unsubscribe footer off both — it is not part of what anybody said.
 - **A vendor whose form is on their own site is reached by a person, and this site holds the answers.**
   `DonationVendor.contact_method` is `email` / `webform` / `phone` / `in_person`, and
   `can_be_contacted` is per method: a webform vendor needs `contact_url`, not an email address. An
@@ -96,17 +90,14 @@ view or service it goes through. This file keeps only choices that look like mis
   Blank answers are dropped — a form field nobody filled in reads as answered. Editing it needs
   `permission_edit_club`, because it lives on the donation settings page with the rest of the club's
   own details, not on the vendor list.
-- **The address a form is given is the vendor's own alias, not a member's.** `resolve_donation_alias`
-  never looks at `vendor.email`, so a webform vendor with no address still receives — and
-  `donations.adopt_replying_address` then stores whoever answered and flips them to `email`, so the
-  next request threads and carries an unsubscribe link. Refused for a machine
-  (`is_a_no_reply_address` — a form's own "thanks for your submission" would otherwise become the
-  vendor's address), for an address another vendor of the club holds (the uniqueness rule
-  `DonationVendorForm.clean_email` applies and this path has no form to apply it), and only the first
-  address is taken. The unsubscribe floor still applies to the address just learned.
-- `record_donation_contact` records a request made off-site (their form, phone or counter). `contact_donation_vendor`
-  refuses an off-site vendor and names it, with their form's address alongside; each points at the
-  other, because the model reaches for the nearest tool it has.
+- **A vendor who answers a form's address becomes an email vendor.** `donations.adopt_replying_address`
+  stores whoever answered and flips them to `email`. Refused for a machine (`is_a_no_reply_address` — a
+  form's own "thanks for your submission" would otherwise become the vendor's address), for an address
+  another vendor of the club holds (the uniqueness rule `DonationVendorForm.clean_email` applies and this
+  path has no form to apply it), and only the first address is taken. The unsubscribe floor still applies
+  to the address just learned.
+- `record_donation_contact` records a request made off-site (their form, phone or counter); for an email
+  vendor it points at `record_donation_email`, because the model reaches for the nearest tool it has.
 - The word **donation** is in `palette_assist._TOO_GENERAL`. Every lot has a donation flag, so
   "sell the java fern as a donation" is floor work, but this desk took the word to `/mcp/` and
   `asks_for_something_removed` then took `set_lot_winner` away mid-auction. **vendor** is the word

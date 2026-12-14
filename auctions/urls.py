@@ -1415,11 +1415,6 @@ urlpatterns = [
         name="api_club_species_common_names",
     ),
     path("api/v1/email-routing/resolve/", views.InboundEmailRoutingView.as_view(), name="inbound_email_routing"),
-    path(
-        "api/v1/email-routing/donation/",
-        donation_views.InboundDonationEmailView.as_view(),
-        name="inbound_donation_email",
-    ),
     # Donation tracking. The unsubscribe link goes to people with no account here, so it sits
     # outside the clubs/<slug>/ admin block, keyed on an unguessable uuid.
     path(

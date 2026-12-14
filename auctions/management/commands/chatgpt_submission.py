@@ -76,7 +76,6 @@ _REACHES = {
     "retract_announcement": "the Discord post and the club website entry it had already published",
     "send_membership_card": "an email to the address on that membership",
     "resend_member_card": "an email to the club member's own address",
-    "contact_donation_vendor": "an email to an outside business, at an address this site does not own",
     "add_club_event": "the club's Discord server and the Google Calendar it is connected to",
     "update_club_event": "the club's Discord server and the Google Calendar it is connected to",
     "request_volunteers": "push notifications to the phones of everyone at that auction",
@@ -176,7 +175,6 @@ _DESTROYS = {
     ),
     "cancel_volunteer_request": "It cancels a request for help and withdraws the notification sent with it.",
     "undo_last": "It reverses the user's previous change, overwriting whatever that change had set.",
-    "contact_donation_vendor": "It sends an email to an outside business, which cannot be recalled once sent.",
     "undo_sale": "It clears the recorded winner and selling price of a lot.",
     "remove_lot": (
         "It deletes a lot from its auction, or deactivates a lot that is in no auction, which also "

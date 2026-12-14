@@ -1,12 +1,12 @@
 {% load help_tags %}
 {% comment %}See HELP.md for the voice. Everything a club says to its members, and where their replies go: the club's own addresses, membership emails, announcements, Mailchimp and Brevo, and Discord.{% endcomment %}
 <p>Your club can talk to its members four ways here: automatic membership emails, announcements, a mailing list in Mailchimp or Brevo, and your Discord server.</p>
-{% if help.club and help.is_club_admin and not help.club.can_send_email %}{% helptip "envelope-exclamation" %}Membership and donation emails wait until {{ help.club.name }} has a {% ui "Mailing address" %} in its {% page "club_edit" "General" %} settings. The law wants one on every email a club sends.{% endhelptip %}{% endif %}
+{% if help.club and help.is_club_admin and not help.club.can_send_email %}{% helptip "envelope-exclamation" %}Membership emails wait until {{ help.club.name }} has a {% ui "Mailing address" %} in its {% page "club_edit" "General" %} settings. The law wants one on every email a club sends.{% endhelptip %}{% endif %}
 
 <h2 class="h5 mt-4" id="addresses">Where replies go</h2>
 <p>Emails about your club's auctions and memberships come from the club's own addresses on this site. They never change, however often your officers do. {% page "club_email_settings" "Emails" %}, under {% page "club_setup" "Setup" %}, lists them, and says who each one reaches.</p>
 {% if help.club and help.is_club_admin and help.club.auction_sender_email %}{% helptip %}{{ help.club.name }}'s addresses are {{ help.club.auction_sender_email }} and {{ help.club.contact_sender_email }}.{% endhelptip %}{% endif %}
-<p>Pick your auction chair for {% ui "Auction replies" %} and your membership chair for {% ui "Contact replies" %}. Leave {% ui "Donation replies" %} blank: vendors' replies are filed on the donation page either way. See <a href="{% url 'help_guide' slug='club-donations' %}#replies">Donations from vendors</a>.</p>
+<p>Pick your auction chair for {% ui "Auction replies" %} and your membership chair for {% ui "Contact replies" %}.</p>
 <p>If the page asks for a {% ui "Membership email address" %} instead, replies to membership emails go to that address.</p>
 
 <h2 class="h5 mt-4" id="membership-emails">Membership emails</h2>

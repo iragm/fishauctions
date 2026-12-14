@@ -1,9 +1,8 @@
 # SES email setup
 
 Outbound sending plus inbound routing: replies to `auction-slug@yourdomain.com`,
-`club-slug-auctions@yourdomain.com`, `club-slug-contact@yourdomain.com` reach the right club member,
-and replies to `club-slug-donations-<digits>@yourdomain.com` are recorded against the donation vendor
-who sent them. Console click-paths aren't recorded here (AWS changes them); this is the wiring that's
+`club-slug-auctions@yourdomain.com`, `club-slug-contact@yourdomain.com` reach the right club member.
+Console click-paths aren't recorded here (AWS changes them); this is the wiring that's
 ours — DNS records, env vars, the Lambda source, and the gotchas that cost hours to find.
 
 ## Bounces and complaints
@@ -25,7 +24,6 @@ the rule itself).
 | Key | Example | Notes |
 |---|---|---|
 | `DJANGO_API_URL` | `https://yourdomain.com/api/v1/email-routing/resolve/` | full URL, trailing slash |
-| `DJANGO_DONATION_API_URL` | *(optional)* | where vendor replies are posted; defaults to `donation/` beside `DJANGO_API_URL` |
 | `INBOUND_ROUTING_SECRET` | *(see below)* | must match Django's `.env` value |
 | `RELAY_SENDER` | `relay@yourdomain.com` | From address when forwarding |
 | `RELAY_DISPLAY_NAME` | `Club Relay` | optional |
@@ -66,17 +64,18 @@ module map and the linter. Behavior that isn't obvious from the wiring above:
 - **Update the Lambda before setting `CLUB_MAIL_REGION`.** The old one sends only the local part
   (`info`), which Django answers as this site's own alias: mail to `info@club.org` would reach the
   site admin, and `<auction-slug>@club.org` another club's auction manager. The new one sends
-  `X-Router-Version: 2`; Django logs a warning for every call without it while club mail is on. For a `"kind": "donation"` reply, an *empty* recipient is a real answer (the
-  club chose record-but-don't-forward) and must not become the fallback.
-- Donation replies are POSTed to `DJANGO_DONATION_API_URL` (best-effort, never retried, never blocks
-  forwarding) **before** headers are rewritten, so Django sees the vendor's own `From`.
+  `X-Router-Version: 2`; Django logs a warning for every call without it while club mail is on.
+- This site sends no donation email any more, and `/api/v1/email-routing/donation/` is gone. A Lambda that
+  still has the old donation branch is harmless: Django no longer answers `"kind": "donation"`, and
+  mail to an old vendor alias is dropped as an unknown alias.
 - Before forwarding: attachments stripped, `[ClubName]` prefixed to the subject, `To`/`From`/
   `Reply-To`/DKIM-Signature removed and rewritten (`Reply-To` becomes the original sender),
   `Auto-Submitted: auto-forwarded` set so the *recipient's* mail client doesn't fire its own
   out-of-office back.
 - On a failed `SES.send_raw_email`, one fallback attempt to `FALLBACK_RECIPIENT` before giving up.
-- `USER_AGENT = "ses-inbound-router"` on both outbound calls to Django — see "If the site is behind
-  Cloudflare" below for why that string matters.
+- `USER_AGENT = "ses-inbound-router"` on the outbound call to Django: Cloudflare's Browser Integrity
+  Check blocks urllib's default user agent. Belt and braces: a WAF rule that skips it for
+  `/api/v1/email-routing/`, which authenticates on the 40-char secret anyway.
 
 ## DNS records
 
@@ -134,10 +133,9 @@ Guarded by `auctions.tests.SesSendsTheMessagesOwnFromAddressTests` and a comment
 2. External → `yourclub-auctions@yourdomain.com` → routes to the configured member (or admin fallback)
 3. Same for `yourclub-contact@yourdomain.com`
 4. Unknown alias → silently dropped, no bounce
-5. Donation tracking on → reply to a donation request → appears on the vendor's row
-6. Point `DJANGO_API_URL` at a dead host, send to an unknown club alias → CloudWatch shows **one**
+5. Point `DJANGO_API_URL` at a dead host, send to an unknown club alias → CloudWatch shows **one**
    delivery to `FALLBACK_RECIPIENT` then a `relay loop` drop, not a stream of them
-7. Check CloudWatch → Lambda → Monitor → Logs for errors
+6. Check CloudWatch → Lambda → Monitor → Logs for errors
 
 ### When a reply goes nowhere
 
@@ -156,38 +154,14 @@ delivery metrics all stay at zero while mail disappears. Read `/aws/lambda/ses-i
 | `dropping message to unrecognised alias` | Django answered 404 | Alias doesn't resolve; check with the `curl` below |
 | `resolve_recipient HTTP error 401` | Secret mismatch | `INBOUND_ROUTING_SECRET` differs between Lambda and Django |
 | `resolve_recipient failed …` | Django unreachable | DNS, TLS, WAF, or the site is down |
-| `could not post donation reply for …` | Resolved OK, recording failed | Usually CDN/WAF blocking the POST (below); the reply is lost, this call never retries |
-| `donation reply recorded, no forwarding recipient` | Working as intended | Reply is on the vendor's row; nobody emailed a copy |
 
 ```bash
 curl -s -H "X-Routing-Secret: $INBOUND_ROUTING_SECRET" \
-  "https://yourdomain.com/api/v1/email-routing/resolve/?address=yourclub-donations-1234567890"
-# {"recipient": "", "display_name": "Your Club", "kind": "donation", "vendor_key": "1234567890"}
+  "https://yourdomain.com/api/v1/email-routing/resolve/?address=yourclub-contact"
+# {"recipient": "someone@example.com", "display_name": "Your Club"}
 ```
 
-`401` = wrong secret, `404` = no live vendor owns those digits, `200` with no `"kind"` = build predates
-donation tracking. A recorded reply leaves two marks: the message on the vendor's panel, and a
-`Received a donation reply from …` line in club history.
-
-### If the site is behind Cloudflare
-
-Cloudflare's Browser Integrity Check blocks a `POST` carrying urllib's default user agent while
-letting the `GET` through, so resolution works but the reply is never recorded. Shows up in Security
-Events as `"source": "bic"`, `"userAgent": "Python-urllib/3.x"`. Reproduce:
-
-```bash
-curl -s -o /dev/null -w '%{http_code}\n' -X POST -A 'Python-urllib/3.14' \
-  -H 'Content-Type: application/json' -d '{}' https://yourdomain.com/api/v1/email-routing/donation/
-# 403 = Cloudflare is eating it. 401 = reached Django, which is what you want.
-```
-
-The handler's `USER_AGENT` fixes this on its own. Belt and braces: WAF custom rule, expression
-`starts_with(http.request.uri.path, "/api/v1/email-routing/")` (optionally
-`and ip.src.asnum eq 16509` to scope to AWS), action **Skip** → Browser Integrity Check (+ Super Bot
-Fight Mode / Managed rules if applicable) — these endpoints authenticate on the 40-char secret and
-answer 401 to everyone else, so there's nothing for the WAF to protect. Or turn off Browser Integrity
-Check under Configuration Rules for the same path. Bot Fight Mode on the Free plan can't be scoped —
-the user agent fix is the only lever if that's what's blocking you.
+`401` = wrong secret, `404` = no such alias.
 
 ## Alias routing
 
@@ -196,7 +170,6 @@ the user agent fix is the only lever if that's what's blocking you.
 | `info@yourdomain.com` | — | Site admin (`ADMINS[0]` or `DEFAULT_FROM_EMAIL`) |
 | `<club-slug>-auctions@yourdomain.com` | Configured member → oldest non-admin auction manager → oldest admin | Site admin |
 | `<club-slug>-contact@yourdomain.com` | Configured member → oldest non-admin membership manager → oldest admin | **Dropped** |
-| `<club-slug>-donations-<10 digits>@yourdomain.com` | Configured donation contact only | **Recorded on the site, forwarded to nobody** |
 | `<auction-slug>@yourdomain.com` | Club's non-admin auction manager → club admin → auction creator | Dropped if no creator email |
 | anything else | — | Dropped |
 
@@ -205,10 +178,6 @@ the user agent fix is the only lever if that's what's blocking you.
 - Non-admins with **Manage auctions** are preferred for `*-auctions`/auction-slug aliases; non-admins
   with **Manage membership** for `*-contact`. `*-contact` with no such member and no admins is
   **dropped silently** — configure at least one.
-- `*-donations-*` has no fallback chain on purpose: a reply that lands in an officer's personal inbox
-  is answered from there and the site never sees the rest of the conversation. Clubs are told to
-  leave the donation contact unset for this reason. Non-matching digits (deleted vendor, tracking
-  off) are dropped silently.
 - With SES routing active, outbound auction email sets no `Reply-To` — replies reach
   `<auction-slug>@yourdomain.com` (the `From` address) directly and get the `[Auction Name]` subject
   prefix from the Lambda.

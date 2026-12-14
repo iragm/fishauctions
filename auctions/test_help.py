@@ -833,10 +833,10 @@ class HelpKnowsYourClubTests(StandardTestCase):
         self.assertContains(self.guide("club-membership"), f"That rule is on in {self.online_auction.title}")
 
     def test_the_mailing_address_tip_is_only_for_a_club_without_one(self):
-        self.assertContains(self.guide("club-email"), "Membership and donation emails wait until Chart Test Club")
+        self.assertContains(self.guide("club-email"), "Membership emails wait until Chart Test Club")
         self.club.mailing_address = "PO Box 1, Springfield"
         self.club.save()
-        self.assertNotContains(self.guide("club-email"), "Membership and donation emails wait")
+        self.assertNotContains(self.guide("club-email"), "Membership emails wait")
 
     def test_it_lists_the_membership_emails_still_off(self):
         self.assertContains(

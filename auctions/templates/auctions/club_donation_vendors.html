@@ -18,12 +18,17 @@ style_reference.md.{% endcomment %}
 </div>
 {% endif %}
 
-{% if needs_mailing_address %}
-<div class="alert alert-warning text-dark py-2" role="alert">
-  <i class="bi bi-exclamation-triangle me-1"></i>
-  <a href="{% url 'club_edit' club.slug %}">Add a mailing address</a> before sending.
+{% comment %}One line, and the same place whichever it is: the page works as a spreadsheet with no assistant, so this only says what an assistant would change.{% endcomment %}
+<div class="help-note">
+  <i class="bi bi-lightbulb-fill"></i>
+  <div>
+    {% if has_agent %}
+    You don't need this page: just ask your assistant to send your donation emails and keep this list up to date.
+    {% else %}
+    Want an assistant to write and send these from your own email? <a href="{% url 'user_api_keys' %}">Connect an AI assistant</a>.
+    {% endif %}
+  </div>
 </div>
-{% endif %}
 
 {% comment %}Collapsed, not hidden: what surprises people about this feature, read once.{% endcomment %}
 <p class="mb-2">
@@ -36,12 +41,8 @@ style_reference.md.{% endcomment %}
   <div class="card card-body py-2">
     <ul class="mb-0 ps-3">
       <li>This list is a spreadsheet: add vendors one at a time or import a CSV, and edit anything in it.</li>
-      <li>Your assistant, connected over MCP, writes and sends the emails and records the replies; nothing is sent from this page.</li>
-      {% if can_send %}
-      <li>Replies to emails sent from this site are routed back here, so check this page for them.</li>
-      {% else %}
-      <li>Emails you send from your own mailbox are recorded here by your assistant.</li>
-      {% endif %}
+      <li>This site sends no donation email. Copy a vendor's address and write from your own email.</li>
+      <li>With an assistant connected to your email, it sends from your own mailbox and records each message here.</li>
     </ul>
   </div>
 </div>

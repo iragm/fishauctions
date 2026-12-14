@@ -370,18 +370,6 @@
         "destructive_justification": "It only reads, so it deletes, overwrites and sends nothing."
       }
     },
-    "contact_donation_vendor": {
-      "annotations": {
-        "readOnlyHint": false,
-        "openWorldHint": true,
-        "destructiveHint": true
-      },
-      "justifications": {
-        "read_only_justification": "Changes data on this site: email one donation vendor a message you wrote, and record it against them.",
-        "open_world_justification": "Reaches outside this site: an email to an outside business, at an address this site does not own.",
-        "destructive_justification": "It sends an email to an outside business, which cannot be recalled once sent."
-      }
-    },
     "create_auction": {
       "annotations": {
         "readOnlyHint": false,
@@ -1105,7 +1093,7 @@
         "destructiveHint": false
       },
       "justifications": {
-        "read_only_justification": "Changes data on this site: record one email from your own mailbox against a donation vendor.",
+        "read_only_justification": "Changes data on this site: record one email from the user's own mailbox against a donation vendor.",
         "open_world_justification": "Stays inside this site's own auctions and clubs, scoped to what the signed-in user may already see or do there.",
         "destructive_justification": "It deletes nothing and takes no payment, and whatever it adds or changes can be corrected afterwards, on the website or with another tool here."
       }

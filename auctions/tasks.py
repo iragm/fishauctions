@@ -2118,17 +2118,6 @@ def geocode_speaker(self, pk):
         Speaker.objects.filter(pk=pk).update(latitude=found["latitude"], longitude=found["longitude"])
 
 
-@shared_task(ignore_result=True)
-def summarize_donation_email(email_pk):
-    """Summarize an inbound donation reply and update its vendor's status; queued by the inbound webhook."""
-    from auctions import donations
-    from auctions.models import DonationEmail
-
-    email_row = DonationEmail.objects.select_related("vendor__club").filter(pk=email_pk).first()
-    if email_row and not email_row.summary:
-        donations.summarize_incoming(email_row)
-
-
 @shared_task(bind=True, ignore_result=True, soft_time_limit=3600, time_limit=3660, max_retries=None)
 def index_document(self, document_pk):
     """Read, chunk, embed and tag one library document. Routed to the ``documents`` queue (celery.py),

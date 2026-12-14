@@ -7255,12 +7255,11 @@ def award_points(request, params: dict[str, Any]) -> dict[str, Any]:
 #   describe_donation_vendor   one vendor and the conversation so far
 #   add_donation_vendor        one row, through the vendor form
 #   update_donation_vendor     status, email, context, follow-up date
-#   contact_donation_vendor    a message the caller wrote, sent or recorded
 #   record_donation_contact    a request made on their own form, by phone or at the counter
 #   record_donation_email      a message in the caller's own mailbox, either way
 #
-# Adding a row sends nothing. Nothing rations contacting either: the club's own staff and their
-# assistants write the mail. ``record_donation_email`` files what went out of the caller's own mailbox.
+# This site sends no donation email. The club's own staff and their assistants write and send it from
+# their own mailbox, through their email connector, and ``record_donation_email`` files what went out.
 # There is no bulk add here; the donation page's Import CSV button is the importer.
 
 
@@ -7333,7 +7332,7 @@ def _vendor_row(vendor, *, latest_reply=None) -> dict[str, Any]:
 
 #: Each stored status and the words somebody would name it by. ``received`` and ``do_not_contact`` are
 #: reachable here on purpose: they are the two ``DonationVendor.LLM_ASSIGNABLE_STATUSES`` withholds
-#: from the reply summarizer, so a person asserting them is the point.
+#: from a reply's status, so a person asserting them is the point.
 _VENDOR_STATUS_WORDS = {
     DonationVendor.STATUS_NEW: ("new", "not_contacted"),
     DonationVendor.STATUS_EMAIL_SENT: ("sent", "emailed", "email_sent", "contacted", "waiting"),
@@ -7348,7 +7347,7 @@ _VENDOR_STATUS_WORDS = {
 _VENDOR_DUE_WORDS = ("due", "overdue", "followup", "follow_up", "followup_due", "needs_a_nudge", "chase")
 
 #: Each way of reaching a vendor and the words for it. A big chain takes requests only through a form
-#: on its own site, which this site cannot fill in -- see :func:`record_donation_contact`.
+#: on its own site, which neither this site nor an assistant can fill in -- see :func:`record_donation_contact`.
 _CONTACT_METHOD_WORDS = {
     DonationVendor.CONTACT_EMAIL: ("email", "e_mail", "mail"),
     DonationVendor.CONTACT_WEBFORM: ("webform", "web_form", "form", "website", "online_form", "portal", "their_form"),
@@ -7382,17 +7381,14 @@ def _email_footer(vendor) -> str | None:
     """What an email to *vendor* written in the caller's own mailbox has to end with, or ``None`` when no
     email may be written to them.
 
-    ``donations.unsubscribe_footer`` for the own-mailbox flow: the vendor's unsubscribe link, when the club
-    keeps it on. (Mail this site sends itself always carries the club's address and the link.)
+    ``donations.unsubscribe_footer``: the vendor's unsubscribe link, when the club keeps it on. It only
+    changes the text the caller is handed; this site sends nothing.
     """
     from . import donations
 
     if vendor.contacted_off_site or not vendor.can_be_contacted:
         return None
-    try:
-        return donations.unsubscribe_footer(vendor, own_mailbox=True).strip() or None
-    except donations.MissingMailingAddress:
-        return None
+    return donations.unsubscribe_footer(vendor).strip() or None
 
 
 def _vendor_status(hint: str) -> str | None:
@@ -7478,7 +7474,7 @@ def describe_donation_vendor(request, params: dict[str, Any]) -> dict[str, Any]:
         return problem
     thread = []
     for email_row in vendor.emails.all()[:VENDOR_EMAIL_LIMIT]:
-        # Our own footer back out: it is appended on the way out and is not part of what was said.
+        # The footer back out: it is not part of what was said.
         body = donations.truncate_for_model(donations.strip_donation_footer(email_row.body), VENDOR_BODY_LIMIT)
         incoming = email_row.is_incoming
         message = {
@@ -7492,8 +7488,7 @@ def describe_donation_vendor(request, params: dict[str, Any]) -> dict[str, Any]:
         }
         if email_row.channel == DonationEmail.CHANNEL_OWN_EMAIL and email_row.message_id:
             # The caller's own mailbox's id for it, which is what a reply in the same thread is drafted
-            # against. Mail that came through this site has a Message-ID instead, no use to anybody's
-            # mail connector.
+            # against.
             message["message_id"] = email_row.message_id
         thread.append(message)
     summary = f"{vendor.name} in {club.name}: {vendor.get_status_display().lower()}."
@@ -7506,7 +7501,7 @@ def describe_donation_vendor(request, params: dict[str, Any]) -> dict[str, Any]:
     if not vendor.can_be_contacted:
         summary += f" {vendor.cannot_contact_reason}."
     elif not vendor.contacted_off_site and not club.can_send_email:
-        summary += " The club has no mailing address yet, and every donation email has to carry one."
+        summary += " The club has no mailing address yet, and the first email to a vendor has to carry one."
     return {
         "found": True,
         "club": club.name,
@@ -7514,7 +7509,10 @@ def describe_donation_vendor(request, params: dict[str, Any]) -> dict[str, Any]:
         "context": untrusted(vendor.context) or None,
         "messages": thread,
         "message_count": vendor.emails.count(),
-        "club_sends_the_email": bool(club.sends_donation_email),
+        "how_to_send": (
+            "This site sends no donation email. Send it from the user's own mailbox, with their email "
+            "connector (Gmail's, say), then record it with record_donation_email."
+        ),
         "club_donation_context": club.donation_context.strip() or None,
         "club_mailing_address": club.mailing_address.strip() or None,
         "club_tax_id": club.donation_tax_id.strip() or None,
@@ -7764,68 +7762,6 @@ def update_donation_vendor(request, params: dict[str, Any]) -> dict[str, Any]:
     )
 
 
-def contact_donation_vendor(request, params: dict[str, Any]) -> dict[str, Any]:
-    """Send a donation email the caller wrote, through ``donations.send_request`` -- or file it through
-    ``donations.record_copied_request`` for a club that sends its own donation mail.
-
-    Those two add everything that isn't the message: the unsubscribe link (when the club keeps it on),
-    the per-vendor reply address that lands the answer back on this row, and the follow-up clock. The
-    postal address and tax ID are the caller's to put in a first email: describe_donation_vendor hands
-    them over.
-    """
-    from . import donations
-    from .donations import DonationSendError
-
-    club, problem = _donation_club_or_problem(request, params)
-    if problem:
-        return problem
-    vendor, problem = _resolve_vendor(club, _str(params, "vendor") or _str(params, "name"))
-    if problem:
-        return problem
-    if vendor.contacted_off_site:
-        # Not a refusal to help: the next step is real, it is just somebody else's to take.
-        how = vendor.get_contact_method_display().lower()
-        answer = _error(
-            f"{vendor.name} takes donation requests by {how}, not email, so nothing can be sent from "
-            f"here. describe_donation_vendor has what their form asks for; record_donation_contact "
-            "writes down that it was done."
-        )
-        if vendor.contact_url:
-            answer["their_form"] = vendor.contact_url
-        return answer
-    subject = _str(params, "subject")
-    # ``message`` is an accepted spelling of the body, so read it: taking it and then asking for a
-    # body is worse than refusing the word outright.
-    body = _str(params, "body") or _str(params, "message")
-    if not subject or not body:
-        return _need(f"What should the email to {vendor.name} say? I need a subject line and a body.")
-    if not vendor.can_be_contacted:
-        return _error(vendor.cannot_contact_reason or f"{vendor.name} can't be contacted.")
-    try:
-        if club.sends_donation_email:
-            donations.send_request(vendor, subject=subject[:200], body=body, user=request.user)
-            summary = f"Sent a donation request to {vendor.name} at {vendor.email}."
-        else:
-            donations.record_copied_request(vendor, subject=subject[:200], body=body, user=request.user)
-            summary = (
-                f"Recorded a donation request for {vendor.name}. {club.name} sends its own donation mail, "
-                "so this was filed rather than sent -- it's on the vendor's page to copy out."
-            )
-    except DonationSendError as error:
-        return _error(str(error))
-    vendor.refresh_from_db()
-    if vendor.followup_due:
-        summary += f" Follow up on {timezone.localtime(vendor.followup_due):%B %-d} if they don't reply."
-    return _ok(
-        summary,
-        vendor=vendor.name,
-        club=club.name,
-        vendor_status=vendor.get_status_display(),
-        followups=_donation_followups(club),
-        **_about(club=club),
-    )
-
-
 def record_donation_contact(request, params: dict[str, Any]) -> dict[str, Any]:
     """Write down a donation request that was made somewhere this site can't reach, through
     ``donations.record_offsite_contact`` -- what is written down after somebody fills in a vendor's own form.
@@ -7844,8 +7780,8 @@ def record_donation_contact(request, params: dict[str, Any]) -> dict[str, Any]:
         return problem
     if not vendor.contacted_off_site:
         return _error(
-            f"{vendor.name} is contacted by email. contact_donation_vendor sends it from this site and "
-            "records it in one go; record_donation_email records one sent from your own mailbox."
+            f"{vendor.name} is contacted by email. Send it from the user's own mailbox with their email "
+            "connector, then record it with record_donation_email."
         )
     try:
         email_row = donations.record_offsite_contact(
@@ -7875,7 +7811,7 @@ _MAIL_DIRECTION_WORDS = {
     DonationEmail.DIRECTION_INCOMING: ("received", "incoming", "in", "reply", "from_them", "from_the_vendor"),
 }
 
-#: A reply's ``status`` words that mean "leave them where they are" -- ``summarize_incoming``'s unclear.
+#: A reply's ``status`` words that mean "leave them where they are".
 _UNCLEAR_REPLY_WORDS = ("unclear", "unknown", "unsure", "none", "auto_reply", "out_of_office", "bounce", "bounced")
 
 
@@ -7931,9 +7867,8 @@ def record_donation_email(request, params: dict[str, Any]) -> dict[str, Any]:
     """Record one message from the caller's own mailbox against a vendor, through
     ``donations.record_own_email``.
 
-    For a club working its list from somebody's own email, with an assistant connected to that mailbox:
-    this is the record a reply to the vendor's tracked alias, or a request sent from this site, would
-    have made by itself. Nothing is sent and no model of ours reads anything.
+    For a club working its list from somebody's own email, with an assistant connected to that mailbox.
+    Nothing is sent and no model of ours reads anything.
     """
     from . import donations
 
@@ -16427,9 +16362,9 @@ register(
             "them, and the emails to and from them with the newest first. This is what their "
             "last message actually said, which list_donation_vendors only summarizes in a line. "
             "It also returns the club's own donation details — its standing description, its "
-            "postal address and tax ID (for the first email only), its next event, and whether this "
-            "site sends the mail or the club copies it out — and the email_footer, if any, that an "
-            "email to them written in your own mailbox has to end with. Club donation staff only."
+            "postal address and tax ID (for the first email only), its next event — and the email_footer, "
+            "if any, that an email to them has to end with. This site sends no donation email: send it "
+            "from the user's own mailbox with their email connector. Club donation staff only."
         ),
         params={
             "vendor": "string, required. The business name, their contact's name, or their email address.",
@@ -16448,7 +16383,7 @@ register(
         name="add_donation_vendor",
         description=(
             "Put one business on a club's donation list: a shop to ask, or one that has already "
-            "given something. Adding a row sends nothing — contact_donation_vendor does that. "
+            "given something. Adding a row sends nothing. "
             "One business a call; the donation page has an Import CSV button for a list. Club donation "
             "staff only."
         ),
@@ -16569,46 +16504,15 @@ register(
 
 register(
     Action(
-        name="contact_donation_vendor",
-        open_world=True,
-        description=(
-            "Email one donation vendor a message you wrote, and record it against them. The site "
-            "adds the unsubscribe link (if the club keeps it on) and a reply address that brings "
-            "their answer back onto their row. A club set up to send its own donation mail gets "
-            "the message filed to copy out instead of sent. Put the club's mailing address and tax "
-            "ID (describe_donation_vendor has both) in the first email to a vendor, or when they ask; "
-            "leave them out of later ones. An email sent from your own mailbox is "
-            "record_donation_email's. Club donation staff only."
-        ),
-        params={
-            "vendor": "string, required. The business name, their contact's name, or their email address.",
-            "subject": "string, required. The subject line.",
-            "body": (
-                "string, required. The message as plain text, signed off from the club. No "
-                "unsubscribe line: it is appended."
-            ),
-            "club": "string, optional. Club name. See my_context.",
-        },
-        danger=DANGER_CONFIRM,
-        destructive=True,
-        resolver=contact_donation_vendor,
-        aliases={"name", "message"},
-        confirm_template="Email a donation vendor",
-        examples=["ask the corner pet shop for a raffle donation", "reply to fishy business about the gift card"],
-        needs=NEEDS_CLUB_ADMIN,
-    )
-)
-
-register(
-    Action(
         name="record_donation_email",
         description=(
-            "Record one email from your own mailbox against a donation vendor: one the club sent "
-            "them, or their reply. This is how a club that writes to vendors from its own email, "
-            "through a mail connector such as Gmail's, keeps the list current: it moves the vendor's "
-            "status and follow-up date the way mail through this site does; nothing is sent from "
-            "here. A "
-            "message_id already on file is not recorded again. Club donation staff only."
+            "Record one email from the user's own mailbox against a donation vendor: one the club sent "
+            "them, or their reply. This site never sends donation email: you send it from the user's "
+            "own mailbox with their email connector (Gmail's, say), then record it here. It moves the "
+            "vendor's status and follow-up date; nothing is sent from here. A message_id already on "
+            "file is not recorded again. Put the club's mailing address and tax ID (describe_donation_vendor "
+            "has both) in the first email to a vendor, or when they ask, and leave them out of later ones. "
+            "Club donation staff only."
         ),
         params={
             "vendor": "string, required. The business name, their contact's name, or their email address.",
@@ -18231,7 +18135,6 @@ MCP_ONLY_SKILLS: dict[str, str] = {
     "add_donation_vendor": _DONATION_DESK,
     "update_donation_vendor": _DONATION_DESK,
     "record_donation_contact": _DONATION_DESK,
-    "contact_donation_vendor": _DONATION_DESK,
     "record_donation_email": _DONATION_DESK,
     # Writes an agent can target precisely; the palette reaches these pages via go_to_page.
     "remove_lot": _PRECISE_TARGET,
@@ -18934,7 +18837,6 @@ NOT_A_SKILL: dict[str, str] = {
         "one thing about a vendor that the club asking them for money cannot do on their behalf."
     ),
     # Webhooks, callbacks and tokens
-    "InboundDonationEmailView": _WEBHOOK,
     "BrevoWebhookView": _WEBHOOK,
     "DiscordInteractionsView": _WEBHOOK,
     "MailchimpWebhookView": _WEBHOOK,
