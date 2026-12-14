@@ -851,7 +851,7 @@ class AdminSetupChecklistView(AdminOnlyViewMixin, TemplateView):
                     {
                         "code": (
                             'LLM_PROVIDER="openai"\n'
-                            f'LLM_MODEL="{settings.LLM_MODEL or "gpt-5-nano"}"\n'
+                            f'LLM_MODEL="{settings.LLM_MODEL or "gpt-6-luna"}"\n'
                             'OPENAI_API_KEY="sk-..."\n'
                             'LLM_BASE_URL=""'
                         )
