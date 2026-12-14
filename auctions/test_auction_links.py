@@ -403,6 +403,14 @@ class LotListUXTests(StandardTestCase):
         self.assertContains(response, "Lot I am winning")
         self.assertNotContains(response, ">Outbid</span>")
 
+    def test_status_search_with_no_auction_joined(self):
+        """A status word in the search box, from someone who has joined no auction, used to 500."""
+        loner = User.objects.create_user(username="ux_loner", password="x", email="uxloner@example.com")
+        self.client.force_login(loner)
+        for query in ("watched", "bids", "won", "lost", "outbid", "guppy watched"):
+            response = self.client.get(reverse("buying") + f"?query={query}")
+            self.assertEqual(response.status_code, 200, query)
+
     def test_recently_added_lots_message(self):
         # The only lot was posted moments ago, so it is hidden by the 20-minute window.
         self._make_lot("Brand new lot", recent=True)
