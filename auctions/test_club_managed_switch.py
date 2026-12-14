@@ -253,3 +253,23 @@ class JoinCardTests(TestCase):
         body = self.page()
         self.assertIn("<strong>Time:</strong>", body)
         self.assertNotIn("<strong>Pickup:</strong>", body)
+
+
+@override_settings(SINGLE_CLUB_MODE=False)
+class ManageThroughClubMessageTests(TestCase):
+    def test_check_in_on_an_online_auction_says_why(self):
+        owner = User.objects.create_user("owner2", "owner2@example.com", "pw")
+        club = Club.objects.create(name="Fish Club Two")
+        ClubMember.objects.create(club=club, user=owner, name="Owner", permission_admin=True)
+        auction = make_auction(owner, club, is_online=True)
+        form = AuctionEditForm(
+            data={"manage_users_through_club": "checkin"},
+            instance=auction,
+            user=owner,
+            cloned_from=None,
+            user_timezone="UTC",
+        )
+        self.assertFalse(form.is_valid())
+        self.assertEqual(
+            form.errors["manage_users_through_club"], ["Check-in mode is only available for in-person auctions."]
+        )

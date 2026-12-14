@@ -2670,6 +2670,9 @@ class AuctionEditForm(forms.ModelForm):
                 choice for choice in Auction.MANAGE_USERS_CHOICES if choice[0]
             ]
             self.fields["manage_users_through_club"].label = "Manage participants through the club"
+            self.fields["manage_users_through_club"].error_messages["invalid_choice"] = (
+                "This site manages participants through its club, so this can't be Off."
+            )
             if not (self.instance.pk and self.instance.manage_users_through_club):
                 self.fields["manage_users_through_club"].initial = SINGLE_CLUB_DEFAULT_MANAGE_MODE
 
@@ -2752,6 +2755,9 @@ class AuctionEditForm(forms.ModelForm):
             self.fields["manage_users_through_club"].choices = [
                 choice for choice in self.fields["manage_users_through_club"].choices if choice[0] != "checkin"
             ]
+            self.fields["manage_users_through_club"].error_messages["invalid_choice"] = (
+                "Check-in mode is only available for in-person auctions."
+            )
             self.fields[
                 "lot_submission_end_date"
             ].help_text = "This should be 1-24 hours before the end of your auction"
