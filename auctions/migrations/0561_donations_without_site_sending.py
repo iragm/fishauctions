@@ -12,10 +12,6 @@ class Migration(migrations.Migration):
     operations = [
         migrations.RemoveField(
             model_name='club',
-            name='donation_email_member',
-        ),
-        migrations.RemoveField(
-            model_name='club',
             name='donation_email_mode',
         ),
         migrations.RemoveField(

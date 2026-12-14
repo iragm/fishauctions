@@ -1104,6 +1104,17 @@ class Club(CloudflareImageMixin, models.Model):
         verbose_name="Enable donation tracking",
         help_text="Track which vendors you've asked for donations, and what they said.",
     )
+    # Unused since 2026-12-14 (the site sends no donation mail). Kept so no migration drops a foreign key:
+    # MariaDB here can't drop the mangled constraint names (CLAUDE.md, "Never rebuild a foreign key").
+    donation_email_member = models.ForeignKey(
+        "ClubMember",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="club_donation_email_destinations",
+        verbose_name="Donation contact",
+        help_text="Incoming mail for club-slug-donations-*@your-domain is forwarded to this member.",
+    )
     donation_context = models.TextField(
         blank=True,
         default="",
