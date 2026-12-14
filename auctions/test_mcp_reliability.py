@@ -57,6 +57,48 @@ class ResultContractTests(SimpleTestCase):
         self.assertFalse(result["structuredContent"]["operation_completed"])
         self.assertEqual(usage.outcome_of("tools/call", {"result": result})[0], "error")
 
+    def test_an_oversized_list_returns_the_first_page_that_fits(self):
+        rows = [{"name": f"Lot {n}", "pad": "x" * 100} for n in range(40)]
+        payload = {
+            "found": True,
+            "lots": rows,
+            "count": 120,
+            "showing": 40,
+            "offset": 20,
+            "summary": "120 lots in an auction.",
+        }
+        with patch.object(tools, "MAX_RESULT_CHARS", 2000):
+            result = self.call("list_lots", payload)
+        data = result["structuredContent"]
+        self.assertFalse(result["isError"])
+        self.assertNotIn("error_code", data)
+        kept = len(data["lots"])
+        self.assertTrue(0 < kept < 40)
+        self.assertEqual(data["showing"], kept)
+        self.assertEqual(data["count"], 120)
+        self.assertEqual(data["offset"], 20)
+        self.assertEqual(data["next_offset"], 20 + kept)
+        self.assertEqual(data["lots"], rows[:kept])
+        self.assertIn(f"offset={20 + kept}", data["note"])
+        self.assertLessEqual(len(result["content"][0]["text"]), 2000)
+
+    def test_a_list_that_ends_inside_the_page_has_no_next_offset(self):
+        rows = [{"name": f"Lot {n}", "pad": "x" * 100} for n in range(40)]
+        payload = {"lots": rows, "count": 40, "showing": 40, "offset": 0, "summary": "40 lots."}
+        with patch.object(tools, "MAX_RESULT_CHARS", 2000):
+            data = self.call("list_lots", payload)["structuredContent"]
+        self.assertLess(len(data["lots"]), 40)
+        self.assertIn("next_offset", data)
+        with patch.object(tools, "MAX_RESULT_CHARS", 100000):
+            whole = self.call("list_lots", payload)["structuredContent"]
+        self.assertNotIn("next_offset", whole)
+
+    def test_a_single_row_too_big_is_still_the_old_error(self):
+        payload = {"lots": [{"pad": "x" * 5000}], "count": 1, "showing": 1, "offset": 0, "summary": "1 lot."}
+        with patch.object(tools, "MAX_RESULT_CHARS", 200):
+            result = self.call("list_lots", payload)
+        self.assertEqual(result["structuredContent"]["error_code"], "result_too_large")
+
     def test_completed_write_is_not_repeated_when_its_receipt_is_too_large(self):
         payload = {"ok": True, "summary": "Lot created", "rows": ["x" * 500]}
         with (
