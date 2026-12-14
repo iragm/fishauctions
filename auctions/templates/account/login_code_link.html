@@ -1,0 +1,9 @@
+{% extends "base.html" %}
+{% block title %}Sign In{% endblock %}
+{% block content %}
+    {% comment %}A button, not a sign-in on the visit: mail scanners open every link in a message.{% endcomment %}
+    <form id="login-code-link" method="POST" style="max-width: 28rem;">
+      {% csrf_token %}
+      <button id="login-code-link-submit" class="btn btn-success text-dark" type="submit">Sign in as {{ email }}</button>
+    </form>
+{% endblock %}

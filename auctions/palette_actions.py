@@ -18496,6 +18496,7 @@ NOT_A_SKILL: dict[str, str] = {
         "proves an inbox to a browser, not to an agent."
     ),
     "CodeConfirmView": "Signs a browser in with the emailed code; an assistant is already signed in.",
+    "CodeLinkView": "Signs in the browser that opens the emailed link; an assistant is already signed in.",
     "ClubSquareDuesView": (
         "Offers one Square payment taken outside the site at a time, beside the member list, so a person "
         "can judge whether the buyer is the member it names before renewing; an assistant adds or renews "

@@ -1,4 +1,5 @@
 {% extends "account/email/base_message.html" %}
-{% block message %}<p>Your sign-in code is below. Enter it in your open browser window.</p>
+{% block message %}{% if link %}<p><a href="{{ link }}" style="display:inline-block;padding:10px 20px;background:#198754;color:#fff;border-radius:6px;text-decoration:none;font-weight:600;">Sign in</a></p>
+<p>Or enter this code in your open browser window:</p>{% else %}<p>Your sign-in code is below. Enter it in your open browser window.</p>{% endif %}
 <p style="font-family:ui-monospace,Menlo,Consolas,monospace;font-size:28px;font-weight:600;letter-spacing:4px;">{{ code }}</p>
 <p>If you didn't try to sign in, you can ignore this email.</p>{% endblock message %}

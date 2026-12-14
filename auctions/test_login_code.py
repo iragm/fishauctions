@@ -252,6 +252,80 @@ class LoginCodeTests(StandardTestCase):
         response = self.confirm("BCDF-GHJK")
         self.assertNotContains(response, "expired")
 
+    # The link beside the code
+
+    def link_from_mail(self):
+        self.assertEqual(len(mail.outbox), 1)
+        match = re.search(r"https?://\S+?(/login/code/link/[^/\s]+/)", mail.outbox[0].body)
+        self.assertIsNotNone(match, mail.outbox[0].body)
+        return match.group(1)
+
+    def test_the_link_signs_in_only_when_the_button_is_pressed(self):
+        user = self.make_user("tapper@example.com")
+        self.request_code("tapper@example.com")
+        link = self.link_from_mail()
+        page = self.client.get(link)
+        self.assertContains(page, "Sign in as tapper@example.com")
+        self.assertIsNone(self.signed_in_user())
+        self.client.post(link)
+        self.assertEqual(self.signed_in_user(), user)
+
+    def test_the_link_works_in_another_browser_and_makes_a_new_account(self):
+        from django.test import Client
+
+        self.request_code("other-browser@example.com")
+        link = self.link_from_mail()
+        phone = Client()
+        phone.post(link)
+        user = User.objects.get(email="other-browser@example.com")
+        self.assertEqual(str(user.pk), phone.session.get("_auth_user_id"))
+        self.assertTrue(EmailAddress.objects.get(user=user).verified)
+
+    def test_the_link_works_once(self):
+        self.make_user("once@example.com")
+        self.request_code("once@example.com")
+        link = self.link_from_mail()
+        self.client.post(link)
+        self.client.logout()
+        response = self.client.post(link)
+        self.assertIsNone(self.signed_in_user())
+        page = self.client.get(response["Location"])
+        self.assertContains(page, "That link has expired. Request a new code.")
+
+    def test_using_the_code_ends_the_link(self):
+        from django.test import Client
+
+        self.make_user("code-first@example.com")
+        self.request_code("code-first@example.com")
+        link = self.link_from_mail()
+        self.confirm(self.code_from_mail())
+        other = Client()
+        other.post(link)
+        self.assertIsNone(other.session.get("_auth_user_id"))
+
+    def test_a_resend_mails_the_same_link_and_a_new_code_a_new_one(self):
+        self.make_user("relink@example.com")
+        self.request_code("relink@example.com")
+        first = self.link_from_mail()
+        self.resend()
+        self.assertEqual(self.link_from_mail(), first)
+        self.age_pending_code(11 * 60)
+        self.request_code("relink@example.com")
+        self.assertNotEqual(self.link_from_mail(), first)
+        self.assertRedirects(self.client.get(first), reverse(REQUEST), fetch_redirect_response=False)
+
+    def test_the_link_keeps_next(self):
+        self.make_user("link-next@example.com")
+        mail.outbox.clear()
+        self.client.post(reverse(REQUEST) + "?next=/lots/", {"email": "link-next@example.com", "next": "/lots/"})
+        response = self.client.post(self.link_from_mail())
+        self.assertEqual(response["Location"], "/lots/")
+
+    def test_a_made_up_link_signs_in_nobody(self):
+        response = self.client.post(reverse("account_login_code_link", args=["made-up-token"]))
+        self.assertEqual(response.status_code, 302)
+        self.assertIsNone(self.signed_in_user())
+
     def test_inactive_account_gets_nothing(self):
         user = self.make_user("gone@example.com")
         User.objects.filter(pk=user.pk).update(is_active=False)
@@ -411,6 +485,10 @@ class AppLoginCodeTests(StandardTestCase):
         self.assertEqual(self.app_confirm(challenge, self.code_from_mail()).status_code, 200)
         user.refresh_from_db()
         self.assertTrue(user.check_password("secret-pass-123"))
+
+    def test_the_apps_mail_has_no_link(self):
+        self.app_request("app-nolink@example.com")
+        self.assertNotIn("/login/code/link/", mail.outbox[0].body)
 
     def test_three_wrong_codes_end_the_challenge(self):
         challenge = self.app_request("app-guess@example.com").json()["challenge"]

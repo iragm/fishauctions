@@ -26,6 +26,14 @@ most :data:`CODE_MAX_LIFE` from its first email, however often it is asked for. 
 was sent earlier for the same address, and that no longer works, is told apart from a mistyped one:
 "expired, request a new code" rather than "incorrect", and it costs no try, since only the inbox's
 owner has it. Only hashes of those codes are kept.
+**The email carries a link too** (Ira, 2026-12-14), for whoever would rather tap than type. It opens
+a page with one Sign in button, never a sign-in on the visit itself, because mail scanners open every
+link in a message. It signs in whichever browser opens it (a phone's mail app often opens another
+browser than the one that asked), once, within ten minutes of its last email; a new code makes a new
+link, and the code used first ends it.
+It is a random token in the cache naming the address and account, not the code. The app's mails have
+no link: a tap would sign in a browser, not the app.
+
 Dashes, spaces and capitals never mattered: allauth compares codes with all of them taken out.
 
 Accounts made here get the same email settings as any other new account (Ira, 2026-11-26), take
@@ -53,6 +61,7 @@ from django.db import IntegrityError, transaction
 from django.http import HttpResponseRedirect
 from django.urls import reverse
 from django.utils.decorators import method_decorator
+from django.views import View
 from django.views.decorators.cache import never_cache
 from django_recaptcha.fields import ReCaptchaField
 from django_recaptcha.widgets import ReCaptchaV2Invisible
@@ -69,6 +78,10 @@ EXPIRED_MESSAGE = "That code has expired. Request a new code."
 #: However often it is mailed again, one code stops being reused this long after its first email.
 CODE_MAX_LIFE = 30 * 60
 ISSUED_AT_KEY = "fa_issued_at"
+LINK_KEY = "fa_link"
+NEXT_KEY = "fa_next"
+LINK_CACHE_PREFIX = "login_code_link:"
+LINK_EXPIRED_MESSAGE = "That link has expired. Request a new code."
 
 
 def _code_hash(email, code):
@@ -105,12 +118,23 @@ def forget_sent_codes(request):
 def _pending_code_state(request, *, user, email):
     """The code still out to *email* in this browser, as state to carry into a new request, or {}."""
     from allauth.account.internal.stagekit import unstash_login
-    from django.conf import settings
 
     login = unstash_login(request, peek=True)
     if login is None or not email:
         return {}
     data = (login.state.get("stages") or {}).get(LoginByCodeStage.key, {}).get("data") or {}
+    carried = _carry(data, user=user, email=email)
+    if data.get(LINK_KEY) and LINK_KEY not in carried:
+        # Its code is not carried on, so neither is its link.
+        from django.core.cache import cache
+
+        cache.delete(_link_key(data[LINK_KEY]))
+    return carried
+
+
+def _carry(data, *, user, email):
+    from django.conf import settings
+
     if not data.get("code") or (data.get("email") or "").lower() != email.lower():
         return {}
     if data.get("user_id") != (user_id_to_str(user) if user else None):
@@ -130,6 +154,8 @@ def _pending_code_state(request, *, user, email):
         "failed_attempts": data.get("failed_attempts", 0),
         "resend_count": data.get("resend_count", 0),
     }
+    if data.get(LINK_KEY):
+        carried[LINK_KEY] = data[LINK_KEY]
     if data.get(NEW_ACCOUNT_KEY):
         carried[NEW_ACCOUNT_KEY] = True
     return carried
@@ -285,8 +311,15 @@ def resolve_code_account(request, email, *, user=None, new_account=False):
     return user
 
 
-def send_code_mail(request, email, code):
-    get_adapter().send_mail("account/email/login_code", email, {"request": request, "code": code})
+def send_code_mail(request, email, code, link=None):
+    context = {"request": request, "code": code}
+    if link:
+        context["link"] = link
+    get_adapter().send_mail("account/email/login_code", email, context)
+
+
+def _link_key(token):
+    return LINK_CACHE_PREFIX + token
 
 
 def start_app_code(request, email):
@@ -357,6 +390,7 @@ class CodeSignInProcess(LoginCodeVerificationProcess):
         initial_state = cls.initial_state(user=user, email=email, phone=phone)
         initial_state["initiated_by_user"] = stage is None
         request.session[ASKED_SESSION_KEY] = True
+        initial_state[NEXT_KEY] = getattr(request, "_fa_login_next", "")
         if not stage:
             initial_state.update(_pending_code_state(request, user=user, email=email))
             login = Login(user=user, email=email)
@@ -384,19 +418,49 @@ class CodeSignInProcess(LoginCodeVerificationProcess):
             self.stage.login.initiated_at = now
             return code
         self.stage.login.initiated_at = now
+        self._drop_link()
         code = super().generate_code()
         self.state[ISSUED_AT_KEY] = now
         remember_sent_code(self.request, self.state.get("email"), code)
         return code
 
+    def _drop_link(self):
+        from django.core.cache import cache
+
+        token = self.state.pop(LINK_KEY, None)
+        if token:
+            cache.delete(_link_key(token))
+
+    def sign_in_link(self):
+        """The link mailed beside the code: the same one on a resend, live for as long as the code."""
+        import secrets
+
+        from django.conf import settings
+        from django.core.cache import cache
+
+        from auctions.club_sites import main_site_url
+
+        token = self.state.get(LINK_KEY) or secrets.token_urlsafe(32)
+        self.state[LINK_KEY] = token
+        entry = {
+            "email": self.state.get("email"),
+            "user_id": self.state.get("user_id"),
+            "new_account": bool(self.state.get(NEW_ACCOUNT_KEY)),
+            "next": self.state.get(NEXT_KEY) or "",
+        }
+        cache.set(_link_key(token), entry, settings.ACCOUNT_LOGIN_BY_CODE_TIMEOUT)
+        return main_site_url(reverse("account_login_code_link", args=[token]))
+
     def send_by_email(self, email, skip_enumeration_mails=False):
-        if self.user is not None or self.stage.login.signup:
+        if self.user is None and self.stage.login.signup:
             return super().send_by_email(email, skip_enumeration_mails=skip_enumeration_mails)
         # A code already promised to this address keeps coming on a resend, even if an account took
         # the address since: the confirm step signs in to that account instead.
-        if self.state.get(NEW_ACCOUNT_KEY) or address_is_free(email):
-            self.state[NEW_ACCOUNT_KEY] = True
-            send_code_mail(self.request, email, self.generate_code())
+        if self.user is not None or self.state.get(NEW_ACCOUNT_KEY) or address_is_free(email):
+            if self.user is None:
+                self.state[NEW_ACCOUNT_KEY] = True
+            code = self.generate_code()
+            send_code_mail(self.request, email, code, link=self.sign_in_link())
         # Same page either way: nobody learns which addresses have accounts.
         self.add_sent_message({"email": email, "recipient": email})
 
@@ -411,6 +475,7 @@ class CodeSignInProcess(LoginCodeVerificationProcess):
             return self._give_up()
         self._user = user
         self.state["user_id"] = user_id_to_str(user)
+        self._drop_link()
         response = super().finish(redirect_url)
         forget_sent_codes(self.request)
         from auctions.services import clear_email_bounce
@@ -464,6 +529,8 @@ class CodeRequestView(RequestLoginCodeView):
         return initial
 
     def form_valid(self, form):
+        # Where the link should land too; checked again when it is used.
+        self.request._fa_login_next = self.get_next_url() or ""
         CodeSignInProcess.initiate(
             request=self.request,
             user=form._user,
@@ -530,4 +597,71 @@ def confirm_login_code(request, *args, **kwargs):
 confirm_login_code.view_class = CodeConfirmView
 
 
+class CodeLinkView(View):
+    """The link in the code email: a page with one Sign in button, whose press signs this browser in."""
+
+    @method_decorator(never_cache)
+    def dispatch(self, request, *args, **kwargs):
+        return super().dispatch(request, *args, **kwargs)
+
+    def _entry(self, token):
+        from django.core.cache import cache
+
+        if not token or len(token) > 100:
+            return None
+        return cache.get(_link_key(token))
+
+    def _expired(self, request):
+        from django.contrib import messages
+
+        messages.error(request, LINK_EXPIRED_MESSAGE)
+        return HttpResponseRedirect(reverse("account_request_login_code"))
+
+    def get(self, request, token):
+        from django.shortcuts import render
+
+        entry = self._entry(token)
+        if not entry:
+            return self._expired(request)
+        return render(request, "account/login_code_link.html", {"email": entry["email"]})
+
+    def post(self, request, token):
+        from allauth.account.internal.flows.email_verification import verify_email_indirectly
+        from allauth.account.internal.flows.login import perform_login, record_authentication
+        from allauth.account.internal.stagekit import clear_login
+        from allauth.account.internal.userkit import str_to_user_id
+        from django.core.cache import cache
+        from django.utils.http import url_has_allowed_host_and_scheme
+
+        entry = self._entry(token)
+        # Used once: whoever deletes it is the one press that counts.
+        if not entry or not cache.delete(_link_key(token)):
+            return self._expired(request)
+        email = entry["email"]
+        known = None
+        if entry["user_id"]:
+            known = User.objects.filter(pk=str_to_user_id(entry["user_id"])).first()
+            if known is None:
+                return self._expired(request)
+        user = resolve_code_account(request, email, user=known, new_account=entry["new_account"])
+        if user is None:
+            return self._expired(request)
+        next_url = entry.get("next") or ""
+        if not url_has_allowed_host_and_scheme(
+            next_url, allowed_hosts={request.get_host()}, require_https=request.is_secure()
+        ):
+            next_url = None
+        # A code this browser was waiting on is beside the point now.
+        clear_login(request)
+        record_authentication(request, user, method="code", email=email)
+        verify_email_indirectly(request, user, email)
+        response = perform_login(request, Login(user=user, redirect_url=next_url, email=email))
+        from auctions.services import clear_email_bounce
+
+        clear_email_bounce(user)
+        forget_sent_codes(request)
+        return response
+
+
+code_link = CodeLinkView.as_view()
 request_login_code = CodeRequestView.as_view()
