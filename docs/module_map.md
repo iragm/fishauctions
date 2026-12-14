@@ -223,7 +223,7 @@ this only quotes its opening sentence.
 - **`log_context.py`** (111 lines)
   Who a log line was written for: a short request id and user pk, or the Celery task, on every record.
   `current`, `ContextFilter`, `set_user`, `RequestContextMiddleware`, `UserContextMiddleware`, `connect_celery`
-- **`login_code.py`** (667 lines)
+- **`login_code.py`** (697 lines)
   Sign in with an emailed code: no password, no username, and the code is the verification.
 - **`logistics.py`** (375 lines)
   After an online auction: who comes to which pickup, and how far along the club is.
@@ -600,7 +600,7 @@ this only quotes its opening sentence.
 - **`test_location_check.py`** (174 lines)
   The far-from-pickup location check, its "yes, my location is accurate" box, and the setup box for experienced creators.
   `LocationCheckTests`, `ConfirmBoxTests`, `SetupBoxTests`
-- **`test_login_code.py`** (607 lines)
+- **`test_login_code.py`** (654 lines)
   Sign in with an emailed code (auctions/login_code.py): existing accounts, new ones, club-added people,
   `LoginCodeTests`, `AppLoginCodeTests`, `NameAndReminderTests`
 - **`test_login_required_dispatch.py`** (59 lines)

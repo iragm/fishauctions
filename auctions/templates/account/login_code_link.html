@@ -4,6 +4,6 @@
     {% comment %}A button, not a sign-in on the visit: mail scanners open every link in a message.{% endcomment %}
     <form id="login-code-link" method="POST" style="max-width: 28rem;">
       {% csrf_token %}
-      <button id="login-code-link-submit" class="btn btn-success text-dark" type="submit">Sign in as {{ email }}</button>
+      <button id="login-code-link-submit" class="btn btn-success text-dark" type="submit">{% if signed_in_elsewhere %}Switch to {{ email }}{% else %}Sign in as {{ email }}{% endif %}</button>
     </form>
 {% endblock %}

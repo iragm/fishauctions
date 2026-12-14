@@ -264,8 +264,13 @@ class LoginCodeTests(StandardTestCase):
         user = self.make_user("tapper@example.com")
         self.request_code("tapper@example.com")
         link = self.link_from_mail()
-        page = self.client.get(link)
-        self.assertContains(page, "Sign in as tapper@example.com")
+        from django.test import Client
+
+        # Another browser: the asking one also shows "a code was sent to" with the address.
+        page = Client().get(link)
+        self.assertContains(page, "Sign in as t***@example.com")
+        self.assertNotContains(page, "tapper@")
+        self.client.get(link)
         self.assertIsNone(self.signed_in_user())
         self.client.post(link)
         self.assertEqual(self.signed_in_user(), user)
@@ -320,6 +325,48 @@ class LoginCodeTests(StandardTestCase):
         self.client.post(reverse(REQUEST) + "?next=/lots/", {"email": "link-next@example.com", "next": "/lots/"})
         response = self.client.post(self.link_from_mail())
         self.assertEqual(response["Location"], "/lots/")
+
+    def test_next_is_only_for_the_browser_that_asked(self):
+        from django.test import Client
+
+        self.make_user("link-next2@example.com")
+        mail.outbox.clear()
+        self.client.post(reverse(REQUEST) + "?next=/lots/", {"email": "link-next2@example.com", "next": "/lots/"})
+        response = Client().post(self.link_from_mail())
+        self.assertNotEqual(response["Location"], "/lots/")
+
+    def test_three_wrong_codes_end_the_link_too(self):
+        from django.test import Client
+
+        self.make_user("guess-link@example.com")
+        self.request_code("guess-link@example.com")
+        link = self.link_from_mail()
+        for _ in range(3):
+            self.confirm("WRONG1")
+        other = Client()
+        other.post(link)
+        self.assertIsNone(other.session.get("_auth_user_id"))
+
+    def test_a_used_link_is_not_brought_back_by_a_resend(self):
+        from django.test import Client
+
+        self.make_user("revive@example.com")
+        self.request_code("revive@example.com")
+        link = self.link_from_mail()
+        Client().post(link)
+        self.resend()
+        self.assertNotEqual(self.link_from_mail(), link)
+        other = Client()
+        other.post(link)
+        self.assertIsNone(other.session.get("_auth_user_id"))
+
+    def test_someone_signed_in_is_asked_to_switch(self):
+        self.make_user("switch-to@example.com")
+        self.request_code("switch-to@example.com")
+        link = self.link_from_mail()
+        signed_in = self.make_user("already-in@example.com")
+        self.client.force_login(signed_in)
+        self.assertContains(self.client.get(link), "Switch to s***@example.com")
 
     def test_a_made_up_link_signs_in_nobody(self):
         response = self.client.post(reverse("account_login_code_link", args=["made-up-token"]))

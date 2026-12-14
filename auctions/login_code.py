@@ -322,6 +322,20 @@ def _link_key(token):
     return LINK_CACHE_PREFIX + token
 
 
+def _session_hash(request):
+    import hashlib
+
+    if not request.session.session_key:
+        request.session.save()
+    return hashlib.sha256((request.session.session_key or "").encode()).hexdigest()
+
+
+def masked_email(email):
+    """``t***@example.com``: enough for the owner to know it, not enough to learn it from a link."""
+    local, _, domain = (email or "").partition("@")
+    return f"{local[:1]}***@{domain}" if domain else "***"
+
+
 def start_app_code(request, email):
     """Email a code for the app, and return the challenge the app sends back with it.
 
@@ -440,13 +454,18 @@ class CodeSignInProcess(LoginCodeVerificationProcess):
 
         from auctions.club_sites import main_site_url
 
-        token = self.state.get(LINK_KEY) or secrets.token_urlsafe(32)
+        token = self.state.get(LINK_KEY)
+        if not token or cache.get(_link_key(token)) is None:
+            # Never brings back a link that was used, ended or ran out: a fresh one instead.
+            token = secrets.token_urlsafe(32)
         self.state[LINK_KEY] = token
         entry = {
             "email": self.state.get("email"),
             "user_id": self.state.get("user_id"),
             "new_account": bool(self.state.get(NEW_ACCOUNT_KEY)),
+            # Only for the browser that asked: nobody else picks where the inbox's owner lands.
             "next": self.state.get(NEXT_KEY) or "",
+            "asked_by": _session_hash(self.request),
         }
         cache.set(_link_key(token), entry, settings.ACCOUNT_LOGIN_BY_CODE_TIMEOUT)
         return main_site_url(reverse("account_login_code_link", args=[token]))
@@ -482,6 +501,11 @@ class CodeSignInProcess(LoginCodeVerificationProcess):
 
         clear_email_bounce(user)
         return response
+
+    def abort(self):
+        # Three wrong tries, or an expired code: its link ends with it.
+        self._drop_link()
+        super().abort()
 
     def _give_up(self):
         self.abort()
@@ -579,9 +603,7 @@ def confirm_login_code(request, *args, **kwargs):
         ours = stage is None or stage.key == LoginByCodeStage.key
         if ours and not (stage is not None and CodeSignInProcess(stage=stage).is_valid()):
             if stage is not None:
-                from allauth.account.internal.stagekit import clear_login
-
-                clear_login(request)
+                CodeSignInProcess(stage=stage).abort()
             messages.error(request, EXPIRED_MESSAGE)
             url = reverse("account_request_login_code")
             next_url = request.POST.get("next") or request.GET.get("next")
@@ -599,6 +621,8 @@ confirm_login_code.view_class = CodeConfirmView
 
 class CodeLinkView(View):
     """The link in the code email: a page with one Sign in button, whose press signs this browser in."""
+
+    private_page = True
 
     @method_decorator(never_cache)
     def dispatch(self, request, *args, **kwargs):
@@ -623,7 +647,13 @@ class CodeLinkView(View):
         entry = self._entry(token)
         if not entry:
             return self._expired(request)
-        return render(request, "account/login_code_link.html", {"email": entry["email"]})
+        signed_in_elsewhere = False
+        if request.user.is_authenticated:
+            if (request.user.email or "").lower() == (entry["email"] or "").lower():
+                return HttpResponseRedirect(reverse("home"))
+            signed_in_elsewhere = True
+        context = {"email": masked_email(entry["email"]), "signed_in_elsewhere": signed_in_elsewhere}
+        return render(request, "account/login_code_link.html", context)
 
     def post(self, request, token):
         from allauth.account.internal.flows.email_verification import verify_email_indirectly
@@ -647,7 +677,7 @@ class CodeLinkView(View):
         if user is None:
             return self._expired(request)
         next_url = entry.get("next") or ""
-        if not url_has_allowed_host_and_scheme(
+        if entry.get("asked_by") != _session_hash(request) or not url_has_allowed_host_and_scheme(
             next_url, allowed_hosts={request.get_host()}, require_https=request.is_secure()
         ):
             next_url = None
