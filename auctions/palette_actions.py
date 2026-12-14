@@ -11454,6 +11454,9 @@ def _teach_the_lot_name(lot, previous, user, is_admin) -> bool:
 
     if not lot.lot_name:
         return False
+    if is_admin:
+        # An auction admin's answer is a decision: the species review leaves the lot alone from here on.
+        Lot.objects.filter(pk=lot.pk).update(species_reviewed_on=timezone.now())
     record_choice(lot, previous=previous, user=user)
     if not is_admin or lot.species is None:
         return False
@@ -11634,6 +11637,7 @@ def name_a_species(request, params: dict[str, Any]) -> dict[str, Any]:
         # Also put it on the lot, as asked.
         if lot.species_id != species.pk:
             lot.species = species
+            lot.species_reviewed_on = timezone.now()
             lot.save()
         result.update(_lot_echo(lot))
         result["summary"] += f" Lot {lot.lot_number_display} is {species.full_scientific_name}."

@@ -31,6 +31,7 @@ from auctions.species_admin import (
     name_counts,
     remember_not_a_species,
     review_groups,
+    settle_remembered,
 )
 from auctions.species_admin import status as list_status
 from auctions.species_categories import CategoryResolver, hint_for
@@ -166,6 +167,11 @@ class Command(BaseCommand):
 
     def _auto(self, options):
         """Apply the matcher's answer wherever it is unambiguous, one lot name at a time."""
+        if not self.dry_run:
+            # New lots called what a person already decided get that answer and are never reviewed.
+            set_already, stamped = settle_remembered(self.lots)
+            if set_already or stamped:
+                self.stdout.write(f"{set_already} lot(s) given a remembered species, {stamped} already decided.")
         names = self._names(options["limit"])
         self.stdout.write(f"{len(names)} distinct lot name(s) with no species.")
         answers = {}

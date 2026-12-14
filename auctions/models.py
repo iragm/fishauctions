@@ -8814,6 +8814,11 @@ class Lot(CachedPropertiesMixin, models.Model):
     species.help_text = (
         "Start typing a lot name and pick from the list.  Leave as No species for hardware and other non-living lots."
     )
+    species_reviewed_on = models.DateTimeField(null=True, blank=True)
+    species_reviewed_on.help_text = (
+        "When a person last decided this lot's species, or that it has none.  The species review "
+        "(auctions/species_admin.py) leaves such a lot alone unless someone flags its species as wrong."
+    )
     species_category = models.ForeignKey(
         Category,
         null=True,

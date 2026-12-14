@@ -1386,6 +1386,8 @@ class LotAdmin(LoginRequiredMixin, TemplateView, FormMixin, AuctionViewMixin):
             # on the gaps page. Seller forms don't. The vote first, so it is about the old answer.
             if self.auction.use_scientific_name and obj.lot_name:
                 record_species_choice(obj, previous=previous_species, user=self.request.user)
+            if species_changed and obj.lot_name:
+                Lot.objects.filter(pk=obj.pk).update(species_reviewed_on=timezone.now())
             if species_changed and species and obj.lot_name:
                 remember_species(obj.lot_name, species, source="user", user=self.request.user)
             # add message if the winner or price changed

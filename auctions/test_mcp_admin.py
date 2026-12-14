@@ -1564,11 +1564,25 @@ class SpeciesUpkeepTests(AdminEndpointCase):
         self.assertEqual(SpeciesSearchCache.objects.get(search_text=normalize("6 saulosi")).species, self.chindongo)
 
         AgentProposal.objects.all().delete()
-        self.propose("change_lots_species", {"species": self.chindongo.pk, "to": "none", "lot_names": ["6 saulosi"]})
+        self.propose(
+            "change_lots_species",
+            {"species": self.chindongo.pk, "to": "none", "lot_names": ["6 saulosi"], "remember": True},
+        )
         self.approve()
         self.saulosi.refresh_from_db()
         self.assertIsNone(self.saulosi.species)
         self.assertIsNone(SpeciesSearchCache.objects.get(search_text=normalize("6 saulosi")).species)
+
+    def test_taking_a_species_off_remembers_nothing_unless_asked(self):
+        from auctions.models import SpeciesSearchCache
+        from auctions.species_matching import normalize
+
+        Lot.objects.filter(pk=self.saulosi.pk).update(species=self.chindongo)
+        self.propose("change_lots_species", {"species": self.chindongo.pk, "to": "none", "lot_names": ["6 saulosi"]})
+        self.approve()
+        self.saulosi.refresh_from_db()
+        self.assertIsNone(self.saulosi.species)
+        self.assertFalse(SpeciesSearchCache.objects.filter(search_text=normalize("6 saulosi")).exists())
 
     def test_moving_every_lot_forgets_the_wrong_answer_and_teaches_only_names_that_moved(self):
         from auctions.models import SpeciesSearchCache
@@ -1585,7 +1599,12 @@ class SpeciesUpkeepTests(AdminEndpointCase):
         AgentProposal.objects.all().delete()
         self.propose(
             "change_lots_species",
-            {"species": self.chindongo.pk, "to": "none", "lot_names": ["6 saulosi", "Neolamprologus brichardi"]},
+            {
+                "species": self.chindongo.pk,
+                "to": "none",
+                "lot_names": ["6 saulosi", "Neolamprologus brichardi"],
+                "remember": True,
+            },
         )
         self.approve()
         self.assertTrue(SpeciesSearchCache.objects.filter(search_text=normalize("6 saulosi")).exists())

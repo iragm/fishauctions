@@ -19,6 +19,7 @@ from django.db.models.base import Model as Model
 from django.http import JsonResponse
 from django.shortcuts import get_object_or_404, redirect
 from django.urls import reverse
+from django.utils import timezone
 from django.utils.http import url_has_allowed_host_and_scheme
 from django.views.generic import DetailView, TemplateView, View
 from django.views.generic.edit import (
@@ -352,6 +353,7 @@ class SpeciesCreateView(AuctionAdminAnywhereViewMixin, LotNameSpeciesMixin, Crea
             # save(), not update(): it derives the category. Tens of rows.
             for lot in self._matching_lots()[:500]:
                 lot.species = species
+                lot.species_reviewed_on = timezone.now()
                 lot.save()
                 attached += 1
             # A no-op until approved; the name is learned when the species is.
@@ -417,6 +419,7 @@ class SpeciesCommonNameCreateView(AuctionAdminAnywhereViewMixin, LotNameSpeciesM
             # save(), not update(): it derives the category.
             for lot in self._matching_lots()[:500]:
                 lot.species = species
+                lot.species_reviewed_on = timezone.now()
                 lot.save()
                 attached += 1
         if created:

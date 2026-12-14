@@ -616,6 +616,7 @@ def backfill_species(request, params: dict[str, Any]) -> dict[str, Any]:
         return _error(problem or lots_problem)
     set_category = bool(palette_actions._flag(params, "set_category"))
     applied, skipped, total, refiled = 0, [], 0, 0
+    species_admin.settle_remembered(lots)
     for name in names:
         species, _source = species_admin.automatic_answer(name)
         if species is None:
@@ -691,6 +692,14 @@ def _move(params):
     return lots, to, names, ""
 
 
+def _teaches(params, to) -> bool:
+    """Whether a move remembers its names. Taking a species off is a wrong match, not a verdict that the
+    name is hardware, so it teaches "not a species" only when asked outright (``remember: true``): by
+    default it once filed real animals as "not a species, chosen by a person"."""
+    asked = palette_actions._flag(params, "remember")
+    return asked is True if to is None else asked is not False
+
+
 def change_lots_species(request, params: dict[str, Any]) -> dict[str, Any]:
     """Find the lots with one species and give them another, or none: the fix for a wrong match."""
     _superuser(request)
@@ -704,7 +713,7 @@ def change_lots_species(request, params: dict[str, Any]) -> dict[str, Any]:
         to,
         names=names,
         set_category=bool(palette_actions._flag(params, "set_category")),
-        teach=bool(names) and palette_actions._flag(params, "remember") is not False,
+        teach=bool(names) and _teaches(params, to),
         user=request.user,
     )
     summary = f"{count} lot(s) moved to {to.label if to else 'no species'}."
@@ -889,7 +898,7 @@ APPROVAL_ONLY: list[Action] = [
         description=(
             "Fix lots matched to the wrong species: every lot carrying species, or only those called one "
             "of lot_names, gets to instead (none takes the species off). Named lot names are remembered "
-            "as the new answer. Read lots_by_species first."
+            "as the new answer, except that none teaches nothing unless remember is true. Read lots_by_species first."
         ),
         params={
             "species": "integer, required. The species number the lots carry now.",
@@ -900,7 +909,7 @@ APPROVAL_ONLY: list[Action] = [
             ),
             "auction": "string, optional. Only lots in this auction, by slug.",
             "set_category": _SET_CATEGORY,
-            "remember": "boolean, optional, default true. false moves the lots without teaching the matcher.",
+            "remember": "boolean, optional. Default true, except that to none remembers nothing unless true. false moves the lots without teaching the matcher.",
         },
         danger=DANGER_CONFIRM,
         idempotent=True,
