@@ -63,6 +63,7 @@ class MergeCoverageTests(TestCase):
         "auctions.ClubHistory.members",
         "auctions.Club.auction_email_member",
         "auctions.Club.contact_email_member",
+        "auctions.Club.donation_email_member",
         "auctions.ClubMember.membership_carried_by",
         "auctions.Invoice.club_member",
         "auctions.InvoicePayment.club_member",
@@ -311,7 +312,9 @@ class MemberMergeTests(TestCase):
         invoice = Invoice.objects.create(
             club=self.club, club_member=self.duplicate, status="UNPAID", renewal_needed=True
         )
-        Club.objects.filter(pk=self.club.pk).update(contact_email_member=self.duplicate)
+        Club.objects.filter(pk=self.club.pk).update(
+            contact_email_member=self.duplicate, donation_email_member=self.duplicate
+        )
         ClubMember.objects.filter(pk=self.duplicate.pk).update(paypal_subscription_id="I-RENEWS")
 
         self.merge_on_the_page()
@@ -319,7 +322,7 @@ class MemberMergeTests(TestCase):
         invoice.refresh_from_db()
         self.club.refresh_from_db()
         self.assertEqual(invoice.club_member, self.kept)
-        self.assertEqual(self.club.contact_email_member, self.kept)
+        self.assertEqual((self.club.contact_email_member, self.club.donation_email_member), (self.kept, self.kept))
         self.assertEqual(self.kept.paypal_subscription_id, "I-RENEWS")
 
     def test_one_participant_per_auction_with_the_kept_members_number(self):

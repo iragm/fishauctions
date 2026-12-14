@@ -1438,6 +1438,8 @@ EXCLUDED: dict[str, str] = {
     "species_detail_slug": "One species' public page, with its name in the address; the same page as species_detail.",
     # Species gaps page buttons and the club API endpoint; the palette sends people to species_gaps.
     "species_cache_forget": _API,
+    "species_gap_assign": _API,
+    "species_gap_not_a_species": _API,
     "species_approve": _API,
     "species_rejection_delete": _API,
     "species_duplicate_dismiss": _API,

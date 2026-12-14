@@ -2617,7 +2617,7 @@ class ClubMember(CachedPropertiesMixin, ContactRecord):
         ClubMailRoute.objects.filter(member=duplicate).update(member=self)
         # An unpaid dues invoice renews whoever it names.
         Invoice.objects.filter(club_member=duplicate).update(club_member=self)
-        for column in ("auction_email_member", "contact_email_member"):
+        for column in ("auction_email_member", "contact_email_member", "donation_email_member"):
             Club.objects.filter(**{column: duplicate}).update(**{column: self})
 
         moved = list(AuctionTOS.objects.filter(clubmember=duplicate).values_list("pk", flat=True))
