@@ -458,7 +458,7 @@ class DynamicSetLotWinnerTests(StandardTestCase):
         Bid.objects.create(user=self.userB, lot_number=lot, amount=10)
         data = self.post(price="10", winner="504")
         self.assertEqual(data["price"], "An online bid is at least this much")
-        self.assertIn("online", data["winner"])
+        self.assertIn("online high bidder", data["winner"])
         self.assertNotIn("more than", data["winner"])
         self.assert_unsold()
 

@@ -416,6 +416,19 @@ class ClubEmailRoutingTests(TestCase):
     @override_settings(
         ADMINS=[("Admin", "admin@example.com")], SES_ROUTE_EMAILS_ENABLED=True, EMAIL_ROUTING_DOMAIN="auction.fish"
     )
+    def test_old_per_vendor_donation_reply_addresses_go_to_the_club_contact(self):
+        club = Club.objects.create(name="Donation Club")
+        member_user = User.objects.create_user("donation_route", email="donations@example.com", password="pw")
+        member = ClubMember.objects.create(club=club, user=member_user, permission_add_edit=True)
+        club.contact_email_member = member
+        club.save(update_fields=["contact_email_member"])
+        for key in ("0123456789abcdef", "a-b-c"):
+            self.assertEqual(resolve_routed_recipient(f"{club.slug}-donations-{key}"), "donations@example.com")
+        self.assertIsNone(resolve_routed_recipient("no-such-club-donations-abc"))
+
+    @override_settings(
+        ADMINS=[("Admin", "admin@example.com")], SES_ROUTE_EMAILS_ENABLED=True, EMAIL_ROUTING_DOMAIN="auction.fish"
+    )
     def test_resolve_routed_recipient_returns_none_for_unknown_aliases(self):
         """Unrecognized aliases and missing clubs or auctions return None, so the caller can drop them."""
         club = Club.objects.create(name="Fallback Club")

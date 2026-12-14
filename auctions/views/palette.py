@@ -148,7 +148,9 @@ class CommandPaletteView(View):
 
     def get(self, request, *args, **kwargs):
         from auctions import command_palette
+        from auctions.mcp.auth import ordinary_user
 
+        request.user = ordinary_user(request.user)  # a site admin has no more reach here than any member
         q = request.GET.get("q", "")
         path = request.GET.get("path", "")
         groups = command_palette.with_ask_ai(command_palette.search(request, q, path=path), q, request.user, path)
@@ -302,7 +304,9 @@ class CommandPaletteCancelView(View):
 
     def post(self, request, *args, **kwargs):
         from auctions import palette_assist, palette_routes
+        from auctions.mcp.auth import ordinary_user
 
+        request.user = ordinary_user(request.user)
         try:
             data = json.loads((request.body or b"").decode("utf-8") or "{}")
         except (ValueError, UnicodeDecodeError):

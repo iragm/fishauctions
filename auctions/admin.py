@@ -1648,7 +1648,20 @@ class ContactMessageAdmin(admin.ModelAdmin):
     list_display = ("name", "email", "createdon", "handled")
     list_filter = ("handled",)
     search_fields = ("name", "email", "message")
-    readonly_fields = ("createdon",)
+    # Only ``handled`` is the owner's to change: the rest is what a stranger typed.
+    readonly_fields = ("name", "email", "message", "createdon")
+
+    def has_view_permission(self, request, obj=None):
+        return bool(request.user.is_superuser)
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return bool(request.user.is_superuser)
+
+    def has_delete_permission(self, request, obj=None):
+        return bool(request.user.is_superuser)
 
 
 # Imported to register their pages: moderation queue and advertising.

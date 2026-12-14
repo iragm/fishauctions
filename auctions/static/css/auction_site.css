@@ -1048,3 +1048,8 @@ body.has-unsaved-changes-bar {
     max-width: 100%;
     height: auto !important;
 }
+
+/* Where the browser can't do push, webpush_guarded_header.html puts this class on <html>. */
+html.no-webpush #webpush-subscribe-button {
+    display: none !important;
+}

@@ -125,9 +125,10 @@ class Command(BaseCommand):
         return name_counts(self.lots, limit)
 
     def _apply(self, species, names, *, teach=False):
-        """:func:`~auctions.species_admin.apply_species` with this run's flags; ``(lots, refiled)``."""
+        """:func:`~auctions.species_admin.apply_species` with this run's flags; ``(lots, refiled)``.
+        Only the reviewed pass (``teach``) is a person's answer, so only it stamps the lots."""
         return apply_species(
-            self.lots, species, names, set_category=self.set_category, teach=teach, dry_run=self.dry_run
+            self.lots, species, names, set_category=self.set_category, teach=teach, dry_run=self.dry_run, stamp=teach
         )
 
     # ------------------------------------------------------------------ status

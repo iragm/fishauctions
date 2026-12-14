@@ -200,6 +200,17 @@ class BuyerTests(StruggleTestCase):
         row = self.signal(self.run_read(admin_struggles.buyer_struggles), "bid_confirm_cancelled")
         self.assertEqual(row["next_action"], {"joined the auction": 1, "bid on this lot": 1})
 
+    def test_a_bid_in_another_auction_is_not_the_follow_up(self):
+        long_ago = timezone.now() - timedelta(hours=2)
+        AbandonedBid.objects.create(lot=self.lot, user=self.userB, stage="confirm")
+        AbandonedBid.objects.update(updatedon=long_ago)
+        elsewhere = Lot.objects.exclude(auction=self.lot.auction).filter(is_deleted=False).first()
+        self.assertIsNotNone(elsewhere)
+        other = Bid.objects.create(user=self.userB, lot_number=elsewhere, amount=7)
+        Bid.objects.filter(pk=other.pk).update(last_bid_time=long_ago + timedelta(minutes=1))
+        row = self.signal(self.run_read(admin_struggles.buyer_struggles), "bid_confirm_cancelled")
+        self.assertEqual(row["next_action"], {"nothing, left": 1})
+
     def test_removed_bids_count_only_real_removals(self):
         own = Bid.objects.create(user=self.user_with_no_lots, lot_number=self.unsoldLot, amount=5)
         other = Bid.objects.create(user=self.userB, lot_number=self.unsoldLot, amount=6)

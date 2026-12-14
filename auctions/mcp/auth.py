@@ -151,6 +151,9 @@ def ordinary_user(user):
     fresh.has_perm = lambda *args, **kwargs: False
     fresh.has_perms = lambda *args, **kwargs: False
     fresh.has_module_perms = lambda *args, **kwargs: False
+    fresh.get_all_permissions = lambda *args, **kwargs: set()
+    fresh.get_user_permissions = lambda *args, **kwargs: set()
+    fresh.get_group_permissions = lambda *args, **kwargs: set()
     return fresh
 
 

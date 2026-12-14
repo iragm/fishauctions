@@ -1037,10 +1037,11 @@ def _lot_name_key(name):
     return " ".join(re.sub(r"[\W_]+", " ", str(name or "")).casefold().split())
 
 
-def same_name_hint(auction, tos, lot_name, exclude_pk=None):
+def same_name_hint(auction, tos, lot_name, exclude_pk=None, fence=None):
     """One short line when ``tos`` already has a lot of the same (normalised) name in ``auction``, else "".
 
-    Only a hint: people add two of the same thing on purpose, so callers show it and never block.
+    Only a hint: people add two of the same thing on purpose, so callers show it and never block. *fence*
+    wraps the name when the line goes to an assistant, which must not read a lot name as its own words.
     """
     key = _lot_name_key(lot_name)
     if not key or not tos:
@@ -1050,7 +1051,8 @@ def same_name_hint(auction, tos, lot_name, exclude_pk=None):
     names = Lot.objects.filter(auction=auction, auctiontos_seller=tos, is_deleted=False).exclude(pk=exclude_pk)
     for existing in names.values_list("lot_name", flat=True):
         if _lot_name_key(existing) == key:
-            return f"You already have a lot called {str(lot_name).strip()} here."
+            shown = fence(str(lot_name).strip()) if fence else str(lot_name).strip()
+            return f"You already have a lot called {shown} here."
     return ""
 
 

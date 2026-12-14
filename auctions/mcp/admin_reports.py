@@ -1076,6 +1076,11 @@ def read_feedback(request, params: dict[str, Any]) -> dict[str, Any]:
     )
 
 
+#: Messages one read returns, and characters of any one message kept (it says when it was cut).
+CONTACT_QUEUE_LIMIT = 20
+CONTACT_MESSAGE_CHARS = 2000
+
+
 def read_contact_queue(request, params: dict[str, Any]) -> dict[str, Any]:
     """Unhandled contact form messages from signed-out visitors, oldest first, with the read_feedback cursor.
 
@@ -1090,13 +1095,14 @@ def read_contact_queue(request, params: dict[str, Any]) -> dict[str, Any]:
         return palette_actions._error(
             f"since must be an ISO datetime such as 2026-01-31T12:00:00+00:00, not {raw[:40]!r}"
         )
-    limit = max(1, min(_int(params, "limit", 50) or 50, 200))
+    limit = max(1, min(_int(params, "limit", CONTACT_QUEUE_LIMIT) or CONTACT_QUEUE_LIMIT, 200))
     seen = _ids(str(params.get("seen") or ""))
     rows = (
         ContactMessage.objects.filter(handled=False, createdon__gte=since)
         .exclude(pk__in=seen)
         .order_by("createdon", "pk")
     )
+    total = rows.count()
     found = list(rows[: limit + 1])
     more = len(found) > limit
     found = found[:limit]
@@ -1106,17 +1112,19 @@ def read_contact_queue(request, params: dict[str, Any]) -> dict[str, Any]:
             "received_on": message.createdon.isoformat(),
             "name": fence(message.name),
             "reply_to": message.email,
-            "message": palette_actions.untrusted(message.message),
+            "message": palette_actions.untrusted(message.message[:CONTACT_MESSAGE_CHARS]),
+            **({"truncated": True} if len(message.message) > CONTACT_MESSAGE_CHARS else {}),
         }
         for message in found
     ]
     next_since = found[-1].createdon.isoformat() if found else since.isoformat()
     next_seen = [m.pk for m in found if m.createdon == found[-1].createdon] if found else seen
-    summary = f"{len(items)} unhandled contact messages from signed-out visitors after {since.isoformat()}"
+    summary = f"{len(items)} of {total} unhandled contact messages from signed-out visitors after {since.isoformat()}"
     summary += "; more remain, call again with next_since." if more else "."
     return _ok(
         summary,
         messages=items,
+        count=total,
         more=more,
         next_since=next_since,
         next_seen=",".join(str(pk) for pk in next_seen),
@@ -2080,7 +2088,7 @@ READS: list[Action] = [
                 "string, optional, default 7 days ago. An ISO datetime; messages received at or after it "
                 "are returned. Pass the previous call's next_since."
             ),
-            "limit": "integer, optional, default 50, at most 200.",
+            "limit": "integer, optional, default 20, at most 200. Each message is cut at 2000 characters (truncated: true).",
             "seen": "string, optional. Comma-separated message numbers already handled: the previous call's next_seen.",
         },
         danger=DANGER_SAFE,

@@ -112,22 +112,34 @@
     // a usable file is picked.
     function guardInput(input, onError) {
         var settled = null;
+        var latest = 0;  // the newest pick: an older one finishing late must not overwrite it
         input.addEventListener('change', function () {
             var file = input.files && input.files[0];
             if (!file || file === settled) {
                 return;
             }
+            var token = ++latest;
             var ready = file.size > MAX_UPLOAD_BYTES ? fitForUpload(file) : snapshot(file);
-            whileBusy(input.form, ready).then(function (usable) {
+            var buttons = input.form ? input.form.querySelectorAll('[type=submit]') : [];
+            buttons.forEach(function (button) { button.disabled = true; });
+            function release() {
+                // Only the newest pick lets go: an older one settling must not unlock the form early.
+                if (token === latest) buttons.forEach(function (button) { button.disabled = false; });
+            }
+            ready.then(function (usable) {
+                if (token !== latest) return release();
                 settled = usable;
                 setInputFile(input, usable);
                 onError('');
                 input.dispatchEvent(new Event('change', {bubbles: true}));
+                release();
             }, function (error) {
+                if (token !== latest) return release();
                 settled = null;
                 setInputFile(input, null);
                 input.dispatchEvent(new Event('change', {bubbles: true}));
                 onError(error.message);
+                release();
             });
         });
     }

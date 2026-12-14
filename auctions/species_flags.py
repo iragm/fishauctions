@@ -96,16 +96,17 @@ def confirm(request, lot) -> int:
     return settled
 
 
-def fix(request, lot, typed: str) -> dict:
-    """ "Fix": put the species *typed* names on the lot, through ``set_lot_species``'s own code."""
+def fix(request, lot, typed: str, chosen=None) -> dict:
+    """ "Fix": put the species *typed* names on the lot, through ``set_lot_species``'s own code. *chosen*, a
+    species already in hand, is applied by itself rather than found again by its name."""
     from auctions.palette_actions import _error, apply_lot_species
 
     user = request.user
     if not can_fix(lot, user):
         return _error(str(lot.cannot_change_reason or "Only the seller or an auction admin can change this."))
-    if not typed.strip():
+    if chosen is None and not typed.strip():
         return _error("Type the scientific or common name.")
-    return apply_lot_species(request, lot, is_admin(lot, user), {"species": typed})
+    return apply_lot_species(request, lot, is_admin(lot, user), {"species": typed}, chosen=chosen)
 
 
 def second_choice(lot):
@@ -142,7 +143,7 @@ def switch(request, lot) -> dict:
     if second is None or not can_switch(lot, request.user):
         return _error("There is no other likely species for this lot.")
     offered = lot.species
-    result = fix(request, lot, second.full_scientific_name)
+    result = fix(request, lot, second.full_scientific_name, chosen=second)
     if result.get("ok"):
         lot.refresh_from_db()
         # What the matcher offered, and the lot now disagrees with it: the vote that can retire a bad pairing.

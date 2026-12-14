@@ -650,7 +650,7 @@ class SameNameHintTests(_OpenInPersonAuction):
         params = {"name": self.lot_name, "auction": self.in_person_auction.slug}
         result = palette_actions.run_action(request, "add_lot", params)
         self.assertTrue(result.get("ok"), result)
-        self.assertEqual(result["hint"], "You already have a lot called Java moss here.")
+        self.assertEqual(result["hint"], "You already have a lot called «Java moss» here.")
         self.assertIn("You already have a lot called", result["summary"] if "summary" in result else str(result))
         self.assertEqual(Lot.objects.filter(auctiontos_seller=self.tos).count(), 2)
         again = palette_actions.run_action(request, "add_lot", {**params, "name": "Something else"})

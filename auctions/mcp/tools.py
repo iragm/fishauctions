@@ -320,8 +320,14 @@ def _dump(payload: Any) -> str:
     return json.dumps(payload, separators=(",", ":"), ensure_ascii=False, default=str)
 
 
-def _first_page_that_fits(payload: Any) -> str | None:
+_OLD_PAGING = re.compile(
+    r"\s*Showing \d+-\d+ of \d+(?:\.|: the full page was over \d+ characters\.)(?: Ask again with offset=\d+ for the rest\.)?"
+)
+
+
+def first_page_that_fits(payload: Any, render=_dump) -> dict[str, Any] | None:
     """A list result too big to send, cut to the rows that fit; ``None`` when it isn't a list result.
+    ``render`` turns a candidate into the text actually sent, so the budget is spent on that text.
 
     Every list resolver answers ``count`` (the whole answer), ``offset``, ``showing`` and one list of
     ``showing`` rows. The rows that fit go back with ``next_offset`` and a one-line ``note``, rather than
@@ -349,19 +355,47 @@ def _first_page_that_fits(payload: Any) -> str | None:
         if more:
             result["next_offset"] = end
         if isinstance(summary, str):
-            result["summary"] = f"{summary} {note}"
+            # The resolver's own "Showing 1-50 ... offset=50" sentence describes the page that was cut.
+            result["summary"] = f"{_OLD_PAGING.sub('', summary).rstrip()} {note}"
         return result
 
     low, high = 0, len(rows) - 1  # the most rows that fit: the full page was already too big
     while low < high:
         middle = (low + high + 1) // 2
-        if len(_dump(page(middle))) <= MAX_RESULT_CHARS:
+        if len(render(page(middle))) <= MAX_RESULT_CHARS:
             low = middle
         else:
             high = middle - 1
     if low == 0:
         return None
-    return _dump(page(low))
+    return page(low)
+
+
+def _first_page_that_fits(payload: Any) -> str | None:
+    paged = first_page_that_fits(payload)
+    return None if paged is None else _dump(paged)
+
+
+def too_large_error(payload: Any, *, operation_completed: bool = False) -> dict[str, Any]:
+    """The answer that replaces a result nothing can cut down to size."""
+    # The summary is a resolver's string and may itself be the oversized part.
+    summary = payload.get("summary") if isinstance(payload, dict) else None
+    if isinstance(summary, str) and len(summary) > SUMMARY_CHARS:
+        summary = summary[:SUMMARY_CHARS] + "…"
+    return {
+        "status": "error",
+        "error_code": "result_too_large",
+        "error": "That result was too big to send.",
+        "summary": summary,
+        "operation_completed": operation_completed,
+        "retryable": False,
+        "what_to_do": (
+            "The operation completed. Do not repeat the write; inspect the result with a read tool."
+            if operation_completed
+            else "Ask for less of it: most list tools take limit and offset, and the search tools "
+            f"take a narrower query. The ceiling is {MAX_RESULT_CHARS} characters."
+        ),
+    }
 
 
 def _text(payload: Any, *, operation_completed: bool = False) -> str:
@@ -376,27 +410,8 @@ def _text(payload: Any, *, operation_completed: bool = False) -> str:
     paged = _first_page_that_fits(payload)
     if paged is not None:
         return paged
-    # The summary is a resolver's string and may itself be the oversized part.
-    summary = payload.get("summary") if isinstance(payload, dict) else None
-    if isinstance(summary, str) and len(summary) > SUMMARY_CHARS:
-        summary = summary[:SUMMARY_CHARS] + "…"
     return json.dumps(
-        {
-            "status": "error",
-            "error_code": "result_too_large",
-            "error": "That result was too big to send.",
-            "summary": summary,
-            "operation_completed": operation_completed,
-            "retryable": False,
-            "what_to_do": (
-                "The operation completed. Do not repeat the write; inspect the result with a read tool."
-                if operation_completed
-                else "Ask for less of it: most list tools take limit and offset, and the search tools "
-                f"take a narrower query. The ceiling is {MAX_RESULT_CHARS} characters."
-            ),
-        },
-        separators=(",", ":"),
-        ensure_ascii=False,
+        too_large_error(payload, operation_completed=operation_completed), separators=(",", ":"), ensure_ascii=False
     )
 
 

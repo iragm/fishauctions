@@ -67,6 +67,8 @@ def resolve_routing_info(local_part):
       agent address is itself on this domain
     - ``<club-slug>-auctions`` -> oldest non-admin auction manager, then admin, then site admin
     - ``<club-slug>-contact`` -> oldest non-admin membership manager, then admin, else drop
+    - ``<club-slug>-donations-<anything>`` -> the same as ``<club-slug>-contact``: the per-vendor reply
+      addresses of old donation emails, whose key is no longer stored, so a reply is forwarded as plain mail
     - ``<auction-slug>`` -> the club's auction manager, else the auction creator
 
     Returns ``{"recipient": ..., "display_name": ...}``.
@@ -111,6 +113,15 @@ def resolve_routing_info(local_part):
         if not routing_email:
             return None
         return {"recipient": routing_email, "display_name": club.name}
+
+    marker = "-donations-"
+    position = local_part.find(marker)
+    while position > 0:
+        club = Club.objects.filter(slug=local_part[:position]).first()
+        if club:
+            routing_email = club.contact_routing_email
+            return {"recipient": routing_email, "display_name": club.name} if routing_email else None
+        position = local_part.find(marker, position + 1)
 
     auction = Auction.objects.filter(slug=local_part, is_deleted=False).select_related("created_by", "club").first()
     if auction:

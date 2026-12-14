@@ -446,6 +446,21 @@ class ContactQueueTests(Helpers):
         # A read marks nothing.
         self.assertFalse(ContactMessage.objects.get(pk=waiting.pk).handled)
 
+    def test_a_long_message_is_cut_and_the_count_says_how_many_wait(self):
+        self.queue(message="x" * 5000)
+        self.queue(message="short")
+        result = self.run_report("read_contact_queue")
+        self.assertEqual(result["count"], 2)
+        long, short = result["messages"]
+        self.assertTrue(long["truncated"])
+        self.assertLess(len(long["message"]), 2200)
+        self.assertNotIn("truncated", short)
+        # 20 by default.
+        for _ in range(25):
+            self.queue()
+        page = self.run_report("read_contact_queue")
+        self.assertEqual((len(page["messages"]), page["count"], page["more"]), (20, 27, True))
+
     def test_the_cursor_returns_nothing_twice(self):
         first = self.queue()
         result = self.run_report("read_contact_queue")

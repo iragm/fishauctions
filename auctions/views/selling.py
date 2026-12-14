@@ -234,7 +234,11 @@ class DynamicSetLotWinner(LoginRequiredMixin, AuctionViewMixin, TemplateView):
         ):
             if price and price <= lot.max_bid and f"{winner}" != f"{lot.high_bidder_for_admins}":
                 price_error = "An online bid is at least this much"
-                winner_error = f"Bidder {lot.high_bidder_for_admins} bid {lot.currency_symbol}{lot.max_bid} online"
+                # The proxy maximum is secret: say who leads and the price they hold, never what they would pay.
+                winner_error = (
+                    f"Bidder {lot.high_bidder_for_admins} is the online high bidder "
+                    f"at {lot.currency_symbol}{lot.high_bid}"
+                )
         if not price_error and price and lot and not lot_error and action != "force_save":
             if lot.reserve_price and price < lot.reserve_price:
                 price_error = f"This lot's minimum bid is ${lot.reserve_price}"

@@ -269,14 +269,16 @@ def _closest_auctions(user, hint: str) -> str:
     title or slug, or their most recent ones when nothing looks alike; ``""`` when they can see none.
 
     The slug is what the next call passes as ``auction``. Only auctions the caller could have named anyway
-    (:func:`command_palette._visible_auctions`) are offered, so a wrong guess never lists anything private.
+    (what :func:`resolve_auction` can match: :func:`command_palette._joined_auctions` and the promoted ones
+    visible to them) are offered, so a wrong guess never lists anything private, nor anything it couldn't open.
     """
     from difflib import SequenceMatcher
 
     wanted = re.sub(r"[_\s-]+", " ", hint or "").strip().lower()
-    candidates = list(
-        command_palette._visible_auctions(user).order_by("-date_start").values_list("title", "slug")[:300]
+    reachable = command_palette._joined_auctions(user) | command_palette._visible_auctions(user).filter(
+        promote_this_auction=True
     )
+    candidates = list(reachable.order_by("-date_start").values_list("title", "slug").distinct()[:300])
 
     def likeness(candidate) -> float:
         title, slug = candidate
@@ -1053,7 +1055,7 @@ def _create_one_lot(request, auction, tos, for_self, params: dict[str, Any]) -> 
         # Not a QuickAddLot field, so set on the instance.
         lot.reference_link = reference_link
     # Before the save, so the lot isn't its own duplicate. A hint in the result, never a block.
-    same_name = same_name_hint(auction, tos, lot.lot_name)
+    same_name = same_name_hint(auction, tos, lot.lot_name, fence=untrusted_short)
     save_new_lot(lot, auction=auction, tos=tos, added_by=user)
     copied_images = copy_lot_images(previous, lot) if previous else []
     auction.create_history(
@@ -11456,9 +11458,11 @@ def set_lot_species(request, params: dict[str, Any]) -> dict[str, Any]:
     return apply_lot_species(request, lot, is_admin, params)
 
 
-def apply_lot_species(request, lot, is_admin, params: dict[str, Any]) -> dict[str, Any]:
+def apply_lot_species(request, lot, is_admin, params: dict[str, Any], chosen=None) -> dict[str, Any]:
     """:func:`set_lot_species` once the caller is known to be allowed: also the lot page's "Fix" on a
-    flagged species (``auctions/species_flags.py``), which has its own rule for who may."""
+    flagged species (``auctions/species_flags.py``), which has its own rule for who may. *chosen* is a
+    species the caller already holds (never from request parameters): it is applied as it is, not looked up
+    again by name."""
     from .species_matching import suggest_species
 
     user = request.user
@@ -11482,6 +11486,8 @@ def apply_lot_species(request, lot, is_admin, params: dict[str, Any]) -> dict[st
         )
 
     typed = _str(params, "species") or _str(params, "scientific_name") or _str(params, "name")
+    if chosen is not None:
+        typed = chosen.full_scientific_name
     from_the_lot_name = not typed
     if from_the_lot_name:
         typed = lot.lot_name or ""
@@ -11492,7 +11498,7 @@ def apply_lot_species(request, lot, is_admin, params: dict[str, Any]) -> dict[st
     kwargs = {"user": user, "use_llm": False}
     if club:
         kwargs["club"] = club
-    matches, _source = suggest_species(typed, **kwargs)
+    matches, _source = ([chosen], "chosen") if chosen is not None else suggest_species(typed, **kwargs)
     if not matches:
         return _error(
             f"Nothing on the species list matches “{typed}”. If it is on the list under a name "

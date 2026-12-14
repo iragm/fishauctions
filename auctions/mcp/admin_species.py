@@ -655,7 +655,7 @@ def backfill_species(request, params: dict[str, Any]) -> dict[str, Any]:
         return _error(problem or lots_problem)
     set_category = bool(palette_actions._flag(params, "set_category"))
     applied, skipped, total, refiled = 0, [], 0, 0
-    species_admin.settle_remembered(lots)
+    species_admin.settle_remembered(lots.filter(lot_name__in=names))
     for name in names:
         species, _source = species_admin.automatic_answer(name)
         if species is None:
@@ -690,6 +690,7 @@ def set_species_on_lot_names(request, params: dict[str, Any]) -> dict[str, Any]:
         set_category=bool(palette_actions._flag(params, "set_category")),
         teach=palette_actions._flag(params, "remember") is not False,
         user=request.user,
+        stamp=True,
     )
     summary = f"{species.label} set on {count} lot(s)."
     if refiled:

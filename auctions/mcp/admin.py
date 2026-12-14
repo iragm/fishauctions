@@ -407,21 +407,39 @@ def private_result(result: dict[str, Any], tool: str = "") -> dict[str, Any]:
     ]
     if isinstance(structured, dict):
         structured = _with_club_contact(tool, structured)
+        # The sender's address is read first: fencing a club name inside it would stop it matching.
+        queue_emails = _contact_queue_emails(tool, structured)
         if tool not in CLUB_NAME_FENCE_SKIPPED:
             structured = fence_club_names(structured)
         contacts = _club_contacts(tool, structured)
-        queue_emails = _contact_queue_emails(tool, structured)
         structured = _restore_club_contacts(tool, private(structured), contacts)
         if queue_emails:
             structured = _restore_contact_queue_emails(structured, queue_emails)
-        result = {**result, "structuredContent": structured}
         if content and content[0].get("type") == "text":
-            content[0]["text"] = json.dumps(structured, indent=2, default=str)
+            structured, text = _fit_admin_text(structured)
+            content[0]["text"] = text
+        result = {**result, "structuredContent": structured}
     else:
         for block in content:
             if block.get("type") == "text":
                 block["text"] = redact(block.get("text") or "")
     return {**result, "content": content}
+
+
+def _admin_text(structured: Any) -> str:
+    return json.dumps(structured, indent=2, default=str)
+
+
+def _fit_admin_text(structured: dict[str, Any]) -> tuple[dict[str, Any], str]:
+    """``structured`` and the text sent for it, within ``tools.MAX_RESULT_CHARS``. The shared resolvers size a
+    page against compact JSON, and this endpoint sends it indented: a list is cut again against that text."""
+    text = _admin_text(structured)
+    if len(text) <= tools.MAX_RESULT_CHARS:
+        return structured, text
+    paged = tools.first_page_that_fits(structured, render=_admin_text)
+    if paged is None:
+        paged = tools.too_large_error(structured)
+    return paged, _admin_text(paged)
 
 
 #: Dashboard renders, log reads and health checks per credential per hour. Each can be a heavy query
@@ -1770,8 +1788,9 @@ def add_club(request, params: dict[str, Any]) -> dict[str, Any]:
 
 
 #: Clubs per ``list_clubs`` page by default and at most: a full row with a website, Facebook page and
-#: meeting place is about 450 characters, so 30 stays well inside ``tools.MAX_RESULT_CHARS``.
-CLUB_DIRECTORY_PAGE = 30
+#: meeting place is about 450 characters, and about 700 as this endpoint indents it, so 20 stays well
+#: inside ``tools.MAX_RESULT_CHARS``.
+CLUB_DIRECTORY_PAGE = 20
 
 
 def _last_real_auctions(clubs) -> dict[int, Any]:

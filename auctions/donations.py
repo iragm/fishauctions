@@ -388,8 +388,8 @@ def record_own_email(
     and only the newest reply moves the status; the follow-up clock runs from the newest message.
 
     A *message_id* this vendor already has is the same message, so going back over a mailbox files
-    nothing twice. *summary* and *status* are the caller's reading of a reply, held to what
-    :func:`summarize_incoming` may write: a bounce gets neither, and a status goes through
+    nothing twice. *summary* and *status* are the caller's reading of a reply, kept to
+    :data:`SUMMARY_LENGTH` characters: a bounce gets neither, and a status goes through
     :func:`apply_incoming_status` and its floors.
 
     Raises :class:`DonationSendError` for a message from :func:`came_through_this_site`.

@@ -9151,8 +9151,25 @@ class Lot(CachedPropertiesMixin, models.Model):
         self.refund_issued_to = None
         return cleared
 
+    def _unstamp_species_review_if_renamed(self, kwargs):
+        """A reviewed lot renamed is a new question: the stamp said somebody decided about the old name."""
+        if self._state.adding or not self.pk or not self.species_reviewed_on:
+            return
+        deferred = self.get_deferred_fields()
+        if "lot_name" in deferred or "species_reviewed_on" in deferred:
+            return
+        update_fields = kwargs.get("update_fields")
+        if update_fields is not None and "lot_name" not in update_fields:
+            return
+        before = Lot.objects.filter(pk=self.pk).values_list("lot_name", flat=True).first()
+        if before is not None and before != self.lot_name:
+            self.species_reviewed_on = None
+            if update_fields is not None:
+                kwargs["update_fields"] = {*update_fields, "species_reviewed_on"}
+
     def _do_save(self, *args, **kwargs):
         """Internal method to complete the save operation"""
+        self._unstamp_species_review_if_renamed(kwargs)
         # Seller-dash auctions: bidder_number-lot_number.
         if not self.custom_lot_number and self.auction and self.auction.use_seller_dash_lot_numbering:
             if self.auctiontos_seller:

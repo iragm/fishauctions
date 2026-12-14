@@ -184,6 +184,9 @@ BUYER_SIGNALS: dict[str, tuple[str, str]] = {
 
 NEXT_ACTION_WINDOW = timedelta(minutes=30)
 
+#: Cancels whose half-hour windows one query ORs together.
+WINDOWS_PER_QUERY = 100
+
 
 def _next_actions(rows: list[tuple]) -> dict[str, int]:
     """What each cancelled bid confirmation was followed by, within ``NEXT_ACTION_WINDOW``, as counts.
@@ -197,29 +200,35 @@ def _next_actions(rows: list[tuple]) -> dict[str, int]:
 
     now = timezone.now()
     rows = [row for row in rows if row[4] + NEXT_ACTION_WINDOW <= now]
-    users = sorted({row[2] for row in rows})
     events: dict[Any, list[tuple]] = defaultdict(list)
-    for start in range(0, len(users), PAIRS_PER_QUERY):
-        chunk = users[start : start + PAIRS_PER_QUERY]
-        floor = min(row[4] for row in rows if row[2] in chunk)
-        for user_id, lot_id, when in Bid.objects.filter(user_id__in=chunk, last_bid_time__gte=floor).values_list(
-            "user_id", "lot_number_id", "last_bid_time"
+
+    def windows(field: str, chunk: list[tuple]) -> Q:
+        # Only each cancel's own half hour, not everything its person did since their earliest cancel.
+        found = Q(pk__in=[])
+        for _lot, _auction, user_id, _stage, when in chunk:
+            found |= Q(**{"user_id": user_id, f"{field}__gt": when, f"{field}__lte": when + NEXT_ACTION_WINDOW})
+        return found
+
+    for start in range(0, len(rows), WINDOWS_PER_QUERY):
+        chunk = rows[start : start + WINDOWS_PER_QUERY]
+        for user_id, lot_id, auction_id, when in Bid.objects.filter(windows("last_bid_time", chunk)).values_list(
+            "user_id", "lot_number_id", "lot_number__auction_id", "last_bid_time"
         ):
-            events[user_id].append((when, "bid", lot_id, None))
-        for user_id, auction_id, when in AuctionTOS.objects.filter(user_id__in=chunk, createdon__gte=floor).values_list(
+            events[user_id].append((when, "bid", lot_id, auction_id))
+        for user_id, auction_id, when in AuctionTOS.objects.filter(windows("createdon", chunk)).values_list(
             "user_id", "auction_id", "createdon"
         ):
             events[user_id].append((when, "join", None, auction_id))
-        for user_id, lot_id, when in PageView.objects.filter(user_id__in=chunk, date_start__gte=floor).values_list(
+        for user_id, lot_id, when in PageView.objects.filter(windows("date_start", chunk)).values_list(
             "user_id", "lot_number_id", "date_start"
         ):
             events[user_id].append((when, "page", lot_id, None))
     counts: Counter = Counter()
     for lot_id, auction_id, user_id, _stage, when in rows:
         later = sorted((e for e in events[user_id] if when < e[0] <= when + NEXT_ACTION_WINDOW), key=lambda e: e[0])
-        # A bid or join elsewhere isn't this cancel's follow-up; a page view of this lot is a reload.
+        # A bid or join in another auction isn't this cancel's follow-up; a page view of this lot is a reload.
         for _when, kind, event_lot, event_auction in later:
-            if kind == "join" and event_auction != auction_id:
+            if kind in ("join", "bid") and event_auction != auction_id:
                 continue
             if kind == "bid":
                 counts["bid on this lot" if event_lot == lot_id else "bid on another lot"] += 1
