@@ -71,10 +71,8 @@ beautifulsoup4
 # Pinned to the minor version: extract.py overrides DocxConverter._image_to_html, a documented hook
 # that a 0.x release could still rename; test_documents fails loudly if it does.
 markitdown[pdf,docx,pptx,xlsx,xls,outlook]~=0.1.8
-# <0.7: 0.7+ raises DecryptionError on a value it can't decrypt (0.6 returned it as-is), and
-# migration 0208 encrypted SquareSeller tokens without re-encrypting existing rows. Lift once
-# production's SquareSeller and Club secrets are confirmed to decrypt under 0.7+ (or are re-saved).
-django-encrypted-model-fields<0.7
+# 0.7+ raises DecryptionError on plaintext; migration 0561 encrypted what 0208 left behind.
+django-encrypted-model-fields
 celery
 django-celery-beat
 redis

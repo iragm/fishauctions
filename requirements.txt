@@ -179,7 +179,7 @@ django-debug-toolbar==9.0.0
     # via -r requirements.in
 django-el-pagination==4.1.2
     # via -r requirements.in
-django-encrypted-model-fields==0.6.5
+django-encrypted-model-fields==1.2.0
     # via -r requirements.in
 django-extensions==4.1
     # via -r requirements.in

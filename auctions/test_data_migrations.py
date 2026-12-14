@@ -2,6 +2,7 @@
 (entrypoint.sh won't start on a failed migrate). These run forward steps on what a hand-edited site can hold.
 """
 
+import base64
 from importlib import import_module
 
 from django.apps import apps
@@ -84,3 +85,63 @@ class RetiredBlogEditedTemplateTests(TestCase):
         self.forwards()
         for template in EmailTemplate.objects.filter(name="auction_first"):
             self.assertNotIn("/blog/", template.content)
+
+
+class ReencryptPlaintextSecretsTests(TestCase):
+    """0561 encrypts tokens saved before their field was encrypted, and nothing else."""
+
+    def setUp(self):
+        from django.contrib.auth.models import User
+
+        from auctions.models import Club, SquareSeller
+
+        self.seller = SquareSeller.objects.create(
+            user=User.objects.create_user("seller"), access_token="new", refresh_token="kept"
+        )
+        self.club = Club.objects.create(name="Secrets club", brevo_api_key="key")
+
+    def raw(self, table, column, pk):
+        from django.db import connection
+
+        with connection.cursor() as cursor:
+            cursor.execute(f"SELECT {column} FROM {table} WHERE id = %s", [pk])  # noqa: S608
+            return cursor.fetchone()[0]
+
+    def set_raw(self, table, column, pk, value):
+        from django.db import connection
+
+        with connection.cursor() as cursor:
+            cursor.execute(f"UPDATE {table} SET {column} = %s WHERE id = %s", [value, pk])  # noqa: S608
+
+    def migrate(self):
+        from types import SimpleNamespace
+
+        from django.db import connection
+
+        module = import_module("auctions.migrations.0561_reencrypt_plaintext_secrets")
+        module.reencrypt_plaintext(apps, SimpleNamespace(connection=connection))
+
+    def test_plaintext_is_encrypted_and_encrypted_values_are_untouched(self):
+        from encrypted_model_fields.fields import decrypt_str
+
+        from auctions.models import Club, SquareSeller
+
+        seller_table, club_table = SquareSeller._meta.db_table, Club._meta.db_table
+        self.set_raw(seller_table, "access_token", self.seller.pk, "EAAAplaintext")
+        self.set_raw(club_table, "brevo_api_key", self.club.pk, "")
+        bad_token = base64.urlsafe_b64encode(b"\x80" + bytes(72)).decode()  # Fernet-shaped; no key opens it
+        self.set_raw(club_table, "mailchimp_access_token", self.club.pk, bad_token)
+        encrypted_refresh = self.raw(seller_table, "refresh_token", self.seller.pk)
+
+        self.migrate()
+        stored = self.raw(seller_table, "access_token", self.seller.pk)
+        self.assertEqual(decrypt_str(stored), "EAAAplaintext")
+        self.assertEqual(decrypt_str(self.raw(club_table, "brevo_api_key", self.club.pk)), "")
+        self.assertEqual(self.raw(club_table, "mailchimp_access_token", self.club.pk), bad_token)
+        self.assertEqual(self.raw(seller_table, "refresh_token", self.seller.pk), encrypted_refresh)
+        self.assertIsNone(self.raw(club_table, "paypal_secret", self.club.pk))
+
+        self.migrate()
+        self.assertEqual(self.raw(seller_table, "access_token", self.seller.pk), stored)
+        seller = SquareSeller.objects.get(pk=self.seller.pk)
+        self.assertEqual((seller.access_token, seller.refresh_token), ("EAAAplaintext", "kept"))
