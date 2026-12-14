@@ -2,7 +2,8 @@
 
 Four steps, most trustworthy first, stopping at the first that answers:
 
-1. **Exact**: the whole name is a scientific or common name.
+1. **Exact**: the whole name is a scientific or common name, or an old scientific name
+   (:class:`~auctions.models.SpeciesSynonym`), which answers with the species it became.
 2. **Cache**: :class:`~auctions.models.SpeciesSearchCache`. Second, not first: it holds shared
    guesses and must not outrank the species list.
 3. **Search**: token and phrase matching, ranked.
@@ -37,6 +38,7 @@ from .models import (
     SpeciesNameRejection,
     SpeciesNameVote,
     SpeciesSearchCache,
+    SpeciesSynonym,
     normalize_species_name,
 )
 
@@ -392,6 +394,14 @@ def exact_matches(text, user=None, club=None):
     # Nominal species only, or "Neocaridina davidi" also returns its thirteen strains.
     for species in visible_species(user, club).filter(scientific_name__in=candidates, variety="")[:MAX_SUGGESTIONS]:
         found[species.pk] = species
+    # An old scientific name answers with the species it is now called. Exact only, and after the live names.
+    for synonym in (
+        SpeciesSynonym.objects.filter(name_normalized__in=candidates, species__variety="")
+        .filter(_visible(user, club, prefix="species__"))
+        .select_related("species")
+        .order_by("species__trade_rank", "-renamed_on")[:MAX_SUGGESTIONS]
+    ):
+        found.setdefault(synonym.species_id, synonym.species)
     # The designated name (FBname) before synonyms; PreferredName is set on ~3% of rows. Matches the
     # normalised column, which is the only way to reach names with punctuation ("Ram's horn snail").
     for species in visible_species(user, club).filter(common_name_normalized__in=candidates)[:MAX_SUGGESTIONS]:
@@ -869,7 +879,18 @@ def _species_named(scientific_name, user=None, club=None):
     name = (scientific_name or "").strip()
     if not name or len(name.split()) > 3:
         return None
-    return visible_species(user, club).filter(scientific_name__iexact=name, variety="").first()
+    named = visible_species(user, club).filter(scientific_name__iexact=name, variety="").first()
+    if named is not None:
+        return named
+    # A name science has since changed.
+    old = (
+        SpeciesSynonym.objects.filter(name_normalized=normalize(name), species__variety="")
+        .filter(_visible(user, club, prefix="species__"))
+        .select_related("species")
+        .order_by("species__trade_rank", "-renamed_on")
+        .first()
+    )
+    return old.species if old else None
 
 
 def _ready_to_ask(text, user, budget):

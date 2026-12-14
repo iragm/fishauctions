@@ -4026,6 +4026,10 @@ CARES_CLASSIFICATIONS = (
 )
 
 
+#: How long after a rename the old scientific name is shown as "formerly ...".
+FORMERLY_SHOWN_YEARS = 2
+
+
 class Species(models.Model):
     """One species a lot can be tagged with, loaded from FishBase and the curated list.
 
@@ -4238,6 +4242,20 @@ class Species(models.Model):
                 approved=self.approved,
             )
             moved["common_names"] += 1
+        # Old scientific names follow, and so does the losing row's own name: lots typed with it keep matching.
+        carried = set(self.synonyms.values_list("name_normalized", flat=True))
+        for synonym in duplicate.synonyms.all():
+            if synonym.name_normalized not in carried and synonym.name_normalized != normalize_species_name(
+                self.scientific_name
+            ):
+                synonym.species = self
+                synonym.save()
+                carried.add(synonym.name_normalized)
+        lost_name = normalize_species_name(duplicate.scientific_name)
+        if lost_name and not duplicate.variety and lost_name not in carried | {
+            normalize_species_name(self.scientific_name)
+        }:
+            SpeciesSynonym.objects.create(species=self, name=duplicate.scientific_name, source="admin")
         # Cache rows follow the species, minus collisions (search_text is unique).
         kept_texts = set(SpeciesSearchCache.objects.filter(species=self).values_list("search_text", flat=True))
         SpeciesSearchCache.objects.filter(species=duplicate, search_text__in=kept_texts).delete()
@@ -4383,6 +4401,30 @@ class Species(models.Model):
         return self.full_scientific_name or self.common_name
 
     @property
+    def formerly_names(self):
+        """Scientific names science renamed this species from in the last :data:`FORMERLY_SHOWN_YEARS` years,
+        newest first. A strain answers with its nominal species'. Older and unrecorded dates are still kept for
+        matching, just not shown.
+        """
+        owner = self.parent if self.parent_id else self
+        since = timezone.now().date() - datetime.timedelta(days=365 * FORMERLY_SHOWN_YEARS)
+        return list(
+            owner.synonyms.filter(renamed_on__gte=since).order_by("-renamed_on", "name").values_list("name", flat=True)
+        )
+
+    @property
+    def formerly_line(self):
+        """``"formerly Old name"`` while a rename is recent, else ""."""
+        names = self.formerly_names
+        return f"formerly {', '.join(names)}" if names else ""
+
+    @property
+    def label_with_formerly(self):
+        """:attr:`label` plus the recent old name, for pickers."""
+        line = self.formerly_line
+        return f"{self.label} ({line})" if line else self.label
+
+    @property
     def label_with_common_name(self):
         """Scientific name with the common name in brackets, for the language model, which matches against it."""
         name = self.full_scientific_name
@@ -4462,6 +4504,41 @@ class SpeciesCommonName(models.Model):
             models.Index(fields=["name", "is_preferred"]),
             models.Index(fields=["name_normalized", "is_preferred"]),
         ]
+
+
+class SpeciesSynonym(models.Model):
+    """A scientific name a species used to go by, kept for matching forever and shown as "formerly" for a while.
+
+    Written by the FishBase import (its synonyms table, and any species it renames in place), by the curated
+    CSV's ``formerly`` column, and by a site admin. :attr:`renamed_on` is when *this site* learned of the
+    rename; it is blank for a synonym that was always only a synonym, and such a name is never displayed.
+    """
+
+    SOURCE_CHOICES = (("fishbase", "FishBase"), ("curated", "Curated list"), ("admin", "Added on the site"))
+
+    species = models.ForeignKey(Species, on_delete=models.CASCADE, related_name="synonyms")
+    name = models.CharField(max_length=255)
+    name.help_text = "The old scientific name as written, e.g. Pelvicachromis taeniatus."
+    name_normalized = models.CharField(max_length=120, db_index=True)
+    name_normalized.help_text = "What lookups match on, by normalize_species_name.  Rebuilt on save."
+    source = models.CharField(max_length=20, choices=SOURCE_CHOICES, default="admin")
+    renamed_on = models.DateField(null=True, blank=True)
+    renamed_on.help_text = (
+        "When the site found the rename.  The old name is shown as 'formerly' for FORMERLY_SHOWN_YEARS "
+        "after this; blank means never shown."
+    )
+    created = models.DateTimeField(auto_now_add=True)
+
+    def save(self, *args, **kwargs):
+        self.name_normalized = normalize_species_name(self.name)
+        super().save(*args, **kwargs)
+
+    def __str__(self):
+        return f"{self.name} -> {self.species}"
+
+    class Meta:
+        ordering = ["name"]
+        unique_together = ("species", "name_normalized")
 
 
 class SpeciesSearchCache(models.Model):

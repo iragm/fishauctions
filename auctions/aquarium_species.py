@@ -11,7 +11,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from django.db import transaction
+from django.utils import timezone
 
+from . import species_synonyms
 from .models import Species, SpeciesCommonName, normalize_species_name
 from .species_categories import CategoryResolver
 
@@ -52,6 +54,7 @@ class Row:
     order: str
     kind: str
     habitats: list[str]
+    formerly: list[str] = field(default_factory=list)
 
     @property
     def genus(self):
@@ -90,6 +93,8 @@ class Result:
     common_names: int = 0
     #: Rows that only taught names to a species some other list owns.
     adopted: int = 0
+    #: Old scientific names newly attached from the ``formerly`` column.
+    formerly: int = 0
     skipped: list[str] = field(default_factory=list)
 
 
@@ -113,6 +118,7 @@ def read_rows(path=DATA_FILE):
                 order=(raw.get("order") or "").strip(),
                 kind=(raw.get("kind") or "").strip(),
                 habitats=[part.strip() for part in (raw.get("habitat") or "").split("|") if part.strip()],
+                formerly=[part.strip() for part in (raw.get("formerly") or "").split("|") if part.strip()],
             )
         )
     return rows
@@ -268,6 +274,10 @@ def load(path=DATA_FILE, *, dry_run=False):
         SpeciesCommonName.objects.bulk_create(new)
         result.common_names += len(new)
         named.add(species.pk)
+        # "formerly" is a rename the list is telling us about, so a newly mapped name is shown for a while.
+        for old_name in row.formerly:
+            _, created = species_synonyms.record(species, old_name, "curated", renamed_on=timezone.localdate())
+            result.formerly += created
 
     # A names-only row removed from the CSV takes its names with it, scoped to our own names.
     SpeciesCommonName.objects.filter(source=SOURCE).exclude(species_id__in=named).delete()

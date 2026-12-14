@@ -17,9 +17,10 @@
     <div>
       {% if species.common_name %}
       <h1 class="h3 mb-1">{{ species.common_name }}</h1>
-      {% if species.full_scientific_name and species.full_scientific_name != species.common_name %}<div class="text-muted mb-2"><i>{{ species.full_scientific_name }}</i></div>{% endif %}
+      {% if species.full_scientific_name and species.full_scientific_name != species.common_name %}<div class="text-muted mb-2"><i>{{ species.full_scientific_name }}</i>{% if formerly %} <span class="small">({{ formerly }})</span>{% endif %}</div>{% endif %}
       {% else %}
       <h1 class="h3 mb-2"><i>{{ species.full_scientific_name }}</i></h1>
+      {% if formerly %}<div class="text-muted small mb-2">{{ formerly }}</div>{% endif %}
       {% endif %}
     </div>
     {% if request.user.is_superuser %}<a class="btn btn-sm btn-info" href="{% url 'admin:auctions_species_change' species.pk %}"><i class="bi bi-pencil"></i> Edit</a>{% endif %}

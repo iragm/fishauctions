@@ -887,7 +887,7 @@ class SpeciesSuggestions(APIView):
                         # pk so the picker can be set to it.
                         "category": str(species.category) if species.category else "",
                         "category_id": species.category_id or "",
-                        "label": species.label,
+                        "label": species.label_with_formerly,
                     }
                     for species in matches
                 ],
