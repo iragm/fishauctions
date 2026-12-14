@@ -6,8 +6,8 @@ One rule for every box, so Chrome and Firefox behave the same everywhere:
   browser offers and remembers addresses when the person has let it.
 - **The username-or-email box** beside a password is ``autocomplete="username"``, which is what
   password managers pair with ``current-password``; new passwords are ``new-password``.
-- **The emailed code** is ``autocomplete="one-time-code"``: browsers neither save it to form history
-  nor suggest an old one (Firefox since 109), and phones offer the code from the email.
+- **The emailed code** is ``autocomplete="one-time-code"``: Firefox (since 109) never saves it to form
+  history, and phones offer the code from the email. Chrome's handling of the token is not verified.
 - **Nothing is said twice.** A label names the box, a placeholder only shows a format, and help text
   is one sentence or nothing. Typed identifiers and codes get no autocapitalize, autocorrect or
   spellcheck, which mangle them on phones.
@@ -102,5 +102,5 @@ class SignInAddEmailForm(AddEmailForm):
         email_box(self.fields["email"], "New email")
 
 
-#: Django's four validator lines, as one sentence; the validators still say which one failed.
-PASSWORD_HELP = "At least 8 characters, not all numbers, and not a common password."
+#: AUTH_PASSWORD_VALIDATORS' four rules as one sentence; the validators still say which one failed.
+PASSWORD_HELP = "At least 8 characters, not all numbers, not a common password, and not like your name or email."

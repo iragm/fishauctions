@@ -1,4 +1,4 @@
-"""The email box on the one sign-in page (``account/partials/sign_in_choices.html``)."""
+"""The email box in ``account/partials/sign_in_choices.html``, on the sign-in and sign-up pages alike."""
 
 from django import template
 

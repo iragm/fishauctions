@@ -63,7 +63,16 @@ class SignInAutocompleteTests(TestCase):
         user = User.objects.create_user("changer", "changer@example.com", "old-pass-123456")
         self.client.force_login(user)
         response = self.client.get(reverse("account_change_password"))
-        self.assertContains(response, 'value="changer" autocomplete="username" hidden')
+        self.assertContains(response, 'value="changer@example.com" autocomplete="username" hidden')
         boxes = inputs(response)
         self.assertAttr(boxes["oldpassword"], "autocomplete", "current-password")
         self.assertAttr(boxes["password1"], "autocomplete", "new-password")
+
+    def test_a_code_account_setting_a_password_names_the_account_too(self):
+        user = User.objects.create_user("member77", "coded@example.com")
+        user.set_unusable_password()
+        user.save()
+        self.client.force_login(user)
+        response = self.client.get(reverse("account_set_password"))
+        self.assertContains(response, 'value="coded@example.com" autocomplete="username" hidden')
+        self.assertEqual(inputs(response)["password1"].count('autocomplete="new-password"'), 1)

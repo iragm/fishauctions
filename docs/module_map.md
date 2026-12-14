@@ -796,7 +796,7 @@ this only quotes its opening sentence.
 - **`test_security.py`** (616 lines)
   Tests that AuctionTOS and user data are protected: unauthenticated and non-admin users can't reach
   `AuctionTOSSecurityTestCase`, `LotOrderCookieTestCase`, `AttachmentFilenameTestCase`, `ExportFilenameTestCase`, `CsvCellTestCase`, `ContentSecurityPolicyTestCase`, `ClientIpTestCase`, `TableCellMarkupTests`, `SummernoteSanitizerTests`
-- **`test_sign_in_forms.py`** (69 lines)
+- **`test_sign_in_forms.py`** (78 lines)
   What each sign-in box tells a browser to fill in or remember (auctions/sign_in_forms.py).
   `inputs`, `SignInAutocompleteTests`
 - **`test_signup_links.py`** (177 lines)
@@ -1225,7 +1225,7 @@ The site's Model Context Protocol server, and the tool catalogue behind it.
   Template tags for what a search engine or a link preview reads: absolute URLs, a plain-text excerpt,
   `absolute_uri`, `plain_excerpt`, `auction_summary`, `auction_json_ld`, `club_json_ld`
 - **`sign_in_tags.py`** (27 lines)
-  The email box on the one sign-in page (``account/partials/sign_in_choices.html``).
+  The email box in ``account/partials/sign_in_choices.html``, on the sign-in and sign-up pages alike.
   `login_code_form`
 - **`species_tags.py`** (11 lines)
   `fishbase_citation`
