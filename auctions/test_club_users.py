@@ -905,7 +905,7 @@ class ManageUsersThroughClubTests(TestCase):
         view.request = type("R", (), {"user": self.creator})()
         view.auction = self.auction
         tos, error = view.validate_winner("123", "save")
-        self.assertEqual(error, "This bidder has not been checked in yet")
+        self.assertEqual(error, "Not checked in yet; ignoring this error checks them in")
         self.assertIsNotNone(tos)
         tos, error = view.validate_winner("123", "force_save")
         self.assertIsNone(error)
@@ -960,7 +960,7 @@ class ManageUsersThroughClubTests(TestCase):
         view.request = type("R", (), {"user": self.creator})()
         view.auction = copy
         _copy_tos, error = view.validate_winner("123", "save")
-        self.assertEqual(error, "This bidder has not been checked in yet")
+        self.assertEqual(error, "Not checked in yet; ignoring this error checks them in")
         tos.refresh_from_db()
         self.assertIsNotNone(tos.checked_in, "copying un-checked-in the original auction")
 

@@ -893,7 +893,12 @@ class InvoiceAdjustmentForm(forms.ModelForm):
         if not self.is_bound and not self.instance.pk:
             self.initial["amount"] = ""
         self.fields["notes"].widget.attrs = {"placeholder": "ex: membership fee"}
-        self.fields["adjustment_type"].help_text = "Charge extra adds to the invoice; Discount subtracts from it."
+        # Spell out the direction in the choice itself: "Discount" alone was read as either sign.
+        self.fields["adjustment_type"].choices = [
+            ("ADD", "Charge extra (+, they owe more)"),
+            ("DISCOUNT", "Discount (-, they owe less)"),
+        ]
+        self.fields["adjustment_type"].help_text = ""
         self.fields["amount"].help_text = "Whole dollars only"
         # Invoice.calculated_total is max_digits=10: past it every recalculate() raised DataError.
         limit_number_field(self.fields["amount"], max_value=99999)
