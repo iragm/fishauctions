@@ -215,6 +215,18 @@ class BuyingDashboardTests(StandardTestCase):
         rows = _csv_rows(self.client.get(reverse("my_won_lot_csv")))
         self.assertEqual(len(rows), 1)
 
+    def test_status_words_with_no_auction_joined(self):
+        """Status words in the search, from someone with no auction to show, used to 500 on a missing annotation."""
+        self.client.force_login(self.user_who_does_not_join)
+        for query in ("watched", "bids", "won", "lost", "outbid", "guppy watched"):
+            response = self.client.get(reverse("buying"), {"query": query})
+            self.assertEqual(response.status_code, 200, query)
+            self.assertEqual(len(response.context["table"].rows), 0, query)
+            partial = self.client.get(reverse("buying"), {"query": query}, HTTP_HX_REQUEST="true")
+            self.assertEqual(partial.status_code, 200, query)
+            rows = _csv_rows(self.client.get(reverse("my_won_lot_csv"), {"query": query}))
+            self.assertEqual(len(rows), 1, query)
+
     def test_unpaid_invoice_after_an_online_auction_ends(self):
         invoice = Invoice.objects.get(auctiontos_user=self.tosB)
         self.assertLess(invoice.rounded_net_after_payments, 0)
