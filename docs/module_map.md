@@ -513,7 +513,7 @@ this only quotes its opening sentence.
 - **`test_data_leak_penetration.py`** (259 lines)
   Penetration tests: no data leaks from public endpoints, as an unauthenticated user or a non-admin.
   `DataLeakPenetrationTests`
-- **`test_data_migrations.py`** (147 lines)
+- **`test_data_migrations.py`** (148 lines)
   Data migrations meet prod's rows, not a fresh database's, and one that raises stops the deploy
   `DoubledRowsTests`, `PrintReminderLinkTests`, `RetiredBlogEmailTests`, `RetiredBlogEditedTemplateTests`, `ReencryptPlaintextSecretsTests`
 - **`test_deploy.py`** (309 lines)
@@ -1355,7 +1355,7 @@ This will make sure the app is always imported when
 - **`firebase_config.py`** (88 lines)
   Parse the public Firebase client-config files that ship with the mobile build.
   `load_android_config`, `load_ios_config`, `load_firebase_client_config`
-- **`settings.py`** (1353 lines)
+- **`settings.py`** (1355 lines)
   Django settings for fishauctions. Reads .env; variables are documented in .env.example.
 - **`static_storage.py`** (52 lines)
   Content-hashed names for `/static/`, tolerant of the two things that would break a deploy.

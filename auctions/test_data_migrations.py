@@ -88,7 +88,7 @@ class RetiredBlogEditedTemplateTests(TestCase):
 
 
 class ReencryptPlaintextSecretsTests(TestCase):
-    """0561 encrypts tokens saved before their field was encrypted, and nothing else."""
+    """0561 encrypts tokens saved before their field was encrypted, and clears ones no key opens."""
 
     def setUp(self):
         from django.contrib.auth.models import User
@@ -137,7 +137,7 @@ class ReencryptPlaintextSecretsTests(TestCase):
         stored = self.raw(seller_table, "access_token", self.seller.pk)
         self.assertEqual(decrypt_str(stored), "EAAAplaintext")
         self.assertEqual(decrypt_str(self.raw(club_table, "brevo_api_key", self.club.pk)), "")
-        self.assertEqual(self.raw(club_table, "mailchimp_access_token", self.club.pk), bad_token)
+        self.assertIsNone(self.raw(club_table, "mailchimp_access_token", self.club.pk))
         self.assertEqual(self.raw(seller_table, "refresh_token", self.seller.pk), encrypted_refresh)
         self.assertIsNone(self.raw(club_table, "paypal_secret", self.club.pk))
 
@@ -145,3 +145,4 @@ class ReencryptPlaintextSecretsTests(TestCase):
         self.assertEqual(self.raw(seller_table, "access_token", self.seller.pk), stored)
         seller = SquareSeller.objects.get(pk=self.seller.pk)
         self.assertEqual((seller.access_token, seller.refresh_token), ("EAAAplaintext", "kept"))
+        self.assertEqual(Club.objects.get(pk=self.club.pk).brevo_api_key, "")

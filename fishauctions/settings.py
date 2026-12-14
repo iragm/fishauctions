@@ -1130,6 +1130,8 @@ if not _encryption_key:
     msg = f"FIELD_ENCRYPTION_KEY environment variable is required. Add this to your .env file: {env_line}"
     raise ImproperlyConfigured(msg)
 FIELD_ENCRYPTION_KEY = _encryption_key
+# Celery starts on the new code while web is still running migration 0561.
+FIELD_ENCRYPTION_ALLOW_PLAINTEXT = True
 
 # Mailchimp OAuth: one global app, authorized per club.
 MAILCHIMP_CLIENT_ID = os.environ.get("MAILCHIMP_CLIENT_ID", "")
