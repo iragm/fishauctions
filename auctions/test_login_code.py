@@ -120,6 +120,138 @@ class LoginCodeTests(StandardTestCase):
         self.assertEqual(self.signed_in_user(), existing)
         self.assertEqual(User.objects.filter(email="racing@example.com").count(), 1)
 
+    # One code at a time, and old codes named as old
+
+    def resend(self):
+        mail.outbox.clear()
+        return self.client.post(reverse(CONFIRM), {"action": "resend"})
+
+    def age_pending_code(self, seconds):
+        session = self.client.session
+        session["account_login"]["state"]["stages"]["login_by_code"]["data"]["at"] -= seconds
+        session.save()
+
+    def test_dashes_spaces_and_capitals_do_not_matter(self):
+        user = self.make_user("typist@example.com")
+        self.request_code("typist@example.com")
+        code = self.code_from_mail()
+        self.confirm(" " + code.replace("-", " ").lower() + " ")
+        self.assertEqual(self.signed_in_user(), user)
+
+    def test_email_the_code_again_sends_the_same_code(self):
+        user = self.make_user("again@example.com")
+        self.request_code("again@example.com")
+        first = self.code_from_mail()
+        self.resend()
+        self.assertEqual(self.code_from_mail(), first)
+        self.confirm(first)
+        self.assertEqual(self.signed_in_user(), user)
+
+    def test_asking_again_sends_the_same_code_for_a_new_account_too(self):
+        self.request_code("twice-new@example.com")
+        first = self.code_from_mail()
+        self.request_code("TWICE-new@example.com")
+        self.assertEqual(self.code_from_mail(), first)
+        self.confirm(first)
+        self.assertEqual(self.signed_in_user().email.lower(), "twice-new@example.com")
+
+    def test_another_address_gets_its_own_code(self):
+        self.make_user("one@example.com")
+        self.make_user("two@example.com")
+        self.request_code("one@example.com")
+        first = self.code_from_mail()
+        self.request_code("two@example.com")
+        self.assertNotEqual(self.code_from_mail(), first)
+
+    def test_asking_again_keeps_the_wrong_tries(self):
+        self.make_user("counted@example.com")
+        self.request_code("counted@example.com")
+        code = self.code_from_mail()
+        self.confirm("WRONG1")
+        self.confirm("WRONG2")
+        self.request_code("counted@example.com")
+        self.assertEqual(self.code_from_mail(), code)
+        self.confirm("WRONG3")
+        self.confirm(code)
+        self.assertIsNone(self.signed_in_user())
+
+    def test_an_expired_code_gets_a_new_one_and_typing_the_old_one_says_expired(self):
+        user = self.make_user("slow@example.com")
+        self.request_code("slow@example.com")
+        old = self.code_from_mail()
+        self.age_pending_code(11 * 60)
+        self.request_code("slow@example.com")
+        new = self.code_from_mail()
+        self.assertNotEqual(new, old)
+        for _ in range(3):
+            # Not counted as a wrong try: only the inbox's owner has it.
+            response = self.confirm(old)
+            self.assertContains(response, "That code has expired. Request a new code.")
+        self.assertIsNone(self.signed_in_user())
+        self.confirm(new)
+        self.assertEqual(self.signed_in_user(), user)
+
+    def test_a_code_typed_after_it_ran_out_says_expired(self):
+        self.make_user("late@example.com")
+        self.request_code("late@example.com")
+        code = self.code_from_mail()
+        self.age_pending_code(11 * 60)
+        response = self.confirm(code)
+        self.assertEqual(response.status_code, 302)
+        self.assertTrue(response["Location"].startswith(reverse(REQUEST)))
+        page = self.client.get(response["Location"])
+        self.assertContains(page, "That code has expired. Request a new code.")
+        self.assertIsNone(self.signed_in_user())
+
+    def test_a_resend_late_in_the_login_gets_its_full_ten_minutes(self):
+        user = self.make_user("resender@example.com")
+        self.request_code("resender@example.com")
+        code = self.code_from_mail()
+        session = self.client.session
+        session["account_login"]["initiated_at"] -= 14 * 60
+        session.save()
+        self.resend()
+        session = self.client.session
+        session["account_login"]["initiated_at"] -= 2 * 60
+        session.save()
+        self.confirm(code)
+        self.assertEqual(self.signed_in_user(), user)
+
+    def test_one_code_is_not_reused_forever(self):
+        self.make_user("forever@example.com")
+        self.request_code("forever@example.com")
+        first = self.code_from_mail()
+        session = self.client.session
+        session["account_login"]["state"]["stages"]["login_by_code"]["data"]["fa_issued_at"] -= 31 * 60
+        session.save()
+        self.request_code("forever@example.com")
+        self.assertNotEqual(self.code_from_mail(), first)
+
+    def test_another_addresss_old_code_is_incorrect_not_expired(self):
+        self.make_user("first-try@example.com")
+        self.make_user("second-try@example.com")
+        self.request_code("first-try@example.com")
+        old = self.code_from_mail()
+        self.request_code("second-try@example.com")
+        response = self.confirm(old)
+        self.assertNotContains(response, "expired")
+
+    def test_expired_reads_the_same_for_an_address_that_gets_no_code(self):
+        user = self.make_user("closed@example.com")
+        User.objects.filter(pk=user.pk).update(is_active=False)
+        self.request_code("closed@example.com")
+        self.assertEqual(len(mail.outbox), 0)
+        self.age_pending_code(11 * 60)
+        response = self.confirm("BCDF-GHJK")
+        page = self.client.get(response["Location"])
+        self.assertContains(page, "That code has expired. Request a new code.")
+
+    def test_a_mistyped_code_is_still_just_incorrect(self):
+        self.make_user("typo@example.com")
+        self.request_code("typo@example.com")
+        response = self.confirm("BCDF-GHJK")
+        self.assertNotContains(response, "expired")
+
     def test_inactive_account_gets_nothing(self):
         user = self.make_user("gone@example.com")
         User.objects.filter(pk=user.pk).update(is_active=False)
