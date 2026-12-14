@@ -6,7 +6,7 @@ from django.db import migrations, models
 
 class Migration(migrations.Migration):
     dependencies = [
-        ("auctions", "0563_lot_species_reviewed_on"),
+        ("auctions", "0564_lot_species_reviewed_on"),
     ]
 
     operations = [

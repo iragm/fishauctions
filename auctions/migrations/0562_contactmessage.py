@@ -5,7 +5,7 @@ from django.db import migrations, models
 
 class Migration(migrations.Migration):
     dependencies = [
-        ("auctions", "0560_club_donation_sponsors_embed"),
+        ("auctions", "0561_reencrypt_plaintext_secrets"),
     ]
 
     operations = [

@@ -5,7 +5,7 @@ from django.db import migrations, models
 
 class Migration(migrations.Migration):
     dependencies = [
-        ("auctions", "0562_donations_without_site_sending"),
+        ("auctions", "0563_donations_without_site_sending"),
     ]
 
     operations = [
