@@ -2,7 +2,8 @@
 {% load static %}
 {% block title %}Aquarium club speakers{% endblock %}
 {% block meta_description %}Find speakers for your aquarium or fish club meeting, by topic and by how far they are from you.{% endblock %}
-{% block extra_head %}{% if canonical_url %}<link rel="canonical" href="{{ canonical_url }}">{% endif %}{% if request.GET %}<meta name="robots" content="noindex, follow">{% endif %}{% endblock %}
+{% block canonical %}{% if canonical_url %}<link rel="canonical" href="{{ canonical_url }}">{% endif %}{% endblock %}
+{% block extra_head %}{% if request.GET %}<meta name="robots" content="noindex, follow">{% endif %}{% endblock %}
 
 {% comment %}
 The speaker directory. Extends the shared htmx table page so the filter box, chips and

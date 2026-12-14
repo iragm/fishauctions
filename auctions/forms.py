@@ -2321,6 +2321,17 @@ class PickupLocationForm(forms.ModelForm):
         return cleaned_data
 
 
+class NewFileWinsInput(forms.ClearableFileInput):
+    """A file input whose "clear" box never fights a new upload: picking a new file replaces the old one,
+    where Django's own widget refuses the form with "contradiction"."""
+
+    def value_from_datadict(self, data, files, name):
+        value = super().value_from_datadict(data, files, name)
+        if value is forms.widgets.FILE_INPUT_CONTRADICTION:
+            return files.get(name)
+        return value
+
+
 class CreateImageForm(forms.ModelForm):
     class Meta:
         model = LotImage
@@ -2342,7 +2353,7 @@ class CreateImageForm(forms.ModelForm):
             "page.  Only upload photos you took yourself, or that you have permission to use."
         )
         # accept="image/*" lets the app's WebView offer the camera; no `capture`, so the library stays.
-        self.fields["image"].widget.attrs["accept"] = "image/*"
+        self.fields["image"].widget = NewFileWinsInput(attrs={"accept": "image/*"})
         self.helper = FormHelper()
         self.helper.form_method = "post"
         self.helper.form_id = "auction-form"
@@ -2389,9 +2400,14 @@ class CreateImageForm(forms.ModelForm):
         image = cleaned_data.get("image")
         url = cleaned_data.get("url")
         if not image and not url:
-            msg = "Please either upload an image or provide a URL."
+            if self.errors:
+                # The upload or the link was refused above, and says why.
+                return cleaned_data
+            if self.data.get("image-clear"):
+                msg = "A lot image needs a photo or a link. To remove this one, delete it from the lot."
+            else:
+                msg = "No photo reached us. Pick the photo again, or paste a link to one."
             self.add_error("image", msg)
-            self.add_error("url", msg)
         return cleaned_data
 
 
@@ -2659,6 +2675,9 @@ class AuctionEditForm(forms.ModelForm):
                 choice for choice in Auction.MANAGE_USERS_CHOICES if choice[0]
             ]
             self.fields["manage_users_through_club"].label = "Manage participants through the club"
+            self.fields["manage_users_through_club"].error_messages["invalid_choice"] = (
+                "This site manages participants through its club, so this can't be Off."
+            )
             if not (self.instance.pk and self.instance.manage_users_through_club):
                 self.fields["manage_users_through_club"].initial = SINGLE_CLUB_DEFAULT_MANAGE_MODE
 
@@ -2741,6 +2760,9 @@ class AuctionEditForm(forms.ModelForm):
             self.fields["manage_users_through_club"].choices = [
                 choice for choice in self.fields["manage_users_through_club"].choices if choice[0] != "checkin"
             ]
+            self.fields["manage_users_through_club"].error_messages["invalid_choice"] = (
+                "Check-in mode is only available for in-person auctions."
+            )
             self.fields[
                 "lot_submission_end_date"
             ].help_text = "This should be 1-24 hours before the end of your auction"

@@ -13,7 +13,7 @@ from django.urls import reverse
 from django.utils import timezone
 from django.views.generic import TemplateView, View
 
-from auctions import help_guides
+from auctions import club_sites, help_guides
 from auctions.documents.search import web_documents
 from auctions.models import Auction, Club, Document, Speaker
 
@@ -100,7 +100,7 @@ class SitemapView(View):
     """
 
     def get(self, request):
-        base = request.build_absolute_uri("/").rstrip("/")
+        base = club_sites.main_site_url("")
         paths = ["/help/", *(guide.url for guide in help_guides.GUIDES.values() if guide.shown)]
         if not settings.ALLOW_SEARCH_INDEXING:
             paths = []

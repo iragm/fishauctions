@@ -6,6 +6,7 @@ import json
 from unittest.mock import patch
 
 from django import forms
+from django.conf import settings
 from django.contrib.auth.models import User
 from django.test import RequestFactory, TestCase, override_settings
 from django.test.client import Client
@@ -199,7 +200,7 @@ class SearchEngineTests(TestCase):
     def test_a_public_page_has_the_seo_treatment(self):
         response = Client().get(self.page)
         content = response.content.decode()
-        self.assertIn('<link rel="canonical" href="http://testserver' + self.page + '">', content)
+        self.assertIn('<link rel="canonical" href="https://' + settings.SITE_DOMAIN + self.page + '">', content)
         self.assertIn('property="og:title" content="Terry Talker"', content)
         self.assertIn("<h1", content)
         self.assertIn("Terry Talker - aquarium club speaker", content)

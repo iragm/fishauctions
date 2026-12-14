@@ -8,7 +8,16 @@
           type: "GET",
           url: "{% url 'get_ad' %}?auction={{auction.slug}}&category={{category.pk}}",
           success : function(result) {
-          $('.load_ad').parent().html(result);
+          // Not jQuery's .html(): it runs the ad's own <script> through a throwaway <script> in <head>, which
+          // fails with "parentNode is null" when the ad library has removed it. innerHTML runs nothing.
+          $('.load_ad').each(function () {
+               var holder = this.parentNode;
+               if (!holder) return;
+               holder.innerHTML = result;
+               if (holder.querySelector('ins.adsbygoogle')) {
+                    try { (window.adsbygoogle = window.adsbygoogle || []).push({}); } catch (e) {}
+               }
+          });
           },
      });
      }, 100);

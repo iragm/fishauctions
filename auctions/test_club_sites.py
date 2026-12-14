@@ -3158,6 +3158,39 @@ class RoundFiveSiteTests(ClubSiteCase):
         )
 
 
+class CanonicalAddressTests(ClubSiteCase):
+    """Every page names one address to index: this site's pages on the main domain, a club's own on its host."""
+
+    def _canonicals(self, response):
+        import re
+
+        return re.findall(r'<link rel="canonical" href="([^"]*)"', response.content.decode())
+
+    def test_a_page_of_this_site_seen_on_a_club_host_points_at_the_main_site(self):
+        response = self.get("/a/help/")
+        self.assertEqual(self._canonicals(response), [f"https://{DOMAIN}/help/"])
+
+    def test_a_help_guide_on_the_club_host_ignores_the_query(self):
+        from auctions import help_guides
+
+        guide = next(g for g in help_guides.GUIDES.values() if g.shown)
+        response = self.get(f"/a{guide.url}?auction=x")
+        self.assertEqual(self._canonicals(response), [f"https://{DOMAIN}{guide.url}"])
+
+    def test_the_main_host_is_https_without_www_or_query(self):
+        response = self.client.get("/help/?x=1")
+        self.assertEqual(self._canonicals(response), [f"https://{DOMAIN}/help/"])
+
+    def test_the_clubs_own_page_still_points_at_its_host(self):
+        club_sites.save_page(self.site, self.admin, title="About", path="about", body="<p>Hi</p>")
+        self.assertEqual(self._canonicals(self.get("/about/")), [f"https://{self.host}/about/"])
+
+    def test_the_main_sitemap_lists_main_domain_addresses_only(self):
+        response = self.client.get("/sitemap.xml")
+        self.assertContains(response, f"<loc>https://{DOMAIN}/help/</loc>")
+        self.assertNotContains(response, "<loc>http://")
+
+
 class PaletteContrastTests(TestCase):
     """Whatever colours a club picks, every pair the site draws with reads (WCAG AA). The browser check
     of what is actually drawn is tests_selenium.ClubSiteContrastTests."""

@@ -36,6 +36,7 @@ from django.views.generic.edit import (
     UpdateView,
 )
 
+from auctions import club_sites
 from auctions.filters import (
     SpeakerFilter,
 )
@@ -289,7 +290,7 @@ class SpeakerListView(SpeakerAccessMixin, HTMxTableView):
         context["can_add_others"] = self.can_add_others
         context["own_profile"] = own_speaker_profile(self.request.user)
         # Every filtered or paged copy of the list names the plain one as the page to index.
-        context["canonical_url"] = self.request.build_absolute_uri(reverse("speaker_list"))
+        context["canonical_url"] = club_sites.canonical_main_url(self.request, reverse("speaker_list"))
         return context
 
     def _build_no_results_html(self):
@@ -523,7 +524,7 @@ class SpeakerDetailView(SpeakerPanelView):
         context["standalone"] = True
         context["meta_description"] = speaker_meta_description(speaker)
         if speaker.is_indexable:
-            page_url = self.request.build_absolute_uri(speaker.get_absolute_url())
+            page_url = club_sites.canonical_main_url(self.request, speaker.get_absolute_url())
             image_url = speaker.display_url
             if image_url and image_url.startswith("/"):
                 image_url = self.request.build_absolute_uri(image_url)

@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block title %}Help{% endblock %}
+{% block canonical %}<link rel="canonical" href="{{ page_canonical }}">{% endblock %}
 {% block meta_description %}Step-by-step guides for running and taking part in fish club auctions, online and in person.{% endblock %}
-{% block extra_head %}<link rel="canonical" href="{{ request.scheme }}://{{ request.get_host }}{% url 'help' %}">{% endblock %}
 {% block content %}
 {% include "help/ai_tip.html" %}
 {% if your_guide %}
