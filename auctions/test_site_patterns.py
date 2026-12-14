@@ -306,6 +306,19 @@ class AbandonedBidTests(StandardTestCase):
         self.client.force_login(self.userB)
         response = self.client.get(self.lot.get_absolute_url())
         self.assertContains(response, reverse("lot_bid_abandoned", kwargs={"pk": self.lot.pk}))
+        # Pressing Place bid marks the bid placed, so only a cancelled confirmation is reported.
+        self.assertContains(response, "addEventListener('click', function () { placed = true; })")
+
+    def test_the_confirmation_says_it_is_a_max_bid(self):
+        Lot.objects.filter(pk=self.lot.pk).update(
+            date_end=timezone.now() + datetime.timedelta(days=1),
+            date_posted=timezone.now() - datetime.timedelta(days=1),
+            active=True, winner=None, winning_price=None
+        )
+        self.client.force_login(self.userB)
+        response = self.client.get(self.lot.get_absolute_url())
+        self.assertContains(response, "Your max bid on")
+        self.assertContains(response, "only rises as far as needed")
 
 
 class InvoiceOpenedTests(StandardTestCase):

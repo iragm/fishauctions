@@ -129,7 +129,7 @@ class DynamicSetLotWinner(LoginRequiredMixin, AuctionViewMixin, TemplateView):
             and result_lot.auctiontos_seller.invoice.status != "DRAFT"
         ):
             if action != "force_save":
-                error = "The seller's invoice is not open"
+                error = "The seller's invoice is closed, so this lot can't be changed"
         if result_lot and sales.is_sold(result_lot) and action != "force_save":
             error = "This lot has already been sold"
         return result_lot, error
@@ -160,6 +160,7 @@ class DynamicSetLotWinner(LoginRequiredMixin, AuctionViewMixin, TemplateView):
         """Returns (AuctionTOS or None, error or None)"""
         error = None
         tos = None
+        winner = winner.strip() if isinstance(winner, str) else winner
         if not winner and (action == "force_save" or action == "save"):
             error = "Enter the winning bidder's number"
         else:
@@ -178,9 +179,9 @@ class DynamicSetLotWinner(LoginRequiredMixin, AuctionViewMixin, TemplateView):
                 error = "No bidder found"
             else:
                 if tos and tos.invoice and tos.invoice.status != "DRAFT" and action != "force_save":
-                    error = "This user's invoice is not open"
+                    error = "This bidder's invoice is closed, so they can't buy more"
                 if tos and tos.requires_check_in_before_bidding and action != "force_save":
-                    error = "This bidder has not been checked in yet"
+                    error = "Not checked in yet; ignoring this error checks them in"
         return tos, error
 
     def end_unsold(self, lot):
@@ -232,8 +233,8 @@ class DynamicSetLotWinner(LoginRequiredMixin, AuctionViewMixin, TemplateView):
             and action != "force_save"
         ):
             if price and price <= lot.max_bid and f"{winner}" != f"{lot.high_bidder_for_admins}":
-                price_error = "Lower than an online bid"
-                winner_error = f"Bidder {lot.high_bidder_for_admins} has bid more than this"
+                price_error = "An online bid is at least this much"
+                winner_error = f"Bidder {lot.high_bidder_for_admins} bid {lot.currency_symbol}{lot.max_bid} online"
         if not price_error and price and lot and not lot_error and action != "force_save":
             if lot.reserve_price and price < lot.reserve_price:
                 price_error = f"This lot's minimum bid is ${lot.reserve_price}"
@@ -386,7 +387,7 @@ class LotEndUnsold(LoginRequiredMixin, AuctionViewMixin, View):
         elif lot.ended_unsold:
             error = "This lot has already ended unsold"
         elif lot.sellers_invoice and lot.sellers_invoice.status != "DRAFT":
-            error = "The seller's invoice is not open"
+            error = "The seller's invoice is closed, so this lot can't be changed"
         if error:
             return close_modal_response(toast=f"Lot {lot.lot_number_display}: {error}", toast_type="danger")
         lot.end_unsold(request.user)

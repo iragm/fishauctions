@@ -77,6 +77,7 @@ from auctions.services import (
     missing_contact_info,
     readable_list,
     remove_bid,
+    same_name_hint,
     user_can_clone_lot,
 )
 from auctions.species_matching import record_choice as record_species_choice
@@ -958,7 +959,7 @@ class LotCreateView(FormFrictionMixin, LotValidation, CreateView):
 
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
-        context["title"] = "New lot"
+        context["title"] = f"New lot in {self.auction.title}" if self.auction else "New lot"
         context["new"] = True
         # From an auction's Add Lot the auction is already chosen, so "Put into an auction?" isn't asked.
         context["auction_chosen"] = bool(
@@ -1027,7 +1028,14 @@ class LotCreateView(FormFrictionMixin, LotValidation, CreateView):
         lot = form.save(commit=False)
         if lot.auction and lot.auctiontos_seller:
             Invoice.for_participant(lot.auctiontos_seller, lot.auction).recalculate()
+        # Checked before the save so the new lot isn't its own duplicate. A hint, never a block.
+        hint = ""
+        if lot.auction:
+            seller = AuctionTOS.objects.filter(user=self.request.user, auction=lot.auction).first()
+            hint = same_name_hint(lot.auction, seller, lot.lot_name)
         result = super().form_valid(form, **kwargs)
+        if hint:
+            messages.info(self.request, hint)
         # Create history after lot is saved and has a lot_number_display
         if lot.auction and lot.auctiontos_seller:
             lot.auction.create_history(
