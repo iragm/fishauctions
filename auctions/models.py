@@ -85,7 +85,6 @@ from .email_routing import (
     admin_routing_email,
     build_routed_sender_address,
     email_routing_domain,
-    email_routing_enabled,
     sender_with_display_name,
 )
 from .friction_models import AbandonedBid, Blocker, FormFailure  # noqa: F401
@@ -1105,33 +1104,11 @@ class Club(CloudflareImageMixin, models.Model):
         verbose_name="Enable donation tracking",
         help_text="Track which vendors you've asked for donations, and what they said.",
     )
-    DONATION_EMAIL_MODE_ROUTED = "routed"
-    DONATION_EMAIL_MODE_COPY = "copy"
-    DONATION_EMAIL_MODE_CHOICES = (
-        (DONATION_EMAIL_MODE_ROUTED, "Send mail from this site"),
-        (DONATION_EMAIL_MODE_COPY, "Copy/paste to my email"),
-    )
-    donation_email_mode = models.CharField(
-        max_length=20,
-        choices=DONATION_EMAIL_MODE_CHOICES,
-        default=DONATION_EMAIL_MODE_ROUTED,
-        verbose_name="How to send donation emails",
-        help_text="From this site, replies are recorded for you; with copy/paste, you record them yourself.",
-    )
-    donation_email_member = models.ForeignKey(
-        "ClubMember",
-        on_delete=models.SET_NULL,
-        null=True,
-        blank=True,
-        related_name="club_donation_email_destinations",
-        verbose_name="Donation contact",
-        help_text="Incoming mail for club-slug-donations-*@your-domain is forwarded to this member.",
-    )
     donation_context = models.TextField(
         blank=True,
         default="",
         verbose_name="Club information for donation emails",
-        help_text="Used in every donation email we write, e.g. “120 members; the spring auction pays for speakers.”",
+        help_text="Told to your assistant when it writes donation emails, e.g. “120 members; the spring auction pays for speakers.”",
     )
     mailing_address = models.TextField(
         blank=True,
@@ -1139,14 +1116,14 @@ class Club(CloudflareImageMixin, models.Model):
         verbose_name="Mailing address",
         help_text=(
             "Required before the club can send email from this site: the law wants a postal address on "
-            "it. Also where vendors send physical donations."
+            "it. Also where vendors send physical donations, and put in your first donation email."
         ),
     )
     donation_unsubscribe_link = models.BooleanField(
         default=True,
         verbose_name="Add an unsubscribe link to donation emails",
         help_text=(
-            "For drafts written to send from your own mailbox. Mail this site sends always has one. "
+            "Your assistant ends each donation email with it. "
             "A vendor who uses it is never contacted again, by any club on this site."
         ),
     )
@@ -1428,28 +1405,6 @@ class Club(CloudflareImageMixin, models.Model):
         return None
 
     @property
-    def donation_email_recipient(self):
-        """The member donation replies are forwarded to, or None to keep them on the site. No fallback: with
-        nobody named, replies aren't forwarded to an inbox we can't see.
-        """
-        member = self.donation_email_member
-        if (
-            member
-            and member.club_id == self.pk
-            and member.routing_email
-            and not member.is_deleted
-            and (member.permission_admin or member.permission_manage_donations)
-        ):
-            return member
-        return None
-
-    @property
-    def donation_routing_email(self):
-        """Where to forward donation replies, or None."""
-        recipient = self.donation_email_recipient
-        return recipient.routing_email if recipient else None
-
-    @property
     def auction_sender_email(self):
         return build_routed_sender_address(f"{self.slug}-auctions")
 
@@ -1510,15 +1465,6 @@ class Club(CloudflareImageMixin, models.Model):
     def can_send_email(self):
         """False until the club has a mailing address: every email the club sends from this site carries it."""
         return bool(self.mailing_address.strip())
-
-    @property
-    def sends_donation_email(self):
-        """True when donation emails go out from this site (routing must actually be enabled, or Send can only fail)."""
-        return (
-            self.enable_donation_tracking
-            and self.donation_email_mode == self.DONATION_EMAIL_MODE_ROUTED
-            and email_routing_enabled()
-        )
 
     @property
     def effective_paypal_seller(self):
@@ -1803,7 +1749,7 @@ class ClubMember(CachedPropertiesMixin, ContactRecord):
     permission_manage_bap = models.BooleanField(default=False, help_text="Manage BAP/HAP points.")
     permission_manage_donations = models.BooleanField(
         default=False,
-        help_text="Add and email donation vendors.  Separate from member management: it sends mail in the club's name.",
+        help_text="Add donation vendors and record emails to them.  Separate from member management: it acts in the club's name.",
     )
     permission_edit_website = models.BooleanField(
         default=False, help_text="Edit the club's own website: its pages, menu, board and forms."
@@ -2660,7 +2606,7 @@ class ClubMember(CachedPropertiesMixin, ContactRecord):
         ClubMailRoute.objects.filter(member=duplicate).update(member=self)
         # An unpaid dues invoice renews whoever it names.
         Invoice.objects.filter(club_member=duplicate).update(club_member=self)
-        for column in ("auction_email_member", "contact_email_member", "donation_email_member"):
+        for column in ("auction_email_member", "contact_email_member"):
             Club.objects.filter(**{column: duplicate}).update(**{column: self})
 
         moved = list(AuctionTOS.objects.filter(clubmember=duplicate).values_list("pk", flat=True))
@@ -2772,13 +2718,7 @@ class ClubHistory(models.Model):
 
 
 def _default_donation_routing_key():
-    """Random 10-digit key in ``<club-slug>-donations-<key>@<domain>``. Digits only, globally unique, so a
-    reply stays tied to one vendor if the slug changes.
-    """
-    for _attempt in range(20):
-        key = str(secrets.randbelow(9_000_000_000) + 1_000_000_000)
-        if not DonationVendor.objects.filter(routing_key=key).exists():
-            return key
+    """Kept only because migration 0380 names it as a field default; the field is gone."""
     return str(secrets.randbelow(9_000_000_000) + 1_000_000_000)
 
 
@@ -2888,14 +2828,6 @@ class DonationVendor(models.Model):
         default="",
         help_text="What this vendor does, any history of donations, and anything else worth telling the model.",
     )
-    routing_key = models.CharField(
-        max_length=10,
-        unique=True,
-        db_index=True,
-        default=_default_donation_routing_key,
-        editable=False,
-        help_text="Identifies this vendor in the reply-to address so their replies land on their row.",
-    )
     uuid = models.UUIDField(default=uuid_module.uuid4, unique=True, editable=False, db_index=True)
     unsubscribed = models.BooleanField(
         default=False,
@@ -2999,11 +2931,6 @@ class DonationVendor(models.Model):
         return ""
 
     @property
-    def reply_to_address(self):
-        """The per-vendor reply address, or None when routing is off."""
-        return build_routed_sender_address(f"{self.club.slug}-donations-{self.routing_key}")
-
-    @property
     def unsubscribe_url(self):
         return reverse("donation_unsubscribe", kwargs={"uuid": self.uuid})
 
@@ -3019,10 +2946,11 @@ class DonationVendor(models.Model):
 
 
 class DonationEmail(models.Model):
-    """One contact with a donation vendor: a record, not a mail client. Outgoing rows on send, on copy, or
-    when somebody reports submitting the vendor's own form; incoming from the inbound webhook. Plain
-    text, images stripped. ``CHANNEL_OWN_EMAIL`` rows, either way, are what an AI assistant read in the
-    admin's own mailbox and filed here (``donations.record_own_email``).
+    """One contact with a donation vendor: a record, not a mail client. ``CHANNEL_OWN_EMAIL`` rows, either
+    way, are what an AI assistant read or sent in the user's own mailbox and filed here
+    (``donations.record_own_email``); the other channels are a request somebody reports making on the
+    vendor's own form, by phone or in person. ``CHANNEL_EMAIL`` rows are mail this site used to send and
+    receive for donations; no new ones are written. Plain text, images stripped.
 
     Still named for email because email is what most ``channel`` values are, and the table holds every
     foreign key in the thread.
@@ -3054,9 +2982,7 @@ class DonationEmail(models.Model):
         choices=CHANNEL_CHOICES,
         default=CHANNEL_EMAIL,
         db_index=True,
-        help_text=(
-            "How this contact happened. Only email this site sent or wrote counts against the daily email allowance."
-        ),
+        help_text="How this contact happened.",
     )
     sender = models.CharField(max_length=255, blank=True, default="")
     recipients = models.CharField(max_length=1000, blank=True, default="")
@@ -3066,7 +2992,7 @@ class DonationEmail(models.Model):
         max_length=200,
         blank=True,
         default="",
-        help_text="One-line summary, written by the language model for incoming mail.",
+        help_text="One-line summary of an incoming message, as the assistant that filed it read it.",
     )
     date = models.DateTimeField(default=timezone.now, db_index=True)
     message_id = models.CharField(

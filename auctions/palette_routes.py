@@ -1549,7 +1549,6 @@ EXCLUDED: dict[str, str] = {
     "handle-event-webhook": _WEBHOOK,
     "apple_server_notifications": _WEBHOOK,
     "discord_interactions": _WEBHOOK,
-    "inbound_donation_email": _WEBHOOK,
     "passkit_registration": _WEBHOOK,
     "passkit_device_registrations": _WEBHOOK,
     "passkit_pass": _WEBHOOK,

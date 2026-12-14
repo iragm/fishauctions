@@ -1536,6 +1536,19 @@ class DonationVendorHTMxTable(tables.Table):
             value,
         )
 
+    def render_email(self, value):
+        """The address as selectable text with a copy button: the page is a spreadsheet, and the email is
+        written in the user's own mailbox.
+        """
+        return format_html(
+            '<span class="user-select-all">{}</span> '
+            '<button type="button" class="btn btn-sm btn-link p-0 align-baseline" title="Copy address" '
+            'aria-label="Copy address" onclick="navigator.clipboard.writeText(this.dataset.copy)" '
+            'data-copy="{}"><i class="bi bi-clipboard"></i></button>',
+            value,
+            value,
+        )
+
     #: Preview length; the full summary is in the title and the vendor panel.
     SUMMARY_PREVIEW_LENGTH = 120
 

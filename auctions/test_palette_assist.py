@@ -2272,12 +2272,10 @@ class DriftTests(PaletteAssistTestCase):
             )
         # Its own page is allauth's, which palette_routes excludes as third-party.
         # And a gift card code is deliberately in no form: the assistant is the only way to set it.
-        # Sending a donation vendor an email is MCP-only on purpose (it lost its page), and so is the gift card code.
-        # Request #87 made sending donation email MCP-only, and recording contact (own mailbox, off-site) with it.
+        # The gift card code is MCP-only on purpose, and so is recording donation mail and contact (own mailbox, off-site).
         no_view_of_its_own = {
             "change_email",
             "set_gift_card_code",
-            "contact_donation_vendor",
             "record_donation_email",
             "record_donation_contact",
         }

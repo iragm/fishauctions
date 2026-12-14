@@ -241,13 +241,14 @@ class PromptTests(SimpleTestCase):
         self.assertIn("receipts, orders and newsletters aren't donation mail", body)
         self.assertIn("relay address", body)
 
-    def test_the_donation_email_prompt_owes_what_the_sites_own_drafts_owe(self):
-        """The same promises ``donations.draft_system_prompt`` makes, and nothing sent without a person."""
+    def test_the_donation_email_prompt_sends_from_the_users_mailbox_and_only_when_told(self):
+        """Never invent, never claim tax status, and nothing sent without a person: this site sends none."""
         body = prompts.BY_NAME["work_donation_list"].body
         self.assertIn("tax deductible", body)
         self.assertIn("Never invent", body)
         self.assertIn("email_footer exactly as it comes", body)
-        self.assertIn("Don't send them unless I tell you to", body)
+        self.assertIn("this site never sends donation email", body)
+        self.assertIn("don't send it until I say so", body)
 
 
 @isolated_cache("mcp-prompts")

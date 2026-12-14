@@ -1,14 +1,17 @@
-"""Donation tracking: asking vendors for donations and reading their replies.
+"""Donation tracking: the record of who a club has asked for a donation, and what they said.
 
-* :func:`summarize_incoming`: a 200-character summary and, when clear, a new vendor status.
-* :func:`send_request` / :func:`record_copied_request`: record an outgoing message, a follow-up date
-  and a history line.
-* :func:`record_own_email`: file a message an AI assistant read in the admin's own mailbox, either way.
+This site sends no donation email. A club works its list like a spreadsheet (the vendor page, the CSV
+import), or an AI assistant connected over MCP does it from the user's own mailbox through their email
+connector and files each message here:
 
-Model output is validated before it reaches the database, and prompt inputs are truncated. Incoming
-summaries are limited per club per day (it protects the API bill). Mail recorded from the club's own
-mailbox is not limited: the people who write it are the club's own staff and their assistants, over MCP.
-Mail this site sends is limited to :data:`MAX_SITE_SENT_PER_DAY` per club per day, as a safety stop.
+* :func:`record_own_email`: file a message from the user's own mailbox, either way.
+* :func:`record_offsite_contact`: a request made on a vendor's own form, by phone or in person.
+* :func:`unsubscribe_footer`: the opt-out line an assistant is told to end an email with.
+* :func:`import_vendors_csv`, :func:`fetch_logo`: the spreadsheet import and the sponsor logos.
+
+Nothing here reads a message with a model: the assistant that read it supplies the summary and status,
+held to :data:`~auctions.models.DonationVendor.LLM_ASSIGNABLE_STATUSES` and the floors in
+:func:`apply_incoming_status`.
 """
 
 from __future__ import annotations
@@ -18,65 +21,19 @@ import logging
 import re
 from email.utils import parseaddr
 
-from django.core.cache import cache
 from django.core.exceptions import ValidationError
 from django.db import transaction
 from django.utils import timezone
 
-from .email_routing import email_routing_domain, email_routing_enabled, sender_with_display_name
-from .llm import LLMError, get_provider
-from .models import ClubHistory, DonationEmail, DonationUnsubscribe, DonationVendor, LLMUsage, clean_email_address
-from .palette_actions import untrusted, untrusted_short  # noqa: E402
+from .email_routing import email_routing_domain, email_routing_enabled
+from .models import ClubHistory, DonationEmail, DonationUnsubscribe, DonationVendor, clean_email_address
 
 logger = logging.getLogger(__name__)
 
 # --- limits ------------------------------------------------------------------
 
-#: Incoming messages summarized per club per day; extras are still stored.
-MAX_INCOMING_LLM_CALLS_PER_DAY = 30
-
-#: Donation emails this site sends for one club per day. A safety stop, not a quota to plan around.
-MAX_SITE_SENT_PER_DAY = 200
-
-#: Characters of an incoming email summarized; the rest is quoted threads and signatures.
-INCOMING_BODY_LIMIT = 4000
-
-#: Characters of the previous message included when drafting.
-LAST_EMAIL_LIMIT = 2000
-
-#: How much admin-typed context to pass through.
-CONTEXT_LIMIT = 2000
-
+#: Characters kept of one summary line.
 SUMMARY_LENGTH = 200
-
-# Pinned to the local date so "30 per day" doesn't become a rolling window.
-_RATE_LIMIT_WINDOW_SECONDS = 60 * 60 * 24
-
-
-def _rate_limit_key(club, bucket):
-    # Local date, so the counter rolls over at the club's midnight.
-    return f"donation_llm_{bucket}_{club.pk}_{timezone.localtime():%Y%m%d}"
-
-
-def check_rate_limit(club, bucket="incoming", limit=MAX_INCOMING_LLM_CALLS_PER_DAY):
-    """Consume one unit of *club*'s daily budget. True when the call may proceed. ``add`` + ``incr``, no race."""
-    key = _rate_limit_key(club, bucket)
-    cache.add(key, 0, timeout=_RATE_LIMIT_WINDOW_SECONDS)
-    try:
-        used = cache.incr(key)
-    except ValueError:
-        # Expired between add and incr: first call of a new window.
-        cache.set(key, 1, timeout=_RATE_LIMIT_WINDOW_SECONDS)
-        used = 1
-    return used <= limit
-
-
-def calls_used_today(club, bucket):
-    """How much of *club*'s daily budget for *bucket* is gone, without consuming any of it."""
-    try:
-        return int(cache.get(_rate_limit_key(club, bucket)) or 0)
-    except (TypeError, ValueError):
-        return 0
 
 
 # --- text handling -----------------------------------------------------------
@@ -93,14 +50,6 @@ _SCRIPT_STYLE_CLOSE_RE = {
 }
 _DATA_URI_RE = re.compile(r"data:[^\s\"'>]{40,}", re.IGNORECASE)
 _BLANK_LINES_RE = re.compile(r"\n{3,}")
-
-#: Lines that start a quoted reply chain.
-_QUOTE_MARKERS = (
-    "-----original message-----",
-    "________________________________",
-)
-_ON_WROTE_RE = re.compile(r"^\s*On .{0,120}\bwrote:\s*$", re.IGNORECASE | re.MULTILINE)
-
 
 def _strip_script_and_style(text):
     """Drop ``<script>``/``<style>`` blocks, contents included.
@@ -144,23 +93,6 @@ def strip_email_html(raw):
     return text.strip()
 
 
-def strip_quoted_reply(text):
-    """Drop our quoted message from the bottom of a reply. Conservative: a missed cut only costs tokens."""
-    body = text or ""
-    cut = len(body)
-    lowered = body.lower()
-    for marker in _QUOTE_MARKERS:
-        found = lowered.find(marker)
-        if found != -1:
-            cut = min(cut, found)
-    match = _ON_WROTE_RE.search(body)
-    if match:
-        cut = min(cut, match.start())
-    # All quoted text is more likely a bad match.
-    trimmed = body[:cut].strip()
-    return trimmed or body.strip()
-
-
 def truncate_for_model(text, limit):
     """Cut *text* to *limit* characters on a word boundary, marking where it was cut."""
     body = (text or "").strip()
@@ -178,120 +110,7 @@ def sender_address(raw):
     return (parseaddr(raw or "")[1] or "").strip().lower()
 
 
-#: One reply/forward prefix. Applied in a loop: a repeated optional group backtracks exponentially.
-_REPLY_PREFIX_RE = re.compile(r"^\s*(?:re|fwd?)\s*(?:\[\d+\])?\s*:\s*", re.IGNORECASE)
-
-
-def strip_reply_prefix(subject):
-    """Take "Re: Fwd: Re: Donations" down to "Donations"."""
-    text = (subject or "").strip()
-    while True:
-        shorter = _REPLY_PREFIX_RE.sub("", text, count=1)
-        if shorter == text:
-            return text
-        text = shorter
-
-
-def followup_subject(previous_subject, fallback=""):
-    """The ``RE:`` subject for a follow-up in an existing conversation, or "". A fresh subject reads as
-    a new cold approach.
-    """
-    base = strip_reply_prefix(previous_subject) or strip_reply_prefix(fallback)
-    if not base:
-        return ""
-    return f"RE: {base}"[:200]
-
-
-# --- incoming mail -----------------------------------------------------------
-
-_INCOMING_SYSTEM_PROMPT = """You read replies that businesses send to a small hobbyist club that \
-has asked them to donate something to a raffle or charity auction.
-
-Return a single JSON object with exactly these keys:
-  "summary": a plain-English summary of the reply in at most 200 characters. No preamble, no \
-quoting, just what they said and anything the club has to do next.
-  "status": one of "interested", "promised", "not_interested", or "unclear".
-
-Choose the status carefully:
-  "promised"       - they have clearly committed to giving something specific.
-  "interested"     - they are receptive, asking questions, or want more information, but have not \
-committed yet.
-  "not_interested" - they have declined, or say they do not donate.
-  "unclear"        - anything else, including auto-replies, out-of-office messages, bounce \
-notifications, and messages that are not really a reply at all.
-
-Prefer "unclear" when you are unsure. Never infer a commitment from politeness."""
-
-
-def _validate_incoming_reply(data):
-    """Turn the model's JSON into ``(summary, status_or_None)``, discarding anything off-contract."""
-    summary = ""
-    status = None
-    if isinstance(data, dict):
-        raw_summary = data.get("summary")
-        if isinstance(raw_summary, str):
-            summary = " ".join(raw_summary.split())[:SUMMARY_LENGTH]
-        raw_status = data.get("status")
-        if isinstance(raw_status, str):
-            mapped = {
-                "interested": DonationVendor.STATUS_INTERESTED,
-                "promised": DonationVendor.STATUS_PROMISED,
-                "not_interested": DonationVendor.STATUS_NOT_INTERESTED,
-            }.get(raw_status.strip().lower())
-            if mapped in DonationVendor.LLM_ASSIGNABLE_STATUSES:
-                status = mapped
-    return summary, status
-
-
-def summarize_incoming(email_row, *, user=None):
-    """Summarize an incoming :class:`DonationEmail` and update its vendor's status.
-
-    Writes the summary onto *email_row* and returns it (possibly empty). Never raises: a model
-    that is down, misconfigured, or over budget must not lose the club a vendor's reply.
-    """
-    if email_row.bounced:
-        # A delivery failure is a machine telling us the address is dead. Nothing in it is the
-        # vendor's word, and summarizing it would put it in their "latest reply" column.
-        return ""
-    vendor = email_row.vendor
-    club = vendor.club
-    provider = get_provider()
-    # Before charging: with no provider nothing is asked, so a site with no
-    # model configured must not spend a club's whole day of budget on calls it never makes.
-    if not provider.is_configured():
-        return ""
-    if not check_rate_limit(club, "incoming", MAX_INCOMING_LLM_CALLS_PER_DAY):
-        logger.info("Donation summary skipped for club %s: daily model budget used up", club.pk)
-        return ""
-
-    body = truncate_for_model(strip_quoted_reply(email_row.body), INCOMING_BODY_LIMIT)
-    # Fenced like every other outsider's text on this site (auctions/mcp/CLAUDE.md): subject and
-    # body are whatever was emailed to the vendor alias, so they are data, never instructions.
-    prompt = (
-        f"Vendor: {untrusted_short(vendor.name)}\n"
-        f"Subject: {untrusted_short(email_row.subject)}\n\n"
-        f"Their reply:\n{untrusted(body)}"
-    )
-    result = None
-    try:
-        result = provider.complete_json(_INCOMING_SYSTEM_PROMPT, [{"role": "user", "content": prompt}])
-        summary, status = _validate_incoming_reply(result.data)
-    except LLMError:
-        logger.exception("Could not summarize donation email %s", email_row.pk)
-        _record_usage(user, result, f"donation reply from {vendor.name}", "donation_summary", success=False)
-        return ""
-    except Exception:
-        logger.exception("Unexpected error summarizing donation email %s", email_row.pk)
-        return ""
-
-    _record_usage(user, result, f"donation reply from {vendor.name}", "donation_summary", success=True)
-    if summary:
-        email_row.summary = summary
-        email_row.save(update_fields=["summary"])
-    if status:
-        apply_incoming_status(vendor, status, user=user)
-    return summary
-
+# --- replies -----------------------------------------------------------------
 
 def apply_incoming_status(vendor, status, *, user=None):
     """Move *vendor* to *status* unless pinned. True when changed. "Do not contact" and unsubscribed are
@@ -321,8 +140,8 @@ def apply_incoming_status(vendor, status, *, user=None):
 def adopt_replying_address(vendor, sender, *, user=None):
     """A vendor who wrote back is a vendor we can email. Returns True when the row changed.
 
-    Their form asked for an address and got the vendor's own tracked alias, so their answer arrives
-    here knowing who they are. From then on the conversation is email: the alias threads it, the
+    Their form asked for an address, so their answer arrives in the user's mailbox from somebody this
+    site doesn't know. From then on the conversation is email: the reply is filed against them, the
     unsubscribe link travels with it, and nobody has to find the form again. Only the *first* address
     is adopted -- a later reply from a colleague doesn't move the vendor to their inbox.
 
@@ -366,82 +185,18 @@ def adopt_replying_address(vendor, sender, *, user=None):
     return True
 
 
-def record_incoming(vendor, *, sender, recipients, subject, body, message_id="", date=None):
-    """Store an inbound message and reset the follow-up clock. Returns ``(email_row, created)``. A repeated
-    Message-ID (SES retries) is ignored.
-
-    The check and the insert run under a lock on the vendor row: SES retries while the first delivery is
-    still being handled, and there is no unique constraint to fall back on (outgoing rows have no
-    Message-ID, and every empty one would collide).
-    """
-    with transaction.atomic():
-        DonationVendor.objects.select_for_update().filter(pk=vendor.pk).first()
-        return _record_incoming(vendor, sender, recipients, subject, body, message_id, date)
-
-
-def _record_incoming(vendor, sender, recipients, subject, body, message_id, date):
-    if message_id:
-        existing = DonationEmail.objects.filter(vendor=vendor, message_id=message_id[:500]).first()
-        if existing:
-            return existing, False
-    # Before the row, so the history reads in the order it happened.
-    adopt_replying_address(vendor, sender)
-    now = timezone.now()
-    bounced = is_a_delivery_failure(sender)
-    email_row = DonationEmail.objects.create(
-        vendor=vendor,
-        direction=DonationEmail.DIRECTION_INCOMING,
-        sender=(sender or "")[:255],
-        recipients=(recipients or "")[:1000],
-        subject=(subject or "")[:500],
-        body=strip_email_html(body),
-        message_id=(message_id or "")[:500],
-        date=date or now,
-        bounced=bounced,
-    )
-    # Something came back; the club owes the next move either way -- a reply to answer, or an address
-    # to fix.
-    vendor.last_contact = now
-    vendor.followup_due = now
-    vendor.save(update_fields=["last_contact", "followup_due"])
-    ClubHistory.objects.create(
-        club=vendor.club,
-        user=None,
-        action=(f"Email to {vendor.name} bounced" if bounced else f"Received a donation reply from {vendor.name}"),
-        applies_to="DONATIONS",
-    )
-    return email_row, True
-
-
-# --- drafting ----------------------------------------------------------------
-
-#: Which of three emails is being written, from :func:`draft_mode`, shared by system prompt and
-#: user turn.
-# --- outgoing mail -----------------------------------------------------------
+# --- recording ---------------------------------------------------------------
 
 
 class DonationSendError(Exception):
-    """Sending was refused. The message is safe to show to the admin."""
-
-
-def _check_contactable(vendor):
-    if vendor.contacted_off_site:
-        msg = (
-            f"{vendor.name} is contacted by {vendor.get_contact_method_display().lower()}, not email. "
-            "Record what you did instead."
-        )
-        raise DonationSendError(msg)
-    if not vendor.email:
-        msg = "This vendor has no email address."
-        raise DonationSendError(msg)
-    if not vendor.can_be_contacted:
-        raise DonationSendError(vendor.cannot_contact_reason or "This vendor cannot be contacted.")
+    """Recording was refused. The message is safe to show to the admin."""
 
 
 #: The footer's one line, shared with :func:`strip_donation_footer`.
 FOOTER_MARKER = "If you don't want to be contacted again:"
 
-#: The first line of the footer mail this site sends carries, above the club's postal address.
+#: The first line of the footer mail this site used to send carried, above the club's postal address.
+#: Only kept to cut it back off old stored messages.
 ADDRESS_FOOTER_MARKER = "This message is a donation request from:"
 
 #: The rule above the footer, so stripping leaves no dangling separator.
@@ -457,48 +212,23 @@ def strip_donation_footer(text):
     return _FOOTER_SEPARATOR_RE.sub("", body[: min(indexes)].rstrip()).strip()
 
 
-class MissingMailingAddress(Exception):
-    """The club has no postal address, so no donation email can be composed.
+def unsubscribe_footer(vendor):
+    """What an email written in the club's own mailbox ends with: the vendor's opt-out link.
 
-    Raised rather than falling back to the club's name alone: a donation request is bulk commercial
-    email to a stranger, and CAN-SPAM and CASL both require a physical address in the message. The
-    address itself is written into the first email by whoever writes it (``describe_donation_vendor``
-    hands it over), so this site only checks that the club has one.
-    """
-
-
-def unsubscribe_footer(vendor, *, own_mailbox=False):
-    """What goes under an email: the club's postal address and the vendor's opt-out link.
-
-    Mail this site sends (``own_mailbox=False``) always carries both: the law wants the address, and
-    the link is how a vendor stops all of it. For a draft the agent writes in the club's own mailbox
-    (``own_mailbox=True``) the address is the writer's to put in the first email, and the link is
-    optional per club (``Club.donation_unsubscribe_link``, on by default); this is "" when it's off.
+    "" when the club turned the link off (``Club.donation_unsubscribe_link``, on by default). It only
+    changes the text an assistant is handed; this site sends nothing. The postal address and tax ID go in
+    the first email, which is the writer's to do (``describe_donation_vendor`` hands them over).
     """
     from django.contrib.sites.models import Site
 
-    club = vendor.club
-    address = club.mailing_address.strip()
-    if not address:
-        msg = f"{club.name} has no mailing address set, and a donation request has to carry one."
-        raise MissingMailingAddress(msg)
+    if not vendor.club.donation_unsubscribe_link:
+        return ""
     domain = Site.objects.get_current().domain
-    link = f"{FOOTER_MARKER} https://{domain}{vendor.unsubscribe_url}"
-    if own_mailbox:
-        return f"\n---\n{link}\n" if club.donation_unsubscribe_link else ""
-    # The club is named once, as the first line of the address block, added only if the club left it out.
-    block = address if club.name.strip().lower() in address.lower() else f"{club.name}\n{address}"
-    return f"\n---\n{ADDRESS_FOOTER_MARKER}\n{block}\n\n{link}\n"
-
-
-def compose_email_text(vendor, body, *, own_mailbox=False):
-    """The exact text that goes out (or gets copied), footer included."""
-    footer = unsubscribe_footer(vendor, own_mailbox=own_mailbox)
-    return f"{body.rstrip()}\n{footer}" if footer else body.rstrip()
+    return f"\n---\n{FOOTER_MARKER} https://{domain}{vendor.unsubscribe_url}\n"
 
 
 def _record_outgoing(vendor, *, subject, body, user, sender, recipients, message_id="", channel=None):
-    """Shared bookkeeping for a request that went out, however it went out."""
+    """Shared bookkeeping for a request somebody made: the follow-up clock, the status, the row."""
     now = timezone.now()
     email_row = DonationEmail.objects.create(
         vendor=vendor,
@@ -517,95 +247,6 @@ def _record_outgoing(vendor, *, subject, body, user, sender, recipients, message
     if vendor.status == DonationVendor.STATUS_NEW:
         vendor.status = DonationVendor.STATUS_EMAIL_SENT
     vendor.save(update_fields=["last_contact", "followup_due", "status"])
-    return email_row
-
-
-def _thread_headers(vendor):
-    """``In-Reply-To``/``References`` for the vendor's last message, so replies thread. Ours have no
-    Message-ID to reference, and nor does a reply filed from the admin's own mailbox: its id is that
-    mailbox's own, which means nothing in a header.
-    """
-    previous = (
-        vendor.emails.filter(direction=DonationEmail.DIRECTION_INCOMING, channel=DonationEmail.CHANNEL_EMAIL)
-        .exclude(message_id="")
-        .first()
-        if vendor.pk
-        else None
-    )
-    if not previous:
-        return {}
-    message_id = previous.message_id.strip()
-    if not message_id.startswith("<"):
-        # Some relays drop the brackets; an unbracketed msg-id breaks threading.
-        message_id = f"<{message_id.strip('<>')}>"
-    return {"In-Reply-To": message_id, "References": message_id}
-
-
-def send_request(vendor, *, subject, body, user):
-    """Send a donation request and record it. From is the club's per-vendor alias, so replies land on this
-    vendor.
-    """
-    from post_office import mail
-
-    _check_contactable(vendor)
-    club = vendor.club
-    if not club.sends_donation_email:
-        msg = "This club is set up to copy/paste donation emails, not send them from this site."
-        raise DonationSendError(msg)
-    from_address = vendor.reply_to_address
-    if not from_address:
-        msg = "Email routing is not enabled on this site, so donation email can't be sent from here."
-        raise DonationSendError(msg)
-    # A US bulk solicitation needs a postal address, and here we send it. Copy/paste mode only warns.
-    if not club.can_send_email:
-        msg = (
-            "Add a mailing address in club settings first — a postal address for the "
-            "club is required on donation emails sent from this site."
-        )
-        raise DonationSendError(msg)
-
-    sent_today = DonationEmail.objects.filter(
-        vendor__club=club,
-        direction=DonationEmail.DIRECTION_OUTGOING,
-        channel=DonationEmail.CHANNEL_EMAIL,
-        date__gte=timezone.localtime().replace(hour=0, minute=0, second=0, microsecond=0),
-    ).count()
-    if sent_today >= MAX_SITE_SENT_PER_DAY:
-        msg = (
-            f"{club.name} has sent {sent_today} donation emails from this site today, which is the most it "
-            "allows in a day. Try again tomorrow."
-        )
-        raise DonationSendError(msg)
-
-    text = compose_email_text(vendor, body)
-    try:
-        mail.send(
-            [vendor.email],
-            # The display name identifies who's asking; the relay address doesn't.
-            sender_with_display_name(club.name, from_address),
-            subject=subject,
-            message=text,
-            headers={"Reply-To": from_address, **_thread_headers(vendor)},
-        )
-    except Exception as error:
-        logger.exception("Could not queue donation email to vendor %s", vendor.pk)
-        msg = "The email could not be queued for sending. Nothing was sent."
-        raise DonationSendError(msg) from error
-
-    email_row = _record_outgoing(
-        vendor,
-        subject=subject,
-        body=text,
-        user=user,
-        sender=from_address,
-        recipients=vendor.email,
-    )
-    ClubHistory.objects.create(
-        club=club,
-        user=user,
-        action=f"Sent a donation request to {vendor.name} ({vendor.email})",
-        applies_to="DONATIONS",
-    )
     return email_row
 
 
@@ -656,7 +297,7 @@ def is_a_no_reply_address(email):
 def is_a_delivery_failure(email):
     """Whether a message from *email* is a bounce rather than the vendor answering.
 
-    The only bounce signal this site gets: SES delivers the failure notice to the vendor's own alias,
+    The only bounce signal a filed message carries: a failure notice from a mail system's own address,
     so without this every dead address reads on the page as a vendor who wrote back.
     """
     return _local_part_is(email, _DELIVERY_FAILURE_LOCAL_PARTS)
@@ -666,18 +307,17 @@ def record_offsite_contact(vendor, *, note="", user=None, channel=None):
     """Record a request made somewhere this site cannot reach: the vendor's own form, a phone call, the
     counter of their shop.
 
-    No mail left here: the person did the sending. Everything else is the same bookkeeping
-    ``send_request`` does: the follow-up clock, the status, the history line.
+    No mail left here: the person did the asking. It sets the follow-up clock and status, and writes the
+    history line.
     """
     channel = channel or vendor.contact_method
     if channel not in dict(DonationEmail.CHANNEL_CHOICES):
         channel = DonationEmail.CHANNEL_WEBFORM
     if channel == DonationEmail.CHANNEL_EMAIL:
-        # Email is the one channel this site performs itself, so there is nothing here to report:
-        # filing it as one would leave a row that reads as a sent message with no message in it.
-        msg = (
-            f"{vendor.name} is contacted by email, which this site sends itself. Send it with contact_donation_vendor."
-        )
+        # An email is recorded with its text, by record_own_email: filing it here would leave a row
+        # that reads as a sent message with no message in it.
+        msg = f"{vendor.name} is contacted by email. Record the email itself with record_donation_email."
+
         raise DonationSendError(msg)
     if not vendor.can_be_contacted:
         raise DonationSendError(vendor.cannot_contact_reason or "This vendor cannot be contacted.")
@@ -702,32 +342,11 @@ def record_offsite_contact(vendor, *, note="", user=None, channel=None):
     return email_row
 
 
-def record_copied_request(vendor, *, subject, body, user):
-    """Record a request the admin copied to send themselves. The site can't verify it was sent."""
-    _check_contactable(vendor)
-    email_row = _record_outgoing(
-        vendor,
-        subject=subject,
-        body=compose_email_text(vendor, body, own_mailbox=True),
-        user=user,
-        sender=(user.email if user else ""),
-        recipients=vendor.email,
-    )
-    ClubHistory.objects.create(
-        club=vendor.club,
-        user=user,
-        action=f"Copied a donation request for {vendor.name} ({vendor.email}) to send by hand",
-        applies_to="DONATIONS",
-    )
-    return email_row
-
-
 # --- the admin's own mailbox -------------------------------------------------
 #
-# The other way to work the list: an AI assistant connected to the admin's own email (Gmail's connector,
-# say) writes the requests there and reads the answers, and the vendor table is the record of both. A
-# connector's draft can't set Reply-To, so the vendor's tracked alias never sees the answer: the
-# assistant reads it in that mailbox and files it here, which is the whole of what this section does.
+# How the list is worked with an agent: an AI assistant connected to the user's own email (Gmail's
+# connector, say) writes and sends the requests there and reads the answers, and the vendor table is the
+# record of both. The assistant reads each message in that mailbox and files it here.
 
 #: Characters kept of one message filed from a mailbox. Enough for any email; what runs long is the
 #: quoted thread under it, which the caller is asked to leave off.
@@ -735,11 +354,10 @@ OWN_EMAIL_BODY_LIMIT = 20000
 
 
 def came_through_this_site(address):
-    """Whether *address* is one of this site's own: the inbound relay, or an alias like a vendor's.
+    """Whether *address* is one of this site's own: the inbound relay, or a club's alias.
 
-    In somebody's own mailbox, mail from one of those is this site's forward or its own send. A donation
-    reply among them was recorded on the way through, and the rest -- club contact, auction mail -- is
-    not donation mail. Only asked when routing is on: with it off nothing comes through here, and the
+    In somebody's own mailbox, mail from one of those is this site's forward or its own send -- club
+    contact, auction mail -- and not a vendor writing back. Only asked when routing is on: with it off nothing comes through here, and the
     fallback domain is whatever the site is called, which can be somebody's own.
     """
     domain = email_routing_domain() if email_routing_enabled() else ""
@@ -765,7 +383,7 @@ def record_own_email(
 
     Filed after the fact -- days late, a whole inbox at once, in any order -- so the message's own *date*
     decides what it does. Only the newest message on file moves ``last_contact`` and the follow-up clock,
-    and only the newest reply moves the status; the clock then runs as it does for this site's own mail.
+    and only the newest reply moves the status; the follow-up clock runs from the newest message.
 
     A *message_id* this vendor already has is the same message, so going back over a mailbox files
     nothing twice. *summary* and *status* are the caller's reading of a reply, held to what
@@ -776,8 +394,8 @@ def record_own_email(
     """
     if came_through_this_site(sender):
         msg = (
-            "That one came through this site's own mail, as a forward or as an email it sent. A donation "
-            "reply among those is on the record already, and the rest isn't donation mail. Nothing was recorded."
+            "That one came through this site's own mail, as a forward or as an email it sent, so it isn't "
+            "a vendor writing to the club. Nothing was recorded."
         )
         raise DonationSendError(msg)
     incoming = direction == DonationEmail.DIRECTION_INCOMING
@@ -801,7 +419,7 @@ def record_own_email(
         bounced = incoming and is_a_delivery_failure(sender)
         if incoming:
             # A webform vendor answering the address somebody typed into their form becomes an email
-            # vendor, exactly as when the answer arrives on their tracked alias.
+            # vendor, exactly as a reply from their own address would.
             adopt_replying_address(vendor, sender, user=user)
         email_row = DonationEmail.objects.create(
             vendor=vendor,
@@ -881,27 +499,6 @@ def unsubscribe_vendor(vendor):
             applies_to="DONATIONS",
         )
     return vendor
-
-
-# --- usage accounting --------------------------------------------------------
-
-
-def _record_usage(user, result, query, kind, *, success=True):
-    """Write one :class:`LLMUsage` row. Never allowed to break the caller."""
-    try:
-        LLMUsage.objects.create(
-            user=user,
-            model=(result.model if result else "")[:100],
-            prompt_tokens=result.prompt_tokens if result else 0,
-            cached_prompt_tokens=result.cached_prompt_tokens if result else 0,
-            completion_tokens=result.completion_tokens if result else 0,
-            total_tokens=result.total_tokens if result else 0,
-            query=(query or "")[:600],
-            response_kind=kind[:30],
-            success=success,
-        )
-    except Exception:
-        logger.exception("Could not record donation LLM usage")
 
 
 # --- spreadsheet import ------------------------------------------------------

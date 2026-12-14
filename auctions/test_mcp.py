@@ -127,7 +127,6 @@ class RegistryConformance(SimpleTestCase):
                 "retract_announcement",
                 "send_membership_card",
                 "resend_member_card",
-                "contact_donation_vendor",
                 "add_club_event",
                 "update_club_event",
                 "request_volunteers",

@@ -2,19 +2,17 @@
 
 Uses the same building blocks as ``views.py``: :class:`~auctions.views.ClubViewMixin`,
 :class:`~auctions.views.HTMxTableView` and the ``#modals-here`` modal machinery. The public
-unsubscribe view and the inbound mail webhook are here too.
+unsubscribe view is here too. This site sends no donation email: the page is a spreadsheet, and an
+assistant connected over MCP writes from the user's own mailbox.
 """
 
 from __future__ import annotations
 
 import logging
-import secrets as secrets_module
 
-from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth.mixins import LoginRequiredMixin
 from django.core.exceptions import PermissionDenied
-from django.db import transaction
 from django.db.models import F, OuterRef, Subquery
 from django.http import Http404
 from django.shortcuts import get_object_or_404, redirect, render
@@ -22,12 +20,8 @@ from django.urls import reverse
 from django.utils import timezone
 from django.views import View
 from django.views.generic import TemplateView, UpdateView
-from rest_framework.permissions import AllowAny
-from rest_framework.response import Response
-from rest_framework.views import APIView as DRFAPIView
 
 from . import donations
-from .email_routing import email_routing_enabled, resolve_donation_alias
 from .filters import DonationVendorFilter
 from .forms import (
     ClubDonationSettingsForm,
@@ -47,7 +41,7 @@ logger = logging.getLogger(__name__)
 class DonationPermissionMixin(ClubViewMixin):
     """Gate every donation page behind the donation permission and the feature flag.
 
-    Donation tracking holds third-party contacts and sends mail in the club's name, so it has its own
+    Donation tracking holds third-party contacts and records mail in the club's name, so it has its own
     permission rather than riding on member management. ``check_club_permission`` covers club admins.
     """
 
@@ -99,14 +93,14 @@ class ClubDonationVendorsView(LoginRequiredMixin, DonationPermissionMixin, HTMxT
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
         context["club"] = self.club
-        context["can_send"] = self.club.sends_donation_email
+        from .mcp.auth import has_ai_agent
+
+        context["has_agent"] = has_ai_agent(self.request.user)
         # Not self.get_queryset(): counting through the annotation would run the latest-reply
         # subquery per vendor.
         context["followup_due_count"] = DonationVendor.objects.filter(
             club=self.club, is_deleted=False, followup_due__lte=timezone.now()
         ).count()
-        # Sending is blocked without a postal address (donations.send_request).
-        context["needs_mailing_address"] = self.club.sends_donation_email and not self.club.can_send_email
         # The status menu is written by the header template, not crispy.
         selected_status = (self.request.GET.get("status") or "").strip()
         context["status_choices"] = DonationVendor.STATUS_FILTER_CHOICES
@@ -116,7 +110,7 @@ class ClubDonationVendorsView(LoginRequiredMixin, DonationPermissionMixin, HTMxT
 
 
 class ClubDonationSettingsView(LoginRequiredMixin, ClubViewMixin, UpdateView):
-    """Turn donation tracking on, choose how mail goes out, and set the club's standing context."""
+    """Turn donation tracking on and set the club's standing context."""
 
     active_tab = "donation_settings"
     template_name = "auctions/club_donation_settings.html"
@@ -131,17 +125,9 @@ class ClubDonationSettingsView(LoginRequiredMixin, ClubViewMixin, UpdateView):
             raise PermissionDenied
         return super().dispatch(request, *args, **kwargs)
 
-    def get_form_kwargs(self):
-        kwargs = super().get_form_kwargs()
-        kwargs["routing_enabled"] = email_routing_enabled()
-        return kwargs
-
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
         context["club"] = self.club
-        context["routing_enabled"] = email_routing_enabled()
-        context["email_domain"] = settings.EMAIL_ROUTING_DOMAIN
-        context["donation_contact"] = self.club.donation_email_recipient
         return context
 
     def get_success_url(self):
@@ -329,53 +315,3 @@ class DonationUnsubscribeView(TemplateView):
         context["just_unsubscribed"] = True
         context["already_unsubscribed"] = True
         return self.render_to_response(context)
-
-
-class InboundDonationEmailView(DRFAPIView):
-    """Webhook: record an inbound donation reply, and queue its summary.
-
-    Called by the SES Lambda for addresses :func:`~auctions.email_routing.resolve_routing_info` reports
-    as ``kind == "donation"``. Authenticated with the same ``X-Routing-Secret`` as the resolve endpoint.
-
-    POST /api/v1/email-routing/donation/ with address, from, subject, body, message_id and recipients.
-    Anything that doesn't resolve to a live vendor is dropped with a 200, since a 4xx makes SES retry.
-    """
-
-    authentication_classes = []
-    permission_classes = [AllowAny]
-
-    def post(self, request):
-        secret = (getattr(settings, "INBOUND_ROUTING_SECRET", "") or "").strip()
-        provided = (request.META.get("HTTP_X_ROUTING_SECRET", "") or "").strip()
-        if not secret or not provided or not secrets_module.compare_digest(provided, secret):
-            return Response({"error": "invalid or missing routing secret"}, status=401)
-        if not email_routing_enabled():
-            return Response({"error": "email routing is not enabled"}, status=503)
-
-        payload = request.data if isinstance(request.data, dict) else {}
-        address = str(payload.get("address") or "").strip().lower()
-        local_part = address.split("@")[0]
-        match = resolve_donation_alias(local_part)
-        if not match:
-            # Not a donation address, or the vendor is gone.
-            return Response({"status": "dropped"}, status=200)
-
-        vendor = match["vendor"]
-        sender = donations.sender_address(payload.get("from"))
-        email_row, created = donations.record_incoming(
-            vendor,
-            sender=sender,
-            recipients=str(payload.get("recipients") or address),
-            subject=str(payload.get("subject") or ""),
-            body=str(payload.get("body") or ""),
-            message_id=str(payload.get("message_id") or ""),
-        )
-        if not created:
-            return Response({"status": "duplicate", "email_id": email_row.pk}, status=200)
-
-        # In a task: a model call can take longer than the Lambda waits, and a timed-out POST is
-        # retried by SES. Summarizing is best-effort; the message is stored either way.
-        from .tasks import summarize_donation_email
-
-        transaction.on_commit(lambda: summarize_donation_email.delay(email_row.pk))
-        return Response({"status": "recorded", "email_id": email_row.pk, "vendor": vendor.name}, status=200)

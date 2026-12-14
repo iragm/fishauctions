@@ -5087,7 +5087,6 @@ class ClubEmailSettingsForm(forms.ModelForm):
         fields = [
             "auction_email_member",
             "contact_email_member",
-            "donation_email_member",
             "contact_email",
             "send_welcome_email_to_new_members",
             "send_membership_expiration_reminders_30_days",
@@ -5122,7 +5121,6 @@ class ClubEmailSettingsForm(forms.ModelForm):
                     "Incoming email routing",
                     "auction_email_member",
                     "contact_email_member",
-                    "donation_email_member",
                 )
             )
         else:
@@ -5150,7 +5148,6 @@ class ClubEmailSettingsForm(forms.ModelForm):
             # Drop the dropdown routing fields entirely so they are not posted.
             self.fields.pop("auction_email_member", None)
             self.fields.pop("contact_email_member", None)
-            self.fields.pop("donation_email_member", None)
             if "contact_email" in self.fields:
                 self.fields["contact_email"].label = "Membership email address"
                 self.fields[
@@ -5164,15 +5161,12 @@ class ClubEmailSettingsForm(forms.ModelForm):
             )
             auction_qs = base_qs.filter(Q(permission_admin=True) | Q(permission_manage_auctions=True))
             contact_qs = base_qs.filter(Q(permission_admin=True) | Q(permission_add_edit=True))
-            # Only people who may open vendor pages can receive donation replies.
-            donation_qs = base_qs.filter(Q(permission_admin=True) | Q(permission_manage_donations=True))
             # Determine the fallback person shown in the help text
             auction_fallback = club._first_email_member_by_priority(Q(permission_manage_auctions=True))
             contact_fallback = club._first_email_member_by_priority(Q(permission_add_edit=True))
         else:
             auction_qs = ClubMember.objects.none()
             contact_qs = ClubMember.objects.none()
-            donation_qs = ClubMember.objects.none()
             auction_fallback = None
             contact_fallback = None
 
@@ -5205,22 +5199,6 @@ class ClubEmailSettingsForm(forms.ModelForm):
                     f"Replies sent to {club.contact_sender_email or 'club-slug-contact@your-domain'} are routed to this member. "
                     f"Leave blank to fall back to the first club admin or membership manager with an email address{_fallback_label(contact_fallback)}."
                 ),
-            )
-            donation_enabled = bool(club and club.pk and club.enable_donation_tracking)
-            if donation_enabled:
-                # Short: the page explains it above.
-                donation_help = (
-                    "Leave blank (recommended) — see the note above. Set it only if someone needs "
-                    "a copy of vendor replies in their own inbox."
-                )
-            else:
-                donation_help = "Turn on donation tracking in Setup to route donation replies."
-            self.fields["donation_email_member"] = _ClubEmailMemberChoiceField(
-                queryset=donation_qs if donation_enabled else ClubMember.objects.none(),
-                required=False,
-                label="Donation replies",
-                help_text=donation_help,
-                disabled=not donation_enabled,
             )
         self.fields["send_welcome_email_to_new_members"].label = "Send welcome letter to new club members"
         self.fields[
@@ -6460,13 +6438,12 @@ class SpeakerCommentForm(forms.ModelForm):
 
 
 class ClubDonationSettingsForm(forms.ModelForm):
-    """Configure donation tracking for a club: whether it's on, and how mail goes out."""
+    """Configure donation tracking for a club: whether it's on, and what its assistant is told."""
 
     class Meta:
         model = Club
         fields = [
             "enable_donation_tracking",
-            "donation_email_mode",
             "donation_followup_days",
             "donation_context",
             "donation_unsubscribe_link",
@@ -6481,7 +6458,6 @@ class ClubDonationSettingsForm(forms.ModelForm):
             "donation_expected_attendance",
         ]
         widgets = {
-            "donation_email_mode": forms.RadioSelect(),
             "donation_context": forms.Textarea(
                 attrs={
                     "rows": 4,
@@ -6490,7 +6466,7 @@ class ClubDonationSettingsForm(forms.ModelForm):
             ),
         }
 
-    def __init__(self, *args, routing_enabled=True, **kwargs):
+    def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.helper = FormHelper()
         self.helper.form_method = "post"
@@ -6504,31 +6480,7 @@ class ClubDonationSettingsForm(forms.ModelForm):
             '<a href="#" data-bs-toggle="modal" data-bs-target="#donation-terms-modal">terms and '
             "conditions</a> that go along with it."
         )
-        self.fields["donation_email_mode"].label = "How to send donation emails"
-        # Radio labels must name the real address.
         club = self.instance
-        # Matches DONATION_ALIAS_RE in email_routing.py.
-        routed_example = (
-            f"{club.slug}-donations-1234567890@{settings.EMAIL_ROUTING_DOMAIN}"
-            if club and club.pk and settings.EMAIL_ROUTING_DOMAIN
-            else "a tracked address on this site"
-        )
-        # Choice labels are escaped, so SafeStrings pass and nothing user-supplied is interpolated.
-        self.fields["donation_email_mode"].choices = [
-            (
-                Club.DONATION_EMAIL_MODE_ROUTED,
-                mark_safe(  # noqa: S308 - both branches are literals built from settings, not user input
-                    f"Send mail from this site<br><small class='text-muted'>Sent as {escape(routed_example)}, "
-                    "so replies are tracked against the vendor</small>"
-                ),
-            ),
-            (
-                Club.DONATION_EMAIL_MODE_COPY,
-                mark_safe(  # noqa: S308 - literal
-                    "Copy/paste to my email<br><small class='text-muted'>Replies come to your own inbox</small>"
-                ),
-            ),
-        ]
         # The address lives in club settings now (every email the club sends carries it), so here it
         # is only shown.
         settings_link = reverse("club_edit", kwargs={"slug": club.slug}) if club and club.pk else ""
@@ -6541,21 +6493,12 @@ class ClubDonationSettingsForm(forms.ModelForm):
             )
         else:
             mailing_address_note = format_html(
-                '<p class="small">Donation emails carry your club\'s mailing address. '
+                '<p class="small">Your first email to each vendor carries your club\'s mailing address. '
                 '<a href="{}">Add it in club settings</a> before turning donation tracking on.</p>',
                 settings_link,
             )
-        if not routing_enabled:
-            # Without SES routing, copy/paste is the only mode: shown, fixed.
-            self.fields["donation_email_mode"].disabled = True
-            self.fields["donation_email_mode"].help_text = (
-                "Email routing is not enabled on this site, so donation emails have to be "
-                "copy/pasted into your own email program."
-            )
-            self.initial["donation_email_mode"] = Club.DONATION_EMAIL_MODE_COPY
         self.helper.layout = Layout(
             "enable_donation_tracking",
-            "donation_email_mode",
             "donation_followup_days",
             "donation_context",
             "donation_unsubscribe_link",
@@ -6574,23 +6517,14 @@ class ClubDonationSettingsForm(forms.ModelForm):
             ),
         )
         add_bootstrap_classes(self)
-        # form-select would make each radio a dropdown-sized box.
-        self.fields["donation_email_mode"].widget.attrs["class"] = "form-check-input"
-
-    def clean_donation_email_mode(self):
-        # Never persist sending from this site without an address to send from.
-        mode = self.cleaned_data.get("donation_email_mode")
-        if not settings.SES_ROUTE_EMAILS_ENABLED:
-            return Club.DONATION_EMAIL_MODE_COPY
-        return mode
 
     def clean(self):
-        # Every donation email needs the club's postal address, which is set in club settings.
+        # The first email to a vendor carries the club's postal address, which is set in club settings.
         cleaned_data = super().clean()
         if cleaned_data.get("enable_donation_tracking") and not self.instance.can_send_email:
             self.add_error(
                 "enable_donation_tracking",
-                "Donation emails have to carry a postal address for the club. Add your mailing address "
+                "A donation email has to carry a postal address for the club. Add your mailing address "
                 "in club settings first.",
             )
         return cleaned_data

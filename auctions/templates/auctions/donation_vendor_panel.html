@@ -29,7 +29,7 @@ create/edit AuctionTOS dialog (generic_admin_form.html) and mounted the same way
               <dd class="col-sm-9"><a href="{{ vendor.contact_url }}" target="_blank" rel="noopener noreferrer">{{ vendor.contact_url }}</a></dd>
               {% endif %}
               <dt class="col-sm-3">Email</dt>
-              <dd class="col-sm-9">{% if vendor.email %}{{ vendor.email }}{% else %}<span class="text-muted">None</span>{% endif %}</dd>
+              <dd class="col-sm-9">{% if vendor.email %}<span class="user-select-all">{{ vendor.email }}</span> <button type="button" class="btn btn-sm btn-link p-0 align-baseline" title="Copy address" aria-label="Copy address" data-copy="{{ vendor.email }}" onclick="navigator.clipboard.writeText(this.dataset.copy)"><i class="bi bi-clipboard"></i></button>{% else %}<span class="text-muted">None</span>{% endif %}</dd>
               <dt class="col-sm-3">Status</dt><dd class="col-sm-9">{{ vendor.get_status_display }}</dd>
               <dt class="col-sm-3">Last contact</dt>
               <dd class="col-sm-9">{% if vendor.last_contact %}{{ vendor.last_contact|date:"N j, Y" }}{% else %}<span class="text-muted">Never</span>{% endif %}</dd>

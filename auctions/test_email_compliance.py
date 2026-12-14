@@ -1,4 +1,4 @@
-"""The parts of an outgoing email that anti-spam law requires, and the donation footer's address.
+"""The parts of an outgoing email that anti-spam law requires, and the donation opt-out.
 
 Not style: CAN-SPAM wants a postal address and a working opt-out on bulk commercial mail, CASL wants
 the sender identified in every commercial message and exempts less. Both are invisible when you read
@@ -113,8 +113,8 @@ class UnconfiguredAddressTests(TestCase):
 
 
 class DonationRequestNeedsAnAddressTests(TestCase):
-    """A donation request is unambiguously bulk commercial mail to a stranger, so it can't go out
-    with only the club's name where the postal address belongs."""
+    """A donation request is unambiguously bulk commercial mail to a stranger, so a club can't switch
+    tracking on without the postal address its first email to each vendor carries."""
 
     def setUp(self):
         # Saved straight onto the model: a club that switched tracking on before the form asked for
@@ -122,35 +122,19 @@ class DonationRequestNeedsAnAddressTests(TestCase):
         self.club = Club.objects.create(name="Some Fish Club", mailing_address="", enable_donation_tracking=True)
         self.vendor = DonationVendor.objects.create(club=self.club, name="Pet Shop", email="shop@example.com")
 
-    def test_footer_refuses_to_build_without_an_address(self):
+    def test_footer_is_the_opt_out_link_and_nothing_else(self):
         from auctions import donations
 
-        with self.assertRaises(donations.MissingMailingAddress):
-            donations.unsubscribe_footer(self.vendor)
-
-    def test_footer_has_the_opt_out_once_the_address_is_set(self):
-        from auctions import donations
-
-        self.club.mailing_address = "PO Box 1, Burlington VT 05401"
-        self.club.save()
         footer = donations.unsubscribe_footer(self.vendor)
         self.assertIn(str(self.vendor.unsubscribe_url), footer)
+        self.assertNotIn("donation request from", footer)
 
-    def test_the_opt_out_is_optional_but_the_address_is_not(self):
+    def test_the_opt_out_is_optional(self):
         from auctions import donations
 
-        self.club.mailing_address = "PO Box 1, Burlington VT 05401"
         self.club.donation_unsubscribe_link = False
         self.club.save()
-        # off only drops it from the club's own-mailbox drafts; mail this site sends keeps both
-        self.assertEqual(donations.unsubscribe_footer(self.vendor, own_mailbox=True), "")
-        footer = donations.unsubscribe_footer(self.vendor)
-        self.assertIn("PO Box 1", footer)
-        self.assertIn(str(self.vendor.unsubscribe_url), footer)
-        self.club.mailing_address = ""
-        self.club.save()
-        with self.assertRaises(donations.MissingMailingAddress):
-            donations.unsubscribe_footer(self.vendor)
+        self.assertEqual(donations.unsubscribe_footer(self.vendor), "")
 
     def test_the_form_will_not_switch_tracking_on_without_an_address(self):
         """Where an admin finds out, before any vendor is contacted."""
@@ -160,7 +144,6 @@ class DonationRequestNeedsAnAddressTests(TestCase):
             instance=self.club,
             data={
                 "enable_donation_tracking": True,
-                "donation_email_mode": Club.DONATION_EMAIL_MODE_COPY,
                 "donation_followup_days": 14,
             },
         )
