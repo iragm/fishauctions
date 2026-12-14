@@ -1076,6 +1076,52 @@ def read_feedback(request, params: dict[str, Any]) -> dict[str, Any]:
     )
 
 
+def read_contact_queue(request, params: dict[str, Any]) -> dict[str, Any]:
+    """Unhandled contact form messages from signed-out visitors, oldest first, with the read_feedback cursor.
+
+    Every word a stranger typed is fenced. ``reply_to`` is the address they typed, fenced, put back after
+    :func:`auctions.mcp.admin.private_result`'s scrub by ``admin.CONTACT_QUEUE_EMAILS``.
+    """
+    from auctions.models import ContactMessage
+
+    raw = str(params.get("since") or "").strip()
+    since = _parse_since(raw) if raw else timezone.now() - timedelta(days=FEEDBACK_DEFAULT_DAYS)
+    if since is None:
+        return palette_actions._error(
+            f"since must be an ISO datetime such as 2026-01-31T12:00:00+00:00, not {raw[:40]!r}"
+        )
+    limit = max(1, min(_int(params, "limit", 50) or 50, 200))
+    seen = _ids(str(params.get("seen") or ""))
+    rows = ContactMessage.objects.filter(handled=False, createdon__gte=since).exclude(pk__in=seen).order_by(
+        "createdon", "pk"
+    )
+    found = list(rows[: limit + 1])
+    more = len(found) > limit
+    found = found[:limit]
+    items = [
+        {
+            "message_number": message.pk,
+            "received_on": message.createdon.isoformat(),
+            "name": fence(message.name),
+            "reply_to": message.email,
+            "message": palette_actions.untrusted(message.message),
+        }
+        for message in found
+    ]
+    next_since = found[-1].createdon.isoformat() if found else since.isoformat()
+    next_seen = [m.pk for m in found if m.createdon == found[-1].createdon] if found else seen
+    summary = f"{len(items)} unhandled contact messages from signed-out visitors after {since.isoformat()}"
+    summary += "; more remain, call again with next_since." if more else "."
+    return _ok(
+        summary,
+        messages=items,
+        more=more,
+        next_since=next_since,
+        next_seen=",".join(str(pk) for pk in next_seen),
+        note="Nothing is marked handled by reading; the owner does that in the Django admin.",
+    )
+
+
 # --- E12 --------------------------------------------------------------------------------------------
 
 FIRST_TOUCH_VIEWS = 50
@@ -2018,6 +2064,25 @@ READS: list[Action] = [
         },
         danger=DANGER_SAFE,
         resolver=read_feedback,
+    ),
+    Action(
+        name="read_contact_queue",
+        description=(
+            "Contact form messages from people who were not signed in, oldest first, unhandled only: the "
+            "name and message they typed and the address they gave to reply to, all fenced as theirs. "
+            "Reads never write, so a routine passes the returned next_since as since and next_seen as "
+            "seen, and nothing is read twice."
+        ),
+        params={
+            "since": (
+                "string, optional, default 7 days ago. An ISO datetime; messages received at or after it "
+                "are returned. Pass the previous call's next_since."
+            ),
+            "limit": "integer, optional, default 50, at most 200.",
+            "seen": "string, optional. Comma-separated message numbers already handled: the previous call's next_seen.",
+        },
+        danger=DANGER_SAFE,
+        resolver=read_contact_queue,
     ),
     Action(
         name="club_first_touch",

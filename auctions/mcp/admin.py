@@ -69,7 +69,7 @@ INSTRUCTIONS = (
     "palette_shortcut_candidates, mcp_usage, list_clubs, square_reconnects, untrusted_auction_creators, nineteen growth "
     "reports (signup_funnel, entry_page_outcomes, club_retention, unclaimed_people, dead_ends, "
     "help_search_misses, referrers_without_club, seller_reach, feature_adoption_by_club, "
-    "auction_setup_time, read_feedback, club_first_touch, outreach_outcomes, tools_vs_retention, club_funnel, outreach_queue, feature_email_results, user_blockers, new_accounts), and organizer_struggles and buyer_struggles, which read auction histories for "
+    "auction_setup_time, read_feedback, club_first_touch, outreach_outcomes, tools_vs_retention, club_funnel, outreach_queue, feature_email_results, user_blockers, new_accounts), read_contact_queue (what signed-out visitors wrote to the contact form, with the address to reply to), and organizer_struggles and buyer_struggles, which read auction histories for "
     "where people struggle; all of them name nobody. Nothing here "
     "changes the site; backup_database only copies its data offsite. "
     "To change its data, call propose_change with the exact tool calls: a person reads the "
@@ -280,6 +280,26 @@ def _restore_club_contacts(tool: str, structured: dict[str, Any], contacts: dict
     return structured
 
 
+def _contact_queue_emails(tool: str, structured: dict[str, Any]) -> list[str]:
+    """The addresses a ``read_contact_queue`` result gives under ``reply_to``, bare ones only, read before
+    :func:`private` scrubs them. The owner has to be able to write back; nothing else carries an address."""
+    rows = structured.get("messages") if tool == "read_contact_queue" else None
+    if not isinstance(rows, list):
+        return []
+    return [
+        row["reply_to"] if isinstance(row, dict) and _BARE_EMAIL.fullmatch(str(row.get("reply_to") or "")) else ""
+        for row in rows
+    ]
+
+
+def _restore_contact_queue_emails(structured: dict[str, Any], emails: list[str]) -> dict[str, Any]:
+    """Each address back under ``reply_to``, fenced: the sender typed it, so it is theirs."""
+    for row, email in zip(structured.get("messages") or [], emails):
+        if isinstance(row, dict):
+            row["reply_to"] = palette_actions.untrusted_short(email)
+    return structured
+
+
 def private(value: Any) -> Any:
     """``value`` with :data:`PRIVATE_KEYS` removed and every string through :func:`redact`. The club contact
     exemption is :func:`private_result`'s, for :data:`CLUB_CONTACT_TOOLS` only."""
@@ -390,7 +410,10 @@ def private_result(result: dict[str, Any], tool: str = "") -> dict[str, Any]:
         if tool not in CLUB_NAME_FENCE_SKIPPED:
             structured = fence_club_names(structured)
         contacts = _club_contacts(tool, structured)
+        queue_emails = _contact_queue_emails(tool, structured)
         structured = _restore_club_contacts(tool, private(structured), contacts)
+        if queue_emails:
+            structured = _restore_contact_queue_emails(structured, queue_emails)
         result = {**result, "structuredContent": structured}
         if content and content[0].get("type") == "text":
             content[0]["text"] = json.dumps(structured, indent=2, default=str)

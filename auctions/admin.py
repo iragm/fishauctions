@@ -29,6 +29,7 @@ from .models import (
     Bid,
     BlockedEmailAddress,
     BlockedEmailDomain,
+    ContactMessage,
     Category,
     ChunkedJobState,
     Club,
@@ -1638,6 +1639,16 @@ class BlockedEmailAddressAdmin(admin.ModelAdmin):
 
     list_display = ("email", "createdon")
     search_fields = ("email",)
+
+
+@admin.register(ContactMessage)
+class ContactMessageAdmin(admin.ModelAdmin):
+    """Contact form messages from signed-out visitors, read by the owner's routine on /mcp/admin/."""
+
+    list_display = ("name", "email", "createdon", "handled")
+    list_filter = ("handled",)
+    search_fields = ("name", "email", "message")
+    readonly_fields = ("createdon",)
 
 
 # Imported to register their pages: moderation queue and advertising.
