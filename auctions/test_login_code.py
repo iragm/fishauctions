@@ -203,6 +203,49 @@ class LoginCodeTests(StandardTestCase):
         self.assertContains(page, "That code has expired. Request a new code.")
         self.assertIsNone(self.signed_in_user())
 
+    def test_a_resend_late_in_the_login_gets_its_full_ten_minutes(self):
+        user = self.make_user("resender@example.com")
+        self.request_code("resender@example.com")
+        code = self.code_from_mail()
+        session = self.client.session
+        session["account_login"]["initiated_at"] -= 14 * 60
+        session.save()
+        self.resend()
+        session = self.client.session
+        session["account_login"]["initiated_at"] -= 2 * 60
+        session.save()
+        self.confirm(code)
+        self.assertEqual(self.signed_in_user(), user)
+
+    def test_one_code_is_not_reused_forever(self):
+        self.make_user("forever@example.com")
+        self.request_code("forever@example.com")
+        first = self.code_from_mail()
+        session = self.client.session
+        session["account_login"]["state"]["stages"]["login_by_code"]["data"]["fa_issued_at"] -= 31 * 60
+        session.save()
+        self.request_code("forever@example.com")
+        self.assertNotEqual(self.code_from_mail(), first)
+
+    def test_another_addresss_old_code_is_incorrect_not_expired(self):
+        self.make_user("first-try@example.com")
+        self.make_user("second-try@example.com")
+        self.request_code("first-try@example.com")
+        old = self.code_from_mail()
+        self.request_code("second-try@example.com")
+        response = self.confirm(old)
+        self.assertNotContains(response, "expired")
+
+    def test_expired_reads_the_same_for_an_address_that_gets_no_code(self):
+        user = self.make_user("closed@example.com")
+        User.objects.filter(pk=user.pk).update(is_active=False)
+        self.request_code("closed@example.com")
+        self.assertEqual(len(mail.outbox), 0)
+        self.age_pending_code(11 * 60)
+        response = self.confirm("BCDF-GHJK")
+        page = self.client.get(response["Location"])
+        self.assertContains(page, "That code has expired. Request a new code.")
+
     def test_a_mistyped_code_is_still_just_incorrect(self):
         self.make_user("typo@example.com")
         self.request_code("typo@example.com")
