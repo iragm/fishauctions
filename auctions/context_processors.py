@@ -234,6 +234,15 @@ def dismissed_cookies_tos(request):
 
 @once_per_request
 def site_config(request):
+    config = _site_config_for(request)
+    from . import club_sites
+
+    # One address per page for search engines: templates print it, none builds it from the request host.
+    config["page_canonical"] = club_sites.canonical_main_url(request)
+    return config
+
+
+def _site_config_for(request):
     club_site = getattr(request, "club_site", None)
     if club_site:
         # A club's own website: its name in the navbar, and nothing of ours anywhere.

@@ -554,6 +554,17 @@ def main_site_url(path: str) -> str:
     return f"{scheme}://{site_domain()}{path}"
 
 
+def canonical_main_url(request, path: str | None = None) -> str:
+    """The one address a page of this site should be indexed under: https, on ``SITE_DOMAIN`` (never
+    ``www``, never a club's host), without the query string. ``path`` is the page's own path, as
+    ``reverse`` gave it on this request; it defaults to the request's. On a club host that path is
+    under ``/a/``, and the address drops the prefix."""
+    path = request.path if path is None else path.split("?")[0]
+    if getattr(request, "club_site", None) and (path == "/a" or path.startswith("/a/")):
+        path = path[2:] or "/"
+    return main_site_url(path)
+
+
 def _embed_allowed(src: str) -> bool:
     parts = urlsplit(src or "")
     return parts.scheme == "https" and (parts.hostname or "") in EMBED_HOSTS

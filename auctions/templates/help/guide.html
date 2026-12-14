@@ -1,8 +1,8 @@
 {% extends "base.html" %}
 {% comment %}One help guide. The body is help/guides/<slug>.html; this page adds the tips that point a reader at a better guide for their own auction. Personal text only ever goes in a help-tip, so the page is the same for Google as for everybody else once those are gone.{% endcomment %}
 {% block title %}{{ guide.title }}{% endblock %}
+{% block canonical %}<link rel="canonical" href="{{ page_canonical }}">{% endblock %}
 {% block meta_description %}{{ guide.summary }}{% endblock %}
-{% block extra_head %}<link rel="canonical" href="{{ request.scheme }}://{{ request.get_host }}{{ guide.url }}">{% endblock %}
 {% block content %}
 <h1 class="h4 mb-3">{{ guide.title }}</h1>
 {% include "help/ai_tip.html" %}

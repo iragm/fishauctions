@@ -2,8 +2,8 @@
 {% load species_tags %}
 {% block title %}{{ page_title }}{% endblock %}
 {% block meta_description %}{{ meta_description }}{% endblock %}
+{% block canonical %}<link rel="canonical" href="{{ canonical_url }}">{% endblock %}
 {% block extra_head %}
-<link rel="canonical" href="{{ canonical_url }}">
 {% if not indexable %}<meta name="robots" content="noindex">{% endif %}
 <meta property="og:type" content="article">
 <meta property="og:title" content="{{ page_title }}">

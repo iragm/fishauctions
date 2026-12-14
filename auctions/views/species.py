@@ -26,7 +26,7 @@ from django.views.generic.edit import (
     FormView,
 )
 
-from auctions import species_admin, species_stats
+from auctions import club_sites, species_admin, species_stats
 from auctions.forms import (
     SpeciesAdminForm,
     SpeciesCommonNameForm,
@@ -516,7 +516,7 @@ class SpeciesDetailView(DetailView):
                     if species.source == "fishbase" and species.speccode
                     else ""
                 ),
-                "canonical_url": self.request.build_absolute_uri(species.get_absolute_url()),
+                "canonical_url": club_sites.canonical_main_url(self.request, species.get_absolute_url()),
                 "indexable": self.INDEXED,
             }
         )
