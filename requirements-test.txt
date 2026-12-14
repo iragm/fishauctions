@@ -35,9 +35,9 @@ cryptography==51.0.1
     #   service-identity
 daphne==4.2.3
     # via -r requirements-test.in
-distlib==0.4.4
+distlib==0.4.5
     # via virtualenv
-filelock==4.3.3
+filelock==4.5.3
     # via
     #   python-discovery
     #   virtualenv
@@ -49,7 +49,7 @@ hyperlink==21.0.0
     #   twisted
 identify==2.6.20
     # via pre-commit
-idna==3.21
+idna==3.22
     # via
     #   hyperlink
     #   trio
@@ -68,7 +68,7 @@ packaging==26.4
     # via
     #   incremental
     #   virtualenv
-platformdirs==4.14.9
+platformdirs==4.14.10
     # via virtualenv
 pre-commit==4.7.0
     # via -r requirements-test.in
@@ -78,13 +78,13 @@ pyopenssl==26.5.1
     # via twisted
 pysocks==1.7.1
     # via urllib3
-python-discovery==1.9.10
+python-discovery==1.9.12
     # via virtualenv
 pyyaml==6.0.4
     # via pre-commit
 ruff==0.16.10
     # via -r requirements-test.in
-selenium==4.54.0
+selenium==4.55.0
     # via -r requirements-test.in
 service-identity==26.1.0
     # via twisted
@@ -111,7 +111,7 @@ ujson==6.1.0
     # via autobahn
 urllib3[socks]==2.8.0
     # via selenium
-virtualenv==21.16.0
+virtualenv==21.17.5
     # via pre-commit
 websocket-client==1.9.2
     # via selenium
