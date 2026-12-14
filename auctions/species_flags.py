@@ -20,6 +20,7 @@ from django.db import IntegrityError, transaction
 from django.utils import timezone
 
 from auctions.models import SpeciesFlag
+from auctions.species_matching import record_choice, suggest_species
 
 
 def _signed_in(user) -> bool:
@@ -107,11 +108,56 @@ def fix(request, lot, typed: str) -> dict:
     return apply_lot_species(request, lot, is_admin(lot, user), {"species": typed})
 
 
+def second_choice(lot):
+    """The species to offer a seller who says the matcher got the lot wrong: only when the matcher could not
+    tell two species apart for the lot's name (the list or the search tied them) and the lot carries one of them, else
+    ``None``. Never for a name a person already decided (the lot is stamped reviewed), nor after a switch."""
+    if not lot.species_id or not lot.lot_name or lot.species_reviewed_on or lot.is_deleted:
+        return None
+    club = lot.auction.club if lot.auction_id and lot.auction.club_id else None
+    found, source = suggest_species(lot.lot_name, user=lot.user, club=club, use_llm=False, record=False)
+    if source not in ("search", "exact") or len(found) < 2:
+        return None
+    ids = [species.pk for species in found[:2]]
+    if lot.species_id not in ids:
+        return None
+    return found[1] if found[0].pk == lot.species_id else found[0]
+
+
+def can_switch(lot, user) -> bool:
+    """Only the seller and auction admins, by :func:`can_fix`'s rule, and never on a lot someone bid on or
+    that sold, unless an auction admin does it."""
+    if not can_settle(lot, user) or not can_fix(lot, user):
+        return False
+    return is_admin(lot, user) or not lot.cannot_change_reason
+
+
+def switch(request, lot) -> dict:
+    """"Not this?": put :func:`second_choice` on the lot, through the same code as "Fix", which records the
+    lot's :class:`~auctions.models.SpeciesNameVote`. The lot is then stamped reviewed, so it is offered once."""
+    from auctions.models import Lot
+    from auctions.palette_actions import _error
+
+    second = second_choice(lot)
+    if second is None or not can_switch(lot, request.user):
+        return _error("There is no other likely species for this lot.")
+    offered = lot.species
+    result = fix(request, lot, second.full_scientific_name)
+    if result.get("ok"):
+        lot.refresh_from_db()
+        # What the matcher offered, and the lot now disagrees with it: the vote that can retire a bad pairing.
+        record_choice(lot, previous=offered, offered=offered, user=request.user)
+        Lot.objects.filter(pk=lot.pk).update(species_reviewed_on=timezone.now())
+    return result
+
+
 def context(lot, user) -> dict:
     """What the lot page's species-flag fragment needs for this viewer."""
     settle = can_settle(lot, user)
     flagged = settle and lot.species_id and open_flags(lot).exists()
+    second = second_choice(lot) if can_switch(lot, user) else None
     return {
+        "species_second": second,
         "species_flag_lot": lot,
         "species_flagged": bool(flagged),
         "species_can_fix": bool(flagged and can_fix(lot, user)),

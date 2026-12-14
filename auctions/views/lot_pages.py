@@ -599,8 +599,11 @@ class LotSpeciesFlagView(LoginRequiredMixin, View):
             species_flags.report(lot, request.user)
         elif what == "correct":
             species_flags.confirm(request, lot)
-        elif what == "fix":
-            result = species_flags.fix(request, lot, request.POST.get("species", ""))
+        elif what in ("fix", "second"):
+            if what == "second":
+                result = species_flags.switch(request, lot)
+            else:
+                result = species_flags.fix(request, lot, request.POST.get("species", ""))
             if result.get("ok"):
                 if request.headers.get("HX-Request"):
                     response = HttpResponse("")

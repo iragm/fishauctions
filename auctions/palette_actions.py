@@ -18588,8 +18588,9 @@ NOT_A_SKILL: dict[str, str] = {
     ),
     "LotSpeciesFlagView": (
         "A reader saying the fish in a lot's photos isn't the species named under it, and the seller's "
-        "answer on that page. Judging it means looking at the photos; the seller's fix is the same code as "
-        "set_lot_species, and superusers read the flags with species_flags on the admin endpoint."
+        "answer on that page (Fix, Label correct, and \"Not this?\", the matcher's other close candidate). "
+        "Judging it means looking at the photos; the seller's fix is the same code as set_lot_species, "
+        "and superusers read the flags with species_flags on the admin endpoint."
     ),
     "HideAiAgentBannerView": (
         "Hides the connect-an-AI-agent banner for the person who pressed it. It changes what two pages "
