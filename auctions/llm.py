@@ -174,7 +174,7 @@ class OpenAIProvider(LLMProvider):
 
     name = "openai"
     api_key_setting = "OPENAI_API_KEY"
-    default_model = "gpt-5-nano"
+    default_model = "gpt-6-luna"
     default_base_url = "https://api.openai.com/v1"
 
     def _endpoint(self, path: str = "chat/completions") -> str:
