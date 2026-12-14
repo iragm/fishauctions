@@ -316,6 +316,54 @@ def _absolute(value: Any, base) -> Any:
     return value
 
 
+def _dump(payload: Any) -> str:
+    return json.dumps(payload, separators=(",", ":"), ensure_ascii=False, default=str)
+
+
+def _first_page_that_fits(payload: Any) -> str | None:
+    """A list result too big to send, cut to the rows that fit; ``None`` when it isn't a list result.
+
+    Every list resolver answers ``count`` (the whole answer), ``offset``, ``showing`` and one list of
+    ``showing`` rows. The rows that fit go back with ``next_offset`` and a one-line ``note``, rather than
+    an error that makes the caller guess a smaller ``limit``. Not even one row fitting is still an error.
+    """
+    if not isinstance(payload, dict):
+        return None
+    total, offset, showing = payload.get("count"), payload.get("offset"), payload.get("showing")
+    if not all(isinstance(number, int) and not isinstance(number, bool) for number in (total, offset, showing)):
+        return None
+    keys = [key for key, value in payload.items() if isinstance(value, list) and len(value) == showing and value]
+    if not keys:
+        return None
+    key = max(keys, key=lambda name: len(_dump(payload[name])))
+    rows = payload[key]
+
+    def page(kept: int) -> dict[str, Any]:
+        end = offset + kept
+        more = end < total
+        note = f"Showing {offset + 1}-{end} of {total}: the full page was over {MAX_RESULT_CHARS} characters."
+        if more:
+            note += f" Ask again with offset={end} for the rest."
+        summary = payload.get("summary")
+        result = {**payload, key: rows[:kept], "showing": kept, "note": note}
+        if more:
+            result["next_offset"] = end
+        if isinstance(summary, str):
+            result["summary"] = f"{summary} {note}"
+        return result
+
+    low, high = 0, len(rows) - 1  # the most rows that fit: the full page was already too big
+    while low < high:
+        middle = (low + high + 1) // 2
+        if len(_dump(page(middle))) <= MAX_RESULT_CHARS:
+            low = middle
+        else:
+            high = middle - 1
+    if low == 0:
+        return None
+    return _dump(page(low))
+
+
 def _text(payload: Any, *, operation_completed: bool = False) -> str:
     """Serialise a result, replacing (never slicing) one over budget, so it stays valid JSON.
 
@@ -325,6 +373,9 @@ def _text(payload: Any, *, operation_completed: bool = False) -> str:
     body = json.dumps(payload, separators=(",", ":"), ensure_ascii=False, default=str)
     if len(body) <= MAX_RESULT_CHARS:
         return body
+    paged = _first_page_that_fits(payload)
+    if paged is not None:
+        return paged
     # The summary is a resolver's string and may itself be the oversized part.
     summary = payload.get("summary") if isinstance(payload, dict) else None
     if isinstance(summary, str) and len(summary) > SUMMARY_CHARS:

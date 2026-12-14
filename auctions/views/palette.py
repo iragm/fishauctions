@@ -233,10 +233,12 @@ class CommandPaletteAssistView(CommandPaletteAssistBase):
 
     def post(self, request, *args, **kwargs):
         from auctions import palette_assist
+        from auctions.mcp.auth import ordinary_user
 
         throttled = self.throttled_response(request)
         if throttled:
             return throttled
+        request.user = ordinary_user(request.user)  # a site admin has no more reach here than any member
         data = self.load_json(request)
         query = data.get("q", "")
         context = data.get("context")
@@ -282,10 +284,12 @@ class CommandPaletteExecuteView(CommandPaletteAssistBase):
 
     def post(self, request, *args, **kwargs):
         from auctions import palette_assist
+        from auctions.mcp.auth import ordinary_user
 
         throttled = self.throttled_response(request)
         if throttled:
             return throttled
+        request.user = ordinary_user(request.user)  # a site admin has no more reach here than any member
         data = self.load_json(request)
         response = palette_assist.execute(
             request, data.get("action", ""), data.get("params"), data.get("path", ""), data.get("box") is True
@@ -323,6 +327,7 @@ class CommandPaletteReportView(View):
 
     def post(self, request, *args, **kwargs):
         from auctions import palette_assist
+        from auctions.mcp.auth import ordinary_user
 
         try:
             data = json.loads((request.body or b"").decode("utf-8") or "{}")
@@ -474,6 +479,7 @@ class CommandPaletteAnalyticsView(AdminOnlyViewMixin, TemplateView):
 
     def get_context_data(self, **kwargs):
         from auctions import palette_assist
+        from auctions.mcp.auth import ordinary_user
 
         context = super().get_context_data(**kwargs)
         base = CommandPaletteSearch.objects.exclude(search="")

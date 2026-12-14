@@ -260,6 +260,45 @@ def live_auctions(user, limit: int = AMBIGUOUS_LIMIT + 1) -> list:
     return [auction for auction in candidates if not auction.pretty_much_over][:limit]
 
 
+#: How many auctions a "couldn't find that one" answer offers instead.
+CLOSEST_AUCTIONS = 5
+
+
+def _closest_auctions(user, hint: str) -> str:
+    """`` Closest: Title (slug), ...`` for the auctions this person can see that look most like ``hint`` by
+    title or slug, or their most recent ones when nothing looks alike; ``""`` when they can see none.
+
+    The slug is what the next call passes as ``auction``. Only auctions the caller could have named anyway
+    (:func:`command_palette._visible_auctions`) are offered, so a wrong guess never lists anything private.
+    """
+    from difflib import SequenceMatcher
+
+    wanted = re.sub(r"[_\s-]+", " ", hint or "").strip().lower()
+    candidates = list(
+        command_palette._visible_auctions(user).order_by("-date_start").values_list("title", "slug")[:300]
+    )
+
+    def likeness(candidate) -> float:
+        title, slug = candidate
+        title = (title or "").lower()
+        slug_words = re.sub(r"[_-]+", " ", slug or "").lower()
+        score = max(
+            SequenceMatcher(None, wanted, title).ratio(), SequenceMatcher(None, wanted, slug_words).ratio()
+        )
+        words = set(re.findall(r"\w+", wanted)) - _GENERIC_HINTS
+        if words and words & set(re.findall(r"\w+", f"{title} {slug_words}")):
+            score += 0.5
+        return score
+
+    ranked = sorted(candidates, key=likeness, reverse=True) if wanted else []
+    near = [candidate for candidate in ranked if likeness(candidate) >= 0.4][:CLOSEST_AUCTIONS]
+    chosen = near or candidates[:CLOSEST_AUCTIONS]
+    if not chosen:
+        return ""
+    label = "Closest" if near else "Recent auctions you can see"
+    return f" {label}: " + "; ".join(f"{title} (slug: {slug})" for title, slug in chosen) + "."
+
+
 def resolve_auction(user, hint: str = "", page: dict[str, Any] | None = None, ignore_current: bool = False):
     """Find the auction the user means. Returns ``(auction, problem)``.
 
@@ -282,7 +321,7 @@ def resolve_auction(user, hint: str = "", page: dict[str, Any] | None = None, ig
         if not match:
             return None, (
                 f"I couldn't find an auction called “{hint}”. It has to be one you run, one "
-                "you've joined, or one that's listed publicly."
+                "you've joined, or one that's listed publicly." + _closest_auctions(user, hint)
             )
         return match, None
     # The page they're on beats everything else.
@@ -521,6 +560,9 @@ def resolve_person(user, auction, hint: str):
         return exact, None
     matches = list(people.filter(Q(name__icontains=hint) | Q(email__iexact=hint))[: AMBIGUOUS_LIMIT + 1])
     if not matches:
+        if hint.isdigit():
+            # A bare number is a bidder number ("0" is what an agent tries first), not a name.
+            return None, _error(f"There's no one with that bidder number (“{hint}”) in {auction.title}.")
         return None, _error(f"I couldn't find anyone called “{hint}” in {auction.title}.")
     if len(matches) > 1:
         options = [
@@ -3684,7 +3726,7 @@ def _resolve_described_auction(request, hint: str):
     if hint:
         match = _auction_matching(visible, hint)
         if not match:
-            return None, f"I couldn't find an auction called “{hint}”."
+            return None, f"I couldn't find an auction called “{hint}”." + _closest_auctions(user, hint)
         return match, None
     named = auction_named_in(user, _query(request))
     if named is not None:

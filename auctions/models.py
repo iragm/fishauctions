@@ -16488,3 +16488,24 @@ class BlockedEmailAddress(models.Model):
     def blocks(cls, email: str) -> bool:
         email = (email or "").strip()
         return bool(email) and cls.objects.filter(email__iexact=email).exists()
+
+
+class ContactMessage(models.Model):
+    """A message from the contact form typed by somebody who is not signed in.
+
+    Kept here instead of emailed, so a stranger's text never lands in an inbox: the site owner's routine
+    reads the unhandled ones on ``/mcp/admin/`` (``read_contact_queue``), fenced. ``handled`` is set in the
+    Django admin; a read never changes it. Signed-in senders are still emailed, not queued.
+    """
+
+    name = models.CharField(max_length=100)
+    email = models.EmailField(max_length=254)
+    message = models.TextField(max_length=5000)
+    createdon = models.DateTimeField(auto_now_add=True, db_index=True)
+    handled = models.BooleanField(default=False, db_index=True)
+
+    class Meta:
+        ordering = ["createdon", "pk"]
+
+    def __str__(self):
+        return f"{self.name} ({self.createdon:%Y-%m-%d})"

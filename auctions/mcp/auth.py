@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from django.apps import apps
+from django.contrib.auth import get_user_model
 from django.core.cache import cache
 from django.db.models import Q
 from django.utils import timezone
@@ -99,6 +100,58 @@ class Credential:
 #: be the one-line summary instead of the same JSON again. ChatGPT's Apps SDK documents both as model
 #: input; Claude reads the text.
 STRUCTURED_CONTENT_CLIENTS = ("chatgpt.com",)
+
+
+#: The columns that make somebody a site administrator. An agent never acts with them.
+SITE_POWER_FIELDS = ("is_superuser", "is_staff")
+
+
+def ordinary_user(user):
+    """The same person as an ordinary member: ``is_superuser`` and ``is_staff`` read False, for this request only.
+
+    Tools reuse the web pages' permission checks, and those say yes to a superuser everywhere. An
+    assistant acting for the site's owner on ``/mcp/`` or the palette gets the same reach as anyone else
+    with the same club and auction roles; ``/mcp/admin/`` is the one place that reads with more.
+
+    It is a fresh instance, never the credential's own, with the two flags overridden and the ways
+    back to the database closed: ``save`` leaves the columns out, ``refresh_from_db`` puts the override
+    back, and ``has_perm``/``has_perms``/``has_module_perms`` answer no, because Django's own
+    permission backends would otherwise still grant a staff user what their groups say.
+    """
+    if not getattr(user, "is_authenticated", False) or getattr(user, "pk", None) is None:
+        return user
+    if not any(getattr(user, field, False) for field in SITE_POWER_FIELDS):
+        return user
+    fresh = get_user_model()._default_manager.select_related("userdata").get(pk=user.pk)
+
+    def clamp():
+        for field in SITE_POWER_FIELDS:
+            setattr(fresh, field, False)
+
+    clamp()
+    original_save = fresh.save
+    original_refresh = fresh.refresh_from_db
+
+    def save(*args, **kwargs):
+        update_fields = kwargs.get("update_fields")
+        if update_fields is None:
+            update_fields = [f.name for f in fresh._meta.concrete_fields if not f.primary_key]
+        kwargs["update_fields"] = [f for f in update_fields if f not in SITE_POWER_FIELDS]
+        if not kwargs["update_fields"]:
+            return None
+        return original_save(*args, **kwargs)
+
+    def refresh_from_db(*args, **kwargs):
+        result = original_refresh(*args, **kwargs)
+        clamp()
+        return result
+
+    fresh.save = save
+    fresh.refresh_from_db = refresh_from_db
+    fresh.has_perm = lambda *args, **kwargs: False
+    fresh.has_perms = lambda *args, **kwargs: False
+    fresh.has_module_perms = lambda *args, **kwargs: False
+    return fresh
 
 
 def reads_structured_content(credential: Credential | None) -> bool:
