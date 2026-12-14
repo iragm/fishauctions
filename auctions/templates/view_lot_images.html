@@ -631,12 +631,12 @@ Nothing has been dropped -- see the git history of this file if a fact looks mis
                                         $('#bid_amount').removeClass('is-invalid');
                                         $('#confirmBid').modal('show');
                                         {% if force_buy_now %}
-                                        var dialogText = "Buy {{ lot.lot_name|force_escape|escapejs }} now for {{ lot.currency_symbol|escapejs }}" + bid + "?<br><br><small>All sales are final</small>";
+                                        var dialogText = "Buy {{ lot.lot_name|force_escape|escapejs }} now for {{ lot.currency_symbol|escapejs }}" + bid + "?<br><br><small>This ends the lot right away.</small>";
                                         {% else %}
-                                        var dialogText = "Bid {{ lot.currency_symbol|escapejs }}" + bid + " on {{ lot.lot_name|force_escape|escapejs }}<br><br><small>{% if not lot.auction.allow_deleting_bids %}All bids are final{% endif %}</small>";
+                                        var dialogText = "Your max bid on {{ lot.lot_name|force_escape|escapejs }}: {{ lot.currency_symbol|escapejs }}" + bid + "<br><br><small>The price only rises as far as needed to beat other bids.{% if not lot.auction.allow_deleting_bids %} Bids can't be removed.{% endif %}</small>";
                                         {% endif %}
                                         {% if not lot.auction %}
-                                            dialogText += "<br><div>This lot is sold directly by {{ lot.user|force_escape|escapejs }}.  Make sure to check the user's feedback.</div>";
+                                            dialogText += "<br><div>Sold directly by {{ lot.user|force_escape|escapejs }}; check their feedback.</div>";
                                             {% if request.user.is_authenticated and request.user.userdata.last_auction_used and not request.user.userdata.last_auction_used.closed %}
                                                 dialogText += "<br><div class='text-warning'>This lot is not part of {{ request.user.userdata.last_auction_used|force_escape|escapejs }}</div>";
                                             {% endif %}
@@ -971,7 +971,7 @@ side. They are closed after the recommended-lots strip at the bottom of the page
 </div>
 {% if request.user.is_authenticated %}
 <script>
-{% comment %}A bid started here and not placed: friction_models.AbandonedBid. Typed an amount, was told they can't bid, or cancelled the confirmation. The server keeps the furthest stage.{% endcomment %}
+{% comment %}A bid started here and not placed: friction_models.AbandonedBid. Typed an amount, was told they can't bid, or cancelled the confirmation. The server keeps the furthest stage. Pressing Place bid sets `placed`, so only a dialog closed any other way (Cancel, the X, the backdrop, Escape) is recorded as "confirm"; pressing Place bid never is.{% endcomment %}
 (function () {
   var box = document.getElementById('bid_amount');
   if (!box || !navigator.sendBeacon) { return; }
