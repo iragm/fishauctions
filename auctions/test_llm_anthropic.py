@@ -11,6 +11,7 @@ import httpx2
 from django.test import SimpleTestCase, override_settings
 
 from auctions import llm
+from fishauctions.retired_models import current_openai_model
 
 TOOL = {
     "name": "check_in",
@@ -316,7 +317,19 @@ class ProviderChoiceTests(SimpleTestCase):
     def test_openai_stays_the_default(self):
         provider = llm.get_provider()
         self.assertIsInstance(provider, llm.OpenAIProvider)
-        self.assertEqual(provider.model, "gpt-5-nano")
+        self.assertEqual(provider.model, "gpt-6-luna")
+
+    def test_a_retired_openai_model_is_swapped_for_its_replacement(self):
+        self.assertEqual(current_openai_model("gpt-5-nano"), "gpt-6-luna")
+        self.assertEqual(current_openai_model("gpt-5-mini"), "gpt-6.1-terra")
+        self.assertEqual(current_openai_model("gpt-5-nano-2025-08-07"), "gpt-6-luna")
+        self.assertEqual(current_openai_model("gpt-5-nano", "https://api.openai.com/v1/"), "gpt-6-luna")
+        self.assertEqual(current_openai_model("gpt-6.2-sol"), "gpt-6.2-sol")
+        self.assertEqual(current_openai_model("gpt-5.4-nano"), "gpt-5.4-nano")
+        self.assertEqual(current_openai_model(""), "")
+
+    def test_a_compatible_endpoint_keeps_the_name_it_was_given(self):
+        self.assertEqual(current_openai_model("gpt-5-nano", "https://proxy.example/v1"), "gpt-5-nano")
 
     @override_settings(LLM_PROVIDER="anthropic", ANTHROPIC_API_KEY="sk-ant-test", OPENAI_API_KEY="sk-test")
     def test_vectors_still_come_from_openai(self):

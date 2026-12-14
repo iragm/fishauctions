@@ -432,7 +432,7 @@ this only quotes its opening sentence.
   `BulkAddLotsAutoTests`, `UpdateAuctionStatsCommandTestCase`, `LotsByUserViewTest`, `ImportLotsFromCSVViewTests`
 - **`test_bulk_import_views.py`** (590 lines)
   Gaps in the bulk-import and export views: the per-row lot save (closed submission, bad input), the
-- **`test_buying.py`** (515 lines)
+- **`test_buying.py`** (524 lines)
   The buying dashboard: which lots it lists, the status badge, its keywords, and the one note above it.
   `BuyingDashboardTests`, `BuyingDashboardBiddingTests`, `FakeLayer`, `BuyingConsumerTests`, `BuyingDashboardPushNoteTests`
 - **`test_cache_hygiene.py`** (132 lines)
@@ -591,7 +591,7 @@ this only quotes its opening sentence.
 - **`test_lifecycle.py`** (404 lines)
   Tests for phase 9: milestones, lapsing definition, session replay and cohorts.
   `ClubHistoryFixture`, `LapsingTests`, `CohortTests`, `SignInStitchTests`, `SessionTimelineTests`, `MedianMemberTests`, `UnreachedShareTests`, `MilestoneReachTests`, `SessionReplayPageTests`
-- **`test_llm_anthropic.py`** (342 lines)
+- **`test_llm_anthropic.py`** (355 lines)
   Claude as the site's model: what :class:`auctions.llm.AnthropicProvider` sends and how it reads replies.
   `reply`, `tool_use`, `AnthropicProviderTests`, `ProviderChoiceTests`
 - **`test_location_check.py`** (174 lines)
@@ -1240,7 +1240,7 @@ Every view on the site, split by the part of it the view belongs to.
   The breeder award program: settings, overrides, awards and the lots behind them.
 - **`base.py`** (1287 lines)
   Shared view machinery: the mixins that decide who may see a page.
-- **`browse.py`** (1014 lines)
+- **`browse.py`** (1016 lines)
   The lot lists people browse, and what they do to a lot without opening it.
 - **`bulk_actions.py`** (510 lines)
   The bulk buttons on the auction admin pages: mark paid, set won, enable bidding.
@@ -1355,7 +1355,10 @@ This will make sure the app is always imported when
 - **`firebase_config.py`** (88 lines)
   Parse the public Firebase client-config files that ship with the mobile build.
   `load_android_config`, `load_ios_config`, `load_firebase_client_config`
-- **`settings.py`** (1355 lines)
+- **`retired_models.py`** (23 lines)
+  OpenAI's retired model ids and the replacements it names, so a .env naming an old model keeps working.
+  `current_openai_model`
+- **`settings.py`** (1361 lines)
   Django settings for fishauctions. Reads .env; variables are documented in .env.example.
 - **`static_storage.py`** (52 lines)
   Content-hashed names for `/static/`, tolerant of the two things that would break a deploy.

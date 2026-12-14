@@ -10,6 +10,7 @@ from urllib.parse import urlsplit
 
 from fishauctions._env import env_has_real_value, parse_bool_env, require_secure_prod_secrets
 from fishauctions.firebase_config import load_firebase_client_config
+from fishauctions.retired_models import current_openai_model
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve(strict=True).parent.parent
@@ -831,11 +832,14 @@ CARES_API_URL = os.environ.get("CARES_API_URL", "https://aquaristspecies.net/api
 # Command palette assist (auctions/llm.py). Enabled only with an API key.
 # LLM_PROVIDER is "openai" or "anthropic" (Claude); each reads its own key and has its own default model.
 LLM_PROVIDER = (os.environ.get("LLM_PROVIDER") or "openai").lower()
-LLM_MODEL = os.environ.get("LLM_MODEL") or ("claude-haiku-5-5" if LLM_PROVIDER == "anthropic" else "gpt-5-nano")
+LLM_MODEL = os.environ.get("LLM_MODEL") or ("claude-haiku-5-5" if LLM_PROVIDER == "anthropic" else "gpt-6-luna")
 OPENAI_API_KEY = os.environ.get("OPENAI_API_KEY", "")
 ANTHROPIC_API_KEY = os.environ.get("ANTHROPIC_API_KEY", "")
 # Optional: point at any OpenAI-compatible endpoint (proxy, local model) instead of OpenAI.
 LLM_BASE_URL = os.environ.get("LLM_BASE_URL", "")
+if LLM_PROVIDER == "openai":
+    LLM_MODEL = current_openai_model(LLM_MODEL, LLM_BASE_URL)
+    AI_PAGE_MODEL = current_openai_model(AI_PAGE_MODEL, LLM_BASE_URL)
 # minimal / low / medium / high, or blank to omit. See llm.DEFAULT_REASONING_EFFORT.
 LLM_REASONING_EFFORT = os.environ.get("LLM_REASONING_EFFORT", "minimal")
 
@@ -848,8 +852,10 @@ LLM_EMBEDDING_MODEL = os.environ.get("LLM_EMBEDDING_MODEL", "" if LLM_BASE_URL e
 # is the one place a better model is worth paying for. Defaults to LLM_MODEL behind an LLM_BASE_URL,
 # which won't know OpenAI's model names.
 DOCUMENT_MODEL = os.environ.get("DOCUMENT_MODEL", "") or (
-    LLM_MODEL if LLM_BASE_URL or LLM_PROVIDER != "openai" else "gpt-5-mini"
+    LLM_MODEL if LLM_BASE_URL or LLM_PROVIDER != "openai" else "gpt-6.1-terra"
 )
+if LLM_PROVIDER == "openai":
+    DOCUMENT_MODEL = current_openai_model(DOCUMENT_MODEL, LLM_BASE_URL)
 # Whether DOCUMENT_MODEL transcribes pictures and scanned pages. Off: they wait for a member's own AI
 # agent to transcribe them over /mcp/ (auctions/documents/transcribe.py), so the site's key pays for none.
 DOCUMENT_SERVER_OCR = parse_bool_env(os.environ.get("DOCUMENT_SERVER_OCR") or None, default=False)
