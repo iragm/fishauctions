@@ -19,6 +19,13 @@ exists. This module adds the one thing it won't do, and closes two holes it leav
 - **An unverified second address doesn't count.** allauth would sign into an account that merely
   listed the address, unverified, beside its own. Here such an address belongs to nobody yet.
 
+**One code at a time.** Asking again (the Send a new code button, or the email box again in the same
+browser) while a code is still out mails that same code, its wrong tries still counted, so whichever
+of the look-alike emails somebody opens works. A code this browser was sent earlier and that no
+longer works is told apart from a mistyped one: "expired, request a new code" rather than "incorrect",
+and it costs no try, since only the inbox's owner has it. Only hashes of those codes are kept.
+Dashes, spaces and capitals never mattered: allauth compares codes with all of them taken out.
+
 Accounts made here get the same email settings as any other new account (Ira, 2026-11-26), take
 their name from the newest club-added row for the address, and get ``member`` plus digits as a
 username rather than anything a club typed.
@@ -50,6 +57,61 @@ from django_recaptcha.widgets import ReCaptchaV2Invisible
 
 NEW_ACCOUNT_KEY = "fa_new_account"
 APP_CODE_CACHE_PREFIX = "app_login_code:"
+#: Hashes of the codes this browser has been sent, newest last, to recognise an old one when typed.
+ISSUED_SESSION_KEY = "fa_login_codes_sent"
+ISSUED_KEPT = 5
+EXPIRED_MESSAGE = "That code has expired. Request a new code."
+
+
+def _code_hash(code):
+    import hashlib
+
+    from allauth.core.internal.cryptokit import normalize_user_code
+
+    return hashlib.sha256(normalize_user_code(code or "").encode()).hexdigest()
+
+
+def remember_sent_code(request, code):
+    sent = list(request.session.get(ISSUED_SESSION_KEY) or [])
+    sent.append(_code_hash(code))
+    request.session[ISSUED_SESSION_KEY] = sent[-ISSUED_KEPT:]
+
+
+def was_sent_here(request, code):
+    """Whether *code* is one this browser was sent (and that has since stopped working)."""
+    import secrets
+
+    from allauth.core.internal.cryptokit import normalize_user_code
+
+    if not normalize_user_code(code or ""):
+        return False
+    typed = _code_hash(code)
+    return any(secrets.compare_digest(typed, sent) for sent in request.session.get(ISSUED_SESSION_KEY) or [])
+
+
+def _pending_code_state(request, *, user, email):
+    """The code still out to *email* in this browser, as state to carry into a new request, or {}."""
+    from allauth.account.internal.stagekit import unstash_login
+    from django.conf import settings
+
+    login = unstash_login(request, peek=True)
+    if login is None or not email:
+        return {}
+    data = (login.state.get("stages") or {}).get(LoginByCodeStage.key, {}).get("data") or {}
+    if not data.get("code") or (data.get("email") or "").lower() != email.lower():
+        return {}
+    if data.get("user_id") != (user_id_to_str(user) if user else None):
+        return {}
+    import time
+
+    if time.time() - data.get("at", 0) > settings.ACCOUNT_LOGIN_BY_CODE_TIMEOUT:
+        return {}
+    if data.get("failed_attempts", 0) >= settings.ACCOUNT_LOGIN_BY_CODE_MAX_ATTEMPTS:
+        return {}
+    carried = {"code": data["code"], "failed_attempts": data.get("failed_attempts", 0)}
+    if data.get(NEW_ACCOUNT_KEY):
+        carried[NEW_ACCOUNT_KEY] = True
+    return carried
 
 
 def _email_lock(email):
@@ -274,6 +336,7 @@ class CodeSignInProcess(LoginCodeVerificationProcess):
         initial_state = cls.initial_state(user=user, email=email, phone=phone)
         initial_state["initiated_by_user"] = stage is None
         if not stage:
+            initial_state.update(_pending_code_state(request, user=user, email=email))
             login = Login(user=user, email=email)
             login.state["stages"] = {"current": "login_by_code"}
             stage = LoginByCodeStage(LoginStageController(request, login), request, login)
@@ -286,6 +349,18 @@ class CodeSignInProcess(LoginCodeVerificationProcess):
     @classmethod
     def resume(cls, stage):
         return cls(stage=stage).abort_if_invalid()
+
+    def generate_code(self):
+        import time
+
+        code = self.state.get("code")
+        if code:
+            # Still out: mail it again, with a fresh ten minutes and the wrong tries it already had.
+            self.state["at"] = time.time()
+            return code
+        code = super().generate_code()
+        remember_sent_code(self.request, code)
+        return code
 
     def send_by_email(self, email, skip_enumeration_mails=False):
         if self.user is not None or self.stage.login.signup:
@@ -310,6 +385,7 @@ class CodeSignInProcess(LoginCodeVerificationProcess):
         self._user = user
         self.state["user_id"] = user_id_to_str(user)
         response = super().finish(redirect_url)
+        self.request.session.pop(ISSUED_SESSION_KEY, None)
         from auctions.services import clear_email_bounce
 
         clear_email_bounce(user)
@@ -342,6 +418,13 @@ class CustomRequestLoginCodeForm(RequestLoginCodeForm):
 
 
 class CodeRequestView(RequestLoginCodeView):
+    def _redirect_to_pending_stage(self, request, stage):
+        # allauth sends every visit here to the code already out, so an address typed again (or
+        # corrected) was never mailed. A posted address goes through: the same one gets the same code.
+        if request.method == "POST" and stage.key == LoginByCodeStage.key:
+            return None
+        return super()._redirect_to_pending_stage(request, stage)
+
     def get_initial(self):
         initial = super().get_initial()
         uuid = self.request.GET.get("invoice")
@@ -377,6 +460,42 @@ class CodeConfirmView(ConfirmLoginCodeView):
             return HttpResponseRedirect(reverse("account_request_login_code"))
         return super(ConfirmLoginCodeView, self).dispatch(request, *args, **kwargs)
 
+    def form_invalid(self, form):
+        if was_sent_here(self.request, form.data.get("code", "")):
+            # An older code from the same inbox: say so, and don't spend one of the three tries on it.
+            from django.core.exceptions import ValidationError
+
+            form.errors.pop("code", None)
+            form.add_error("code", ValidationError(EXPIRED_MESSAGE, code="expired_code"))
+            return super(ConfirmLoginCodeView, self).form_invalid(form)
+        return super().form_invalid(form)
+
+
+_confirm_login_code = CodeConfirmView.as_view()
+
+
+def confirm_login_code(request, *args, **kwargs):
+    """The confirm page; a code typed after this browser's has run out is told so, not just sent back."""
+    if request.method == "POST" and not request.user.is_authenticated and request.session.get(ISSUED_SESSION_KEY):
+        from allauth.account.internal.stagekit import get_pending_stage
+        from django.contrib import messages
+
+        stage = get_pending_stage(request)
+        live = stage is not None and stage.key == LoginByCodeStage.key and CodeSignInProcess(stage=stage).is_valid()
+        if not live:
+            if stage is not None and stage.key == LoginByCodeStage.key:
+                from allauth.account.internal.stagekit import clear_login
+
+                clear_login(request)
+            messages.error(request, EXPIRED_MESSAGE)
+            url = reverse("account_request_login_code")
+            next_url = request.POST.get("next") or request.GET.get("next")
+            if next_url:
+                from urllib.parse import urlencode
+
+                url += "?" + urlencode({"next": next_url})
+            return HttpResponseRedirect(url)
+    return _confirm_login_code(request, *args, **kwargs)
+
 
 request_login_code = CodeRequestView.as_view()
-confirm_login_code = CodeConfirmView.as_view()
