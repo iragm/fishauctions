@@ -5245,3 +5245,91 @@ class SpeciesReviewedOnceTests(StandardTestCase):
         self.assertEqual(new.species, self.tetra)
         self.assertIsNotNone(new.species_reviewed_on)
         self.assertTrue(remember("Blackie tetra", self.tetra, source="user"))
+
+
+class SpeciesNeedsAPersonTests(StandardTestCase):
+    """The gaps page is a queue of names only a person can settle, most lots first, with buttons."""
+
+    def setUp(self):
+        super().setUp()
+        from auctions import species_admin
+
+        self.species_admin = species_admin
+        self.url = reverse("species_gaps")
+        self.superuser = User.objects.create_superuser("queue_admin", "queue_admin@example.com", "testpassword")
+        self.tetra = make_species("Hyphessobrycon", "herbertaxelrodi", "Black neon tetra")
+        self.client.login(username="queue_admin", password="testpassword")
+
+    def make_lots(self, name, count=1, bred=False):
+        from auctions.models import Lot
+
+        made = []
+        for _ in range(count):
+            lot = Lot.objects.create(
+                lot_name=name,
+                auction=self.online_auction,
+                user=self.user,
+                auctiontos_seller=self.online_tos,
+                quantity=1,
+                reserve_price=5,
+                date_end=self.lot.date_end,
+                i_bred_this_fish=bred,
+            )
+            Lot.objects.filter(pk=lot.pk).update(species=None)
+            made.append(lot)
+        return made
+
+    def names(self):
+        return [row["lot_name"] for row in self.species_admin.needs_a_person()]
+
+    def test_most_lots_first_and_settled_names_are_hidden(self):
+        self.make_lots("Plain mystery fish", 2)
+        self.make_lots("Bigger mystery fish", 4)
+        self.make_lots("Sponge filter", 9)
+        self.species_admin.remember_not_a_species(["Sponge filter"], user=self.superuser)
+        names = self.names()
+        self.assertNotIn("Sponge filter", names)
+        self.assertLess(names.index("Bigger mystery fish"), names.index("Plain mystery fish"))
+
+    def test_an_organism_remembered_as_not_a_species_comes_back_with_guesses(self):
+        self.make_lots("Black neon tetra", 3)
+        SpeciesSearchCache.objects.create(search_text="black neon tetra", species=None, source="llm")
+        rows = [row for row in self.species_admin.needs_a_person() if row["lot_name"] == "Black neon tetra"]
+        self.assertEqual(len(rows), 1)
+        self.assertIn("organism", rows[0]["reasons"])
+        self.assertEqual(rows[0]["guesses"][0], self.tetra)
+
+    def test_a_collector_number_comes_back(self):
+        self.make_lots("L128 pleco", 2)
+        SpeciesSearchCache.objects.create(search_text="l128 pleco", species=None, source="user")
+        # Only a person's "no" is settled; but this one reads as an organism.
+        self.assertIn("L128 pleco", self.names())
+
+    def test_a_filter_a_model_called_not_a_species_stays_hidden(self):
+        self.make_lots("Sponge filter", 5)
+        SpeciesSearchCache.objects.create(search_text="sponge filter", species=None, source="llm")
+        self.assertNotIn("Sponge filter", self.names())
+
+    def test_the_page_buttons_assign_and_dismiss(self):
+        self.make_lots("Black neon tetra", 2)
+        self.make_lots("Heater", 1)
+        body = self.client.get(self.url).content.decode()
+        self.assertIn("Assign to best guess", body)
+        self.assertIn("Add a species", body)
+        response = self.client.post(self.url + "assign/", {"lot_name": "Black neon tetra", "species": self.tetra.pk})
+        self.assertEqual(response.status_code, 302)
+        from auctions.models import Lot
+
+        self.assertEqual(Lot.objects.filter(species=self.tetra, lot_name="Black neon tetra").count(), 2)
+        self.assertNotIn("Black neon tetra", self.names())
+        self.client.post(self.url + "not-a-species/", {"lot_name": "Heater"})
+        self.assertNotIn("Heater", self.names())
+        self.assertTrue(
+            SpeciesSearchCache.objects.filter(search_text="heater", species=None, source="user").exists()
+        )
+
+    def test_the_buttons_are_for_superusers(self):
+        self.client.logout()
+        self.client.login(username="my_lot", password="testpassword")
+        self.assertEqual(self.client.post(self.url + "not-a-species/", {"lot_name": "x"}).status_code, 302)
+        self.assertFalse(SpeciesSearchCache.objects.filter(search_text="x").exists())

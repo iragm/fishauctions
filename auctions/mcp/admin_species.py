@@ -27,7 +27,7 @@ untrusted_short = palette_actions.untrusted_short
 #: What ``species_dashboard`` can show, and what each holds.
 SECTIONS = {
     "summary": "counts of everything below, and how much of the backfill is left",
-    "gaps": "lot names with no species, with the matcher's last verdict on each",
+    "gaps": "lot names that need a person, most lots first, with why and two guesses (verdict: every name with it)",
     "pending": "species added on the site that only their author's club sees until approved",
     "remembered": "lot names the site remembers as a species, with the lots that kept or took it off",
     "not_a_species": "lot names remembered as no species, or identified but missing from the list",
@@ -109,7 +109,11 @@ def _lots(params: dict[str, Any]):
 
 def _gaps(limit, offset, verdict=None):
     # Filtered, every name is read anyway, so the whole list is kept and counted.
-    rows = species_admin.gap_rows(limit=offset + limit if verdict is None else None, verdict=verdict)
+    # Unfiltered, the queue the gaps page shows: names that need a person, most lots first.
+    if verdict is None:
+        rows = species_admin.needs_a_person(limit=offset + limit)
+    else:
+        rows = species_admin.gap_rows(limit=None, verdict=verdict)
     total = len(rows) if verdict else None
     rows = rows[offset : offset + limit]
     return [
@@ -121,6 +125,15 @@ def _gaps(limit, offset, verdict=None):
             "verdict": row["verdict_key"],
             "verdict_detail": row["verdict_detail"],
             "answer": row["answer"],
+            **(
+                {
+                    "why": [species_admin.REASONS[reason] for reason in row["reasons"]],
+                    "best_guess": _echo(row["guesses"][0]) if row["guesses"] else None,
+                    "second_guess": _echo(row["guesses"][1]) if len(row["guesses"]) > 1 else None,
+                }
+                if "reasons" in row
+                else {}
+            ),
         }
         for row in rows
     ], total

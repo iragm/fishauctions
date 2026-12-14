@@ -18713,6 +18713,15 @@ NOT_A_SKILL: dict[str, str] = {
         "normalised lot name exactly, which nobody can do without reading it off the page they "
         "are already on. The palette navigates there instead."
     ),
+    "SpeciesGapAssignView": (
+        "A row's button on the species gaps page: the decision is the row beside it (how many lots, the "
+        "matcher's two guesses, why it was queued). set_species_on_lot_names, proposed from /mcp/admin/, "
+        "is the same change for an agent."
+    ),
+    "SpeciesGapNotASpeciesView": (
+        "The other button on a species gaps row, and the same problem: a verdict about a name read off the "
+        "page. remember_not_a_species, proposed from /mcp/admin/, is the same change for an agent."
+    ),
     "SpeciesApproveView": (
         "Approving a species for the whole site is a judgement about somebody else's taxonomy, and "
         "the evidence is the row: what the auction admin typed, which category it landed in, how "

@@ -1636,6 +1636,20 @@ class SpeciesUpkeepTests(AdminEndpointCase):
         refused = self.data(self.call("species_dashboard", {"verdict": "never_looked_up"}))
         self.assertEqual(refused["status"], "needs_more_information")
 
+    def test_the_gaps_section_is_the_needs_a_person_queue(self):
+        from auctions.species_admin import remember_not_a_species
+
+        Lot.objects.filter(pk=self.saulosi.pk).update(species=None)
+        name = self.saulosi.lot_name
+        rows = self.data(self.call("species_dashboard", {"section": "gaps"}))["rows"]
+        self.assertTrue(rows)
+        self.assertIn("why", rows[0])
+        counts = [row["lots"] for row in rows]
+        self.assertEqual(counts, sorted(counts, reverse=True))
+        remember_not_a_species([name], user=self.owner)
+        rows = self.data(self.call("species_dashboard", {"section": "gaps"}))["rows"]
+        self.assertNotIn(f"\u00ab{name}\u00bb", [row["lot_name"] for row in rows])
+
     def test_the_approver_reads_names_not_numbers_and_batches_are_big(self):
         from auctions.models import SpeciesSearchCache
 
