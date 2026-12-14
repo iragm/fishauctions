@@ -780,6 +780,51 @@ class SuperuserIsOrdinaryHereTests(StandardTestCase):
         self.assertFalse(captured["user"].is_superuser)
 
 
+class AuctionNotFoundOffersNeighboursTests(StandardTestCase):
+    """A wrong auction name answers with the auctions the caller can see that look closest."""
+
+    def run_as(self, user, name, params):
+        request = RequestFactory().get("/mcp/")
+        request.user = user
+        return palette_actions.run_action(request, name, params)
+
+    def test_a_near_miss_lists_the_closest_auctions_with_their_slugs(self):
+        result = self.run_as(self.admin_user, "describe_auction", {"auction": "This auction is onlin3 sale"})
+        self.assertIn("couldn't find an auction", result["error"])
+        self.assertIn("Closest:", result["error"])
+        self.assertIn(f"(slug: {self.online_auction.slug})", result["error"])
+
+    def test_nothing_alike_still_offers_recent_auctions(self):
+        result = self.run_as(self.admin_user, "describe_auction", {"auction": "qqqzzz"})
+        self.assertIn("Recent auctions you can see:", result["error"])
+        self.assertIn(f"(slug: {self.online_auction.slug})", result["error"])
+        self.assertLessEqual(result["error"].count("(slug:"), 5)
+
+    def test_only_what_the_caller_can_see_is_offered(self):
+        from auctions.models import Auction
+
+        hidden = Auction.objects.create(
+            created_by=self.user, title="Hidden Zebra Sale", promote_this_auction=False, is_online=True,
+            date_start=timezone.now() + datetime.timedelta(days=3),
+            date_end=timezone.now() + datetime.timedelta(days=5),
+        )
+        result = self.run_as(self.user_with_no_lots, "describe_auction", {"auction": "Hidden Zebra"})
+        self.assertNotIn(hidden.slug, result["error"])
+
+
+class FindInvoiceForAnUnknownNumberTests(StandardTestCase):
+    def test_a_bidder_number_matching_no_one_is_a_plain_answer(self):
+        request = RequestFactory().get("/mcp/")
+        request.user = self.admin_user
+        for person in ("0", 0, "99999"):
+            result = palette_actions.run_action(
+                request, "find_invoice", {"auction": self.online_auction.slug, "person": person}
+            )
+            self.assertIn("error", result)
+            self.assertIn("no one with that bidder number", result["error"], result)  # an answer, not a crash
+            self.assertNotIn("Something went wrong", result["error"])
+
+
 @isolated_cache("mcp-oauth")
 class OAuthTests(StandardTestCase):
     """OAuth 2.1 tokens from this site's authorization server, which is how Claude's apps connect.
