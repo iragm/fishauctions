@@ -19,6 +19,7 @@ from django.db.models.base import Model as Model
 from django.http import JsonResponse
 from django.shortcuts import get_object_or_404, redirect
 from django.urls import reverse
+from django.utils import timezone
 from django.utils.http import url_has_allowed_host_and_scheme
 from django.views.generic import DetailView, TemplateView, View
 from django.views.generic.edit import (
@@ -91,7 +92,7 @@ class SpeciesGapsView(AdminOnlyViewMixin, TemplateView):
 
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
-        context["gaps"] = species_admin.gap_rows()
+        context["gaps"] = species_admin.needs_a_person()
         context["total_missing"] = species_admin.missing_lots().count()
         context["total_with_species"] = species_admin.lots_with_species().count()
         context["rejected"] = list(
@@ -112,6 +113,33 @@ class SpeciesGapsView(AdminOnlyViewMixin, TemplateView):
         context["species_total"] = Species.objects.count()
         context["species_added_here"] = Species.objects.filter(source="admin").count()
         return context
+
+
+class SpeciesGapAssignView(AdminOnlyViewMixin, View):
+    """The gaps page's "best guess" buttons: put one species on every lot with that name, and remember it.
+    Acts at once; it is the superuser's own page."""
+
+    def post(self, request):
+        species = get_object_or_404(Species, pk=request.POST.get("species") or 0)
+        name = (request.POST.get("lot_name") or "").strip()[:255]
+        lots, _taught = species_admin.assign_name(name, species, user=request.user)
+        plural = "" if lots == 1 else "s"
+        messages.success(request, f"{species.label} set on {lots} lot{plural} called \u201c{name}\u201d.")
+        return redirect("species_gaps")
+
+
+class SpeciesGapNotASpeciesView(AdminOnlyViewMixin, View):
+    """The gaps page's "Not a species" button: remember it for every spelling and stop asking."""
+
+    def post(self, request):
+        name = (request.POST.get("lot_name") or "").strip()[:255]
+        names = species_admin.names_like(name) if name else []
+        written = species_admin.remember_not_a_species(names, user=request.user)
+        if written:
+            messages.success(request, f"\u201c{name}\u201d is not a species.")
+        else:
+            messages.warning(request, f"The list already answers \u201c{name}\u201d, so nothing was remembered.")
+        return redirect("species_gaps")
 
 
 class SpeciesSearchCacheForgetView(AdminOnlyViewMixin, View):
@@ -353,6 +381,7 @@ class SpeciesCreateView(AuctionAdminAnywhereViewMixin, LotNameSpeciesMixin, Crea
             # save(), not update(): it derives the category. Tens of rows.
             for lot in self._matching_lots()[:500]:
                 lot.species = species
+                lot.species_reviewed_on = timezone.now()
                 lot.save()
                 attached += 1
             # A no-op until approved; the name is learned when the species is.
@@ -418,6 +447,7 @@ class SpeciesCommonNameCreateView(AuctionAdminAnywhereViewMixin, LotNameSpeciesM
             # save(), not update(): it derives the category.
             for lot in self._matching_lots()[:500]:
                 lot.species = species
+                lot.species_reviewed_on = timezone.now()
                 lot.save()
                 attached += 1
         if created:

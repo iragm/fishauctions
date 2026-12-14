@@ -1564,11 +1564,25 @@ class SpeciesUpkeepTests(AdminEndpointCase):
         self.assertEqual(SpeciesSearchCache.objects.get(search_text=normalize("6 saulosi")).species, self.chindongo)
 
         AgentProposal.objects.all().delete()
-        self.propose("change_lots_species", {"species": self.chindongo.pk, "to": "none", "lot_names": ["6 saulosi"]})
+        self.propose(
+            "change_lots_species",
+            {"species": self.chindongo.pk, "to": "none", "lot_names": ["6 saulosi"], "remember": True},
+        )
         self.approve()
         self.saulosi.refresh_from_db()
         self.assertIsNone(self.saulosi.species)
         self.assertIsNone(SpeciesSearchCache.objects.get(search_text=normalize("6 saulosi")).species)
+
+    def test_taking_a_species_off_remembers_nothing_unless_asked(self):
+        from auctions.models import SpeciesSearchCache
+        from auctions.species_matching import normalize
+
+        Lot.objects.filter(pk=self.saulosi.pk).update(species=self.chindongo)
+        self.propose("change_lots_species", {"species": self.chindongo.pk, "to": "none", "lot_names": ["6 saulosi"]})
+        self.approve()
+        self.saulosi.refresh_from_db()
+        self.assertIsNone(self.saulosi.species)
+        self.assertFalse(SpeciesSearchCache.objects.filter(search_text=normalize("6 saulosi")).exists())
 
     def test_moving_every_lot_forgets_the_wrong_answer_and_teaches_only_names_that_moved(self):
         from auctions.models import SpeciesSearchCache
@@ -1585,7 +1599,12 @@ class SpeciesUpkeepTests(AdminEndpointCase):
         AgentProposal.objects.all().delete()
         self.propose(
             "change_lots_species",
-            {"species": self.chindongo.pk, "to": "none", "lot_names": ["6 saulosi", "Neolamprologus brichardi"]},
+            {
+                "species": self.chindongo.pk,
+                "to": "none",
+                "lot_names": ["6 saulosi", "Neolamprologus brichardi"],
+                "remember": True,
+            },
         )
         self.approve()
         self.assertTrue(SpeciesSearchCache.objects.filter(search_text=normalize("6 saulosi")).exists())
@@ -1616,6 +1635,20 @@ class SpeciesUpkeepTests(AdminEndpointCase):
         self.assertEqual(settled["total"], 1)
         refused = self.data(self.call("species_dashboard", {"verdict": "never_looked_up"}))
         self.assertEqual(refused["status"], "needs_more_information")
+
+    def test_the_gaps_section_is_the_needs_a_person_queue(self):
+        from auctions.species_admin import remember_not_a_species
+
+        Lot.objects.filter(pk=self.saulosi.pk).update(species=None)
+        name = self.saulosi.lot_name
+        rows = self.data(self.call("species_dashboard", {"section": "gaps"}))["rows"]
+        self.assertTrue(rows)
+        self.assertIn("why", rows[0])
+        counts = [row["lots"] for row in rows]
+        self.assertEqual(counts, sorted(counts, reverse=True))
+        remember_not_a_species([name], user=self.owner)
+        rows = self.data(self.call("species_dashboard", {"section": "gaps"}))["rows"]
+        self.assertNotIn(f"\u00ab{name}\u00bb", [row["lot_name"] for row in rows])
 
     def test_the_approver_reads_names_not_numbers_and_batches_are_big(self):
         from auctions.models import SpeciesSearchCache

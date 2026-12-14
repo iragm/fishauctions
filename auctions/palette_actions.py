@@ -11437,6 +11437,9 @@ def _teach_the_lot_name(lot, previous, user, is_admin) -> bool:
 
     if not lot.lot_name:
         return False
+    if is_admin:
+        # An auction admin's answer is a decision: the species review leaves the lot alone from here on.
+        Lot.objects.filter(pk=lot.pk).update(species_reviewed_on=timezone.now())
     record_choice(lot, previous=previous, user=user)
     if not is_admin or lot.species is None:
         return False
@@ -11617,6 +11620,7 @@ def name_a_species(request, params: dict[str, Any]) -> dict[str, Any]:
         # Also put it on the lot, as asked.
         if lot.species_id != species.pk:
             lot.species = species
+            lot.species_reviewed_on = timezone.now()
             lot.save()
         result.update(_lot_echo(lot))
         result["summary"] += f" Lot {lot.lot_number_display} is {species.full_scientific_name}."
@@ -18535,8 +18539,9 @@ NOT_A_SKILL: dict[str, str] = {
     ),
     "LotSpeciesFlagView": (
         "A reader saying the fish in a lot's photos isn't the species named under it, and the seller's "
-        "answer on that page. Judging it means looking at the photos; the seller's fix is the same code as "
-        "set_lot_species, and superusers read the flags with species_flags on the admin endpoint."
+        "answer on that page (Fix, Label correct, and \"Not this?\", the matcher's other close candidate). "
+        "Judging it means looking at the photos; the seller's fix is the same code as set_lot_species, "
+        "and superusers read the flags with species_flags on the admin endpoint."
     ),
     "HideAiAgentBannerView": (
         "Hides the connect-an-AI-agent banner for the person who pressed it. It changes what two pages "
@@ -18659,6 +18664,15 @@ NOT_A_SKILL: dict[str, str] = {
         "remembered answer is wrong, throw it away. Naming the row out loud means saying a "
         "normalised lot name exactly, which nobody can do without reading it off the page they "
         "are already on. The palette navigates there instead."
+    ),
+    "SpeciesGapAssignView": (
+        "A row's button on the species gaps page: the decision is the row beside it (how many lots, the "
+        "matcher's two guesses, why it was queued). set_species_on_lot_names, proposed from /mcp/admin/, "
+        "is the same change for an agent."
+    ),
+    "SpeciesGapNotASpeciesView": (
+        "The other button on a species gaps row, and the same problem: a verdict about a name read off the "
+        "page. remember_not_a_species, proposed from /mcp/admin/, is the same change for an agent."
     ),
     "SpeciesApproveView": (
         "Approving a species for the whole site is a judgement about somebody else's taxonomy, and "

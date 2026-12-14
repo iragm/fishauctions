@@ -231,6 +231,16 @@ urlpatterns = [
         name="species_cache_forget",
     ),
     path(
+        "admin-dashboard/species-gaps/assign/",
+        views.SpeciesGapAssignView.as_view(),
+        name="species_gap_assign",
+    ),
+    path(
+        "admin-dashboard/species-gaps/not-a-species/",
+        views.SpeciesGapNotASpeciesView.as_view(),
+        name="species_gap_not_a_species",
+    ),
+    path(
         "admin-dashboard/species-gaps/approve/<int:pk>/",
         views.SpeciesApproveView.as_view(),
         name="species_approve",

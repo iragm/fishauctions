@@ -27,7 +27,7 @@ untrusted_short = palette_actions.untrusted_short
 #: What ``species_dashboard`` can show, and what each holds.
 SECTIONS = {
     "summary": "counts of everything below, and how much of the backfill is left",
-    "gaps": "lot names with no species, with the matcher's last verdict on each",
+    "gaps": "lot names that need a person, most lots first, with why and two guesses (verdict: every name with it)",
     "pending": "species added on the site that only their author's club sees until approved",
     "remembered": "lot names the site remembers as a species, with the lots that kept or took it off",
     "not_a_species": "lot names remembered as no species, or identified but missing from the list",
@@ -110,7 +110,11 @@ def _lots(params: dict[str, Any]):
 
 def _gaps(limit, offset, verdict=None):
     # Filtered, every name is read anyway, so the whole list is kept and counted.
-    rows = species_admin.gap_rows(limit=offset + limit if verdict is None else None, verdict=verdict)
+    # Unfiltered, the queue the gaps page shows: names that need a person, most lots first.
+    if verdict is None:
+        rows = species_admin.needs_a_person(limit=offset + limit)
+    else:
+        rows = species_admin.gap_rows(limit=None, verdict=verdict)
     total = len(rows) if verdict else None
     rows = rows[offset : offset + limit]
     return [
@@ -122,6 +126,15 @@ def _gaps(limit, offset, verdict=None):
             "verdict": row["verdict_key"],
             "verdict_detail": row["verdict_detail"],
             "answer": row["answer"],
+            **(
+                {
+                    "why": [species_admin.REASONS[reason] for reason in row["reasons"]],
+                    "best_guess": _echo(row["guesses"][0]) if row["guesses"] else None,
+                    "second_guess": _echo(row["guesses"][1]) if len(row["guesses"]) > 1 else None,
+                }
+                if "reasons" in row
+                else {}
+            ),
         }
         for row in rows
     ], total
@@ -642,6 +655,7 @@ def backfill_species(request, params: dict[str, Any]) -> dict[str, Any]:
         return _error(problem or lots_problem)
     set_category = bool(palette_actions._flag(params, "set_category"))
     applied, skipped, total, refiled = 0, [], 0, 0
+    species_admin.settle_remembered(lots)
     for name in names:
         species, _source = species_admin.automatic_answer(name)
         if species is None:
@@ -717,6 +731,14 @@ def _move(params):
     return lots, to, names, ""
 
 
+def _teaches(params, to) -> bool:
+    """Whether a move remembers its names. Taking a species off is a wrong match, not a verdict that the
+    name is hardware, so it teaches "not a species" only when asked outright (``remember: true``): by
+    default it once filed real animals as "not a species, chosen by a person"."""
+    asked = palette_actions._flag(params, "remember")
+    return asked is True if to is None else asked is not False
+
+
 def change_lots_species(request, params: dict[str, Any]) -> dict[str, Any]:
     """Find the lots with one species and give them another, or none: the fix for a wrong match."""
     _superuser(request)
@@ -730,7 +752,7 @@ def change_lots_species(request, params: dict[str, Any]) -> dict[str, Any]:
         to,
         names=names,
         set_category=bool(palette_actions._flag(params, "set_category")),
-        teach=bool(names) and palette_actions._flag(params, "remember") is not False,
+        teach=bool(names) and _teaches(params, to),
         user=request.user,
     )
     summary = f"{count} lot(s) moved to {to.label if to else 'no species'}."
@@ -915,7 +937,7 @@ APPROVAL_ONLY: list[Action] = [
         description=(
             "Fix lots matched to the wrong species: every lot carrying species, or only those called one "
             "of lot_names, gets to instead (none takes the species off). Named lot names are remembered "
-            "as the new answer. Read lots_by_species first."
+            "as the new answer, except that none teaches nothing unless remember is true. Read lots_by_species first."
         ),
         params={
             "species": "integer, required. The species number the lots carry now.",
@@ -926,7 +948,7 @@ APPROVAL_ONLY: list[Action] = [
             ),
             "auction": "string, optional. Only lots in this auction, by slug.",
             "set_category": _SET_CATEGORY,
-            "remember": "boolean, optional, default true. false moves the lots without teaching the matcher.",
+            "remember": "boolean, optional. Default true, except that to none remembers nothing unless true. false moves the lots without teaching the matcher.",
         },
         danger=DANGER_CONFIRM,
         idempotent=True,
