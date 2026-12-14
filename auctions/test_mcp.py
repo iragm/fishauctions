@@ -7,13 +7,15 @@ import re
 from unittest.mock import patch
 
 from django.conf import settings
+from django.contrib.auth.models import User
 from django.contrib.staticfiles.storage import staticfiles_storage
 from django.test import RequestFactory, SimpleTestCase
+from django.urls import reverse
 from django.utils import timezone
 
 from auctions import palette_actions
 from auctions.mcp import icons, prompts, protocol, resources, tools
-from auctions.models import UserAPIKey, UserData
+from auctions.models import Club, Lot, UserAPIKey, UserData
 from auctions.test_support import isolated_cache
 from auctions.tests import StandardTestCase
 
@@ -689,6 +691,93 @@ class EndpointTests(StandardTestCase):
             )
         )
         self.assertFalse(result["isError"], result["content"][0]["text"])
+
+
+@isolated_cache("mcp-ordinary")
+class SuperuserIsOrdinaryHereTests(StandardTestCase):
+    """On ``/mcp/`` and the palette a superuser or staff user reaches what any member with the same roles
+    reaches: the two flags read False for the request and can't be saved back."""
+
+    url = "/mcp/"
+
+    @classmethod
+    def setUpTestData(cls):
+        super().setUpTestData()
+        cls.boss = User.objects.create_superuser("boss_of_the_site", "boss@example.invalid", "testpassword")
+        cls.boss_key, prefix, key_hash = UserAPIKey.generate()
+        UserAPIKey.objects.create(user=cls.boss, name="boss", prefix=prefix, key_hash=key_hash, allow_writes=True)
+
+    def setUp(self):
+        super().setUp()
+        UserData.objects.update(use_llm_search=True)
+
+    def call(self, name, arguments=None):
+        body = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": arguments or {}}}
+        response = self.client.post(
+            self.url,
+            data=json.dumps(body),
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {self.boss_key}",
+            HTTP_MCP_PROTOCOL_VERSION=protocol.LATEST_PROTOCOL_VERSION,
+        )
+        self.assertEqual(response.status_code, 200, response.content)
+        return json.loads(response.content)["result"]
+
+    def test_the_auction_is_not_theirs_to_run(self):
+        self.assertTrue(self.online_auction.permission_check(self.boss))  # the web page says yes
+        result = self.call("list_people", {"auction": self.online_auction.slug})
+        self.assertTrue(result["isError"], result["content"][0]["text"])
+
+    def test_another_persons_lot_cannot_be_removed(self):
+        result = self.call("remove_lot", {"lot": self.lot.lot_number_display, "auction": self.online_auction.slug})
+        self.assertTrue(result["isError"], result["content"][0]["text"])
+        self.assertTrue(Lot.objects.filter(pk=self.lot.pk, is_deleted=False).exists())
+
+    def test_every_club_at_once_is_for_the_admin_endpoint_only(self):
+        Club.objects.create(name="Elsewhere Aquarists", abbreviation="EA")
+        result = self.call("club_history", {"all_clubs": True})
+        self.assertNotIn("Elsewhere", result["content"][0]["text"])
+        self.assertNotIn("every club", result["content"][0]["text"])
+
+    def test_the_flags_read_false_and_never_reach_the_database(self):
+        from auctions.mcp.auth import ordinary_user
+
+        boss = User.objects.get(pk=self.boss.pk)
+        boss.is_staff = True
+        boss.save()
+        ordinary = ordinary_user(boss)
+        self.assertFalse(ordinary.is_superuser or ordinary.is_staff)
+        self.assertFalse(ordinary.has_perm("auctions.change_lot"))
+        ordinary.first_name = "Renamed"
+        ordinary.save()
+        ordinary.refresh_from_db()
+        self.assertFalse(ordinary.is_superuser or ordinary.is_staff)
+        stored = User.objects.get(pk=self.boss.pk)
+        self.assertEqual(stored.first_name, "Renamed")
+        self.assertTrue(stored.is_superuser and stored.is_staff)
+        # The credential's own user was never touched.
+        self.assertTrue(boss.is_superuser)
+
+    def test_an_ordinary_member_is_passed_through_untouched(self):
+        from auctions.mcp.auth import ordinary_user
+
+        self.assertIs(ordinary_user(self.user), self.user)
+
+    def test_the_palette_runs_its_tools_the_same_way(self):
+        self.client.force_login(self.boss)
+        captured = {}
+
+        def spy(request, *args, **kwargs):
+            captured["user"] = request.user
+            return {"kind": "error", "message": "spied"}
+
+        with patch("auctions.palette_assist.assist", spy):
+            self.client.post(
+                reverse("command_palette_assist"),
+                data=json.dumps({"q": "x", "stream": False}),
+                content_type="application/json",
+            )
+        self.assertFalse(captured["user"].is_superuser)
 
 
 @isolated_cache("mcp-oauth")
