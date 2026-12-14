@@ -20,9 +20,8 @@ def login_code_form(context):
     if email and "@" not in email:
         email = ""
     code_form = CustomRequestLoginCodeForm(initial={"email": email})
-    if context.get("sign_in_page"):
-        # The sign-in page has no visible label on the email box: a placeholder says what it is for,
-        # and aria-label keeps the field named for screen readers.
-        code_form.fields["email"].label = ""
-        code_form.fields["email"].widget.attrs.update({"placeholder": "you@example.com", "aria-label": "Email"})
+    # One box under "Sign in or create an account" (sign-in and sign-up alike): the placeholder says
+    # what it is for, and aria-label names it for screen readers.
+    code_form.fields["email"].label = ""
+    code_form.fields["email"].widget.attrs["aria-label"] = "Email"
     return code_form

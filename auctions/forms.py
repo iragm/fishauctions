@@ -3739,6 +3739,19 @@ class CustomSignupForm(SignupForm):
         if not recaptcha_is_configured():
             self.fields.pop("captcha", None)
             logger.debug("reCAPTCHA is not configured; removing captcha from the signup form.")
+        from auctions.sign_in_forms import PASSWORD_HELP, TYPED_EXACTLY, email_box, password_box
+
+        email_box(self.fields["email"])
+        self.fields["first_name"].label = "First name"
+        self.fields["first_name"].widget.attrs["autocomplete"] = "given-name"
+        self.fields["last_name"].label = "Last name"
+        self.fields["last_name"].widget.attrs["autocomplete"] = "family-name"
+        username = self.fields["username"]
+        username.widget.attrs.pop("placeholder", None)
+        username.widget.attrs.update({"autocomplete": "username", **TYPED_EXACTLY})
+        password_box(self.fields["password1"], "Password", "new-password", PASSWORD_HELP)
+        if "password2" in self.fields:
+            password_box(self.fields["password2"], "Confirm password", "new-password")
 
     def signup(self, request, user):
         user.first_name = self.cleaned_data["first_name"]
@@ -3843,6 +3856,9 @@ class CustomResetPasswordForm(ResetPasswordForm):
         if not recaptcha_is_configured():
             self.fields.pop("captcha", None)
             logger.debug("reCAPTCHA is not configured; removing captcha from the password reset form.")
+        from auctions.sign_in_forms import email_box
+
+        email_box(self.fields["email"])
 
 
 class UserLocation(forms.ModelForm):
