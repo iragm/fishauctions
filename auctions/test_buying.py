@@ -215,6 +215,15 @@ class BuyingDashboardTests(StandardTestCase):
         rows = _csv_rows(self.client.get(reverse("my_won_lot_csv")))
         self.assertEqual(len(rows), 1)
 
+    def test_status_filters_with_no_auction_are_empty_not_an_error(self):
+        self.client.force_login(self.user_who_does_not_join)
+        for keyword in ("watched", "bids", "won", "lost", "outbid", "guppy watched"):
+            with self.subTest(keyword=keyword):
+                response = self.client.get(reverse("buying"), {"query": keyword})
+                self.assertEqual(response.status_code, 200)
+                self.assertFalse(response.context["table"].rows)
+                self.assertEqual(len(_csv_rows(self.client.get(reverse("my_won_lot_csv"), {"query": keyword}))), 1)
+
     def test_unpaid_invoice_after_an_online_auction_ends(self):
         invoice = Invoice.objects.get(auctiontos_user=self.tosB)
         self.assertLess(invoice.rounded_net_after_payments, 0)

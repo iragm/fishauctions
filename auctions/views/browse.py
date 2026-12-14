@@ -662,7 +662,9 @@ class BuyingDashboard(HTMxTableView):
             lots = Lot.objects.filter(auction=self.auction, is_deleted=False)
             order = ("lot_number_int", "pk")
         else:
-            return Lot.objects.none()
+            # Still annotated: the Watched and Bids filters read ``watching`` and ``bidding``.
+            lots = Lot.objects.none()
+            order = ("pk",)
         user = self.request.user
         return (
             lots.annotate(
