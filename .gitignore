@@ -25,6 +25,8 @@ core.*
 # ...except the one generated file that belongs in the diff: the 114 tool justifications uploaded
 # to OpenAI's plugin form. Regenerate with `manage.py chatgpt_submission --write`.
 !/chatgpt-app-submission.json
+# ...and the project MCP servers; the admin key comes from AUCTION_FISH_ADMIN_KEY, never this file.
+!/.mcp.json
 /*.p12
 /*.pem
 db.sqlite3
