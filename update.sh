@@ -9,7 +9,7 @@ cd "$ROOT_DIR"
 # not a terminal (so an exported variable never skips the questions for someone at a keyboard). It
 # answers the snapshot question YES, so `git restore .` runs with no snapshot, and keeps the
 # 127.0.0.1 default for an unset SITE_DOMAIN. It loosens no preflight guard: the cert-parameter and
-# NGINX_TAG checks still abort. Production never sets it; its poller sends DEPLOY_SNAPSHOT_TAKEN.
+# NGINX_IMAGE checks still abort. Production never sets it; its poller sends DEPLOY_SNAPSHOT_TAKEN.
 unattended=""
 case "${DEPLOY_UNATTENDED:-}" in
     1|true|yes) [ -t 0 ] || unattended="1" ;;
@@ -278,19 +278,24 @@ backup_certs() {
     fi
 }
 
-# Preflight: a custom NGINX_IMAGE (prod uses swag) with no NGINX_TAG resolves to a tag that only
-# exists for the stock dev nginx image, so the deploy dies at `docker compose pull` -- after git
+# Preflight: docker-compose.yaml pins the swag release, so NGINX_IMAGE='lscr.io/linuxserver/swag'
+# needs no NGINX_TAG. Any other NGINX_IMAGE (even 'nginx' spelled out) would get that swag tag,
+# which its registry doesn't have, and the deploy would die at `docker compose pull` -- after git
 # has already advanced. Fail here, before anything changes.
 if [ -f "$ENV_FILE" ]; then
     nginx_image="$(get_env_value "NGINX_IMAGE")"
     nginx_tag="$(get_env_value "NGINX_TAG")"
-    if [ -n "$nginx_image" ] && [ "$nginx_image" != "nginx" ] && [ -z "$nginx_tag" ]; then
-        echo "Update failed: NGINX_IMAGE is set to '$nginx_image' but NGINX_TAG is not set."
-        echo "Set NGINX_TAG in .env to the release this host currently runs; find it with:"
-        echo "  docker inspect nginx --format '{{ index .Config.Labels \"org.opencontainers.image.version\" }}'"
-        echo "then add e.g. NGINX_TAG='2.11.0' to .env and re-run. Nothing was changed."
-        exit 1
-    fi
+    case "$nginx_image" in
+        ""|lscr.io/linuxserver/swag|linuxserver/swag|ghcr.io/linuxserver/swag) ;;
+        *)
+            if [ -z "$nginx_tag" ]; then
+                echo "Update failed: NGINX_IMAGE is set to '$nginx_image' but NGINX_TAG is not set."
+                echo "Only swag's version is pinned in docker-compose.yaml. Remove NGINX_IMAGE from .env"
+                echo "for the dev nginx, or set NGINX_TAG for this image, and re-run. Nothing was changed."
+                exit 1
+            fi
+            ;;
+    esac
 fi
 
 # Preflight: swag revokes and deletes the live certificate whenever a cert parameter differs from

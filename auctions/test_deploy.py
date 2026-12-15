@@ -245,6 +245,51 @@ class UpdateScriptPromptTests(SimpleTestCase):
         self.assertNotIn("restore .", calls)
 
 
+class UpdateScriptNginxImageTests(SimpleTestCase):
+    """The swag release is pinned in docker-compose.yaml, so prod's .env names the image, not a tag."""
+
+    setUp = UpdateScriptPromptTests.setUp
+    run_update = UpdateScriptPromptTests.run_update
+
+    def deploy_with_env(self, text):
+        (self.root / ".env").write_text(text)
+        self.git_log.unlink(missing_ok=True)
+        return self.run_update("-y", SITE_DOMAIN="example.com")
+
+    def test_swag_without_a_tag_goes_ahead(self):
+        for image in ("", "NGINX_IMAGE='lscr.io/linuxserver/swag'\n"):
+            with self.subTest(image=image):
+                result, calls = self.deploy_with_env(f"SITE_DOMAIN='example.com'\n{image}")
+                self.assertNotIn("NGINX_TAG is not set", result.stdout)
+                self.assertIn("pull --ff-only origin staging", calls)
+
+    def test_another_image_without_a_tag_is_refused_before_git(self):
+        result, calls = self.deploy_with_env("NGINX_IMAGE='nginx'\n")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("NGINX_TAG is not set", result.stdout)
+        self.assertNotIn("restore .", calls)
+
+    def test_another_image_with_a_tag_goes_ahead(self):
+        result, calls = self.deploy_with_env("NGINX_IMAGE='nginx'\nNGINX_TAG='1.30'\n")
+        self.assertNotIn("NGINX_TAG is not set", result.stdout)
+        self.assertIn("pull --ff-only origin staging", calls)
+
+
+class ImagePinTests(SimpleTestCase):
+    """Image versions live in git, so a deploy is reproducible and a rollback is a revert."""
+
+    def test_nginx_pins_are_real_versions_not_latest(self):
+        compose = (Path(settings.BASE_DIR) / "docker-compose.yaml").read_text()
+        line = next(line for line in compose.splitlines() if "${NGINX_IMAGE" in line and "image:" in line)
+        self.assertRegex(line, r"\$\{NGINX_IMAGE:\+:\$\{NGINX_TAG:-\d+\.\d+\.\d+\}\}")
+        self.assertRegex(line, r"nginx:\$\{NGINX_TAG:-\d+\.\d+(\.\d+)?\}")
+        self.assertNotIn("latest", line)
+
+    def test_the_example_env_doesnt_pin_nginx(self):
+        example = (Path(settings.BASE_DIR) / ".env.example").read_text()
+        self.assertNotRegex(example, r"(?m)^\s*#?\s*NGINX_TAG=")
+
+
 class DeployWindowTests(TestCase):
     @classmethod
     def setUpTestData(cls):

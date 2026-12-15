@@ -522,9 +522,9 @@ this only quotes its opening sentence.
 - **`test_data_migrations.py`** (148 lines)
   Data migrations meet prod's rows, not a fresh database's, and one that raises stops the deploy
   `DoubledRowsTests`, `PrintReminderLinkTests`, `RetiredBlogEmailTests`, `RetiredBlogEditedTemplateTests`, `ReencryptPlaintextSecretsTests`
-- **`test_deploy.py`** (309 lines)
+- **`test_deploy.py`** (354 lines)
   Deploys: the poller refusing what it should, update.sh asking first, and the deploy window.
-  `PollerVerifyTests`, `PollerPollTests`, `UpdateScriptPromptTests`, `DeployWindowTests`
+  `PollerVerifyTests`, `PollerPollTests`, `UpdateScriptPromptTests`, `UpdateScriptNginxImageTests`, `ImagePinTests`, `DeployWindowTests`
 - **`test_direct_sales_off.py`** (109 lines)
   Selling outside an auction, switched off by ``ALLOW_USERS_TO_CREATE_LOTS``: nothing user facing offers it,
   `DirectSalesOffTests`
