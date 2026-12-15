@@ -32,5 +32,8 @@
         ]
       }
     ]
-  }
+  },
+  "enabledMcpjsonServers": [
+    "auction_fish_admin"
+  ]
 }

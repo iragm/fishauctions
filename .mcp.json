@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "auction_fish_admin": {
+      "type": "http",
+      "url": "https://auction.fish/mcp/admin/",
+      "headers": {
+        "Authorization": "Bearer ${AUCTION_FISH_ADMIN_KEY}"
+      }
+    }
+  }
+}
