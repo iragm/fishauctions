@@ -2,7 +2,8 @@
 {% load crispy_forms_tags %}
 {% block title %}{{ document.display_title }}{% endblock %}
 {% block meta_description %}{% if indexable %}{{ document.display_title }}{% if document.author %} by {{ document.author }}{% endif %}{% if document.year %}, {{ document.year }}{% endif %}{% if document.club %}, from {{ document.club.name }}{% endif %}.{% endif %}{% endblock %}
-{% block extra_head %}{% if indexable %}<link rel="canonical" href="{{ request.scheme }}://{{ request.get_host }}{{ document.get_absolute_url }}">{% else %}<meta name="robots" content="noindex">{% endif %}{% endblock %}
+{% block canonical %}{% if indexable %}<link rel="canonical" href="{{ page_canonical }}">{% endif %}{% endblock %}
+{% block extra_head %}{% if not indexable %}<meta name="robots" content="noindex">{% endif %}{% endblock %}
 {% block content %}
 {% comment %}While the document is being read, the page re-fetches itself and swaps this container in place; once it is ready or failed the attributes are gone and the polling stops.{% endcomment %}
 <div class="container py-4" id="document-page"{% if document.status == "pending" or document.status == "processing" %} hx-get="{{ request.path }}" hx-trigger="every 5s" hx-select="#document-page" hx-target="this" hx-swap="outerHTML"{% endif %}>

@@ -8,7 +8,9 @@ existed (``MCPCall`` failures, help and palette misses, survey comments, 404s in
 - **Refusals.** :class:`RecordingMessageStorage` is ``MESSAGE_STORAGE``, so every
   ``messages.error()`` on the site is recorded without touching its call site. ``key`` is the line of
   code that said it, which groups the same "no" however its text was filled in. The text itself is
-  not kept: views fill names into it, and the line of code says what it was.
+  not kept: views fill names into it, and the line of code says what it was. Where one line can say no
+  for several reasons, the view calls :func:`refusing_because` first and the reason (a code and our own
+  redacted wording) is kept as the row's message; ``user_blockers`` groups by line and reason.
 - **403s.** :class:`BlockerMiddleware` records every 403 response. ``error_views.error_403`` and
   ``error_views.csrf_failure`` leave the reason on the request: where ``PermissionDenied`` was raised,
   or that the CSRF check failed (with Django's fixed reason).
@@ -104,7 +106,9 @@ def record(request, kind: str, key, message: str = "", url: str | None = None):
         path = (url if url is not None else request.path or "")[:600]
         who = f"u{user.pk}" if user else (session_id or rate_limit_address(request))
         # sha256, not hash(): str hashes differ between worker processes.
-        digest = hashlib.sha256(f"{kind}\n{key}\n{path}\n{who}".encode()).hexdigest()
+        # One line of code can say no for several reasons: a refusal's reason is part of what repeats.
+        why = str(message)[:200] if kind == "refusal" else ""
+        digest = hashlib.sha256(f"{kind}\n{key}\n{why}\n{path}\n{who}".encode()).hexdigest()
         if not cache.add(f"blocker:{digest}", 1, timeout=REPEAT_SECONDS):
             return None
         if over_the_limit(request, "blocker", ROWS_PER_ADDRESS_PER_HOUR, 60 * 60) or _site_wide_cap_reached():
@@ -137,6 +141,20 @@ def bid_reason(message: str) -> str:
 def record_refused_bid(request, message: str):
     """A bid the site refused, as a refusal keyed by its reason. The message itself is not kept."""
     return record(request, "refusal", lambda: "bid: " + bid_reason(message))
+
+
+def refusing_because(request, code: str, message: str = "", *names) -> None:
+    """Say why the ``messages.error()`` this request is about to add says no, for a line of code that can
+    refuse for several reasons. The reason is the refusal's *code* and our own wording with each of *names*
+    (an auction's title, anything a member typed) taken out, kept with the row and shown by ``user_blockers``."""
+    text = str(message or "")
+    for name in names:
+        if name:
+            text = text.replace(str(name), "<name>")
+    try:
+        request.blocker_reason = (f"{code}: {text}" if text else str(code))[:300]
+    except AttributeError:
+        pass
 
 
 def purge_old() -> int:
@@ -189,8 +207,11 @@ class RecordingMessageStorage(FallbackStorage):
     def add(self, level, message, extra_tags=""):
         super().add(level, message, extra_tags)
         if level >= constants.ERROR:
-            # No text: views fill names into it. The line of code says what it was.
-            record(self.request, "refusal", calling_site)
+            # No text: views fill names into it. The line of code says what it was, and a view that can say
+            # no for several reasons leaves its own (refusing_because), which is already redacted.
+            reason = getattr(self.request, "blocker_reason", "")
+            self.request.blocker_reason = ""
+            record(self.request, "refusal", calling_site, reason)
 
 
 def _rejected_forms(response):

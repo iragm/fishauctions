@@ -156,15 +156,16 @@ PROMPTS: tuple[Prompt, ...] = (
         "work_donation_list",
         "Work the donation list from your email",
         "Run a club's donation requests from your own mailbox: record vendors' replies and what you sent, "
-        "see who is due a nudge, and draft the next emails there.",
+        "see who is due a nudge, and write and send the next emails from there.",
         (_CLUB,),
         "Work the donation list for {club} from my own email. You are my mail client and this site is "
-        "the record: you read and write in my mailbox, and keep each vendor's row here up to date.\n"
+        "the record: this site never sends donation email, so you read and send in my own mailbox, with "
+        "my email connector, and keep each vendor's row here up to date.\n"
         "\n"
-        "First, check your tools. You need to search my email, read whole messages, and save drafts in "
-        "it; Gmail's connector does all three. If you can't, stop and tell me how to connect my email "
+        "First, check your tools. You need to search my email, read whole messages, and send or save drafts "
+        "in it; Gmail's connector does all three. If you can't, stop and tell me how to connect my email "
         "to you (in Claude: Settings, Connectors, Gmail), and do none of what follows: a list that half "
-        "matches my inbox is worse than one that doesn't. You only read my mail and save drafts in it. "
+        "matches my inbox is worse than one that doesn't. You only read my mail and send what I approve. "
         "Don't label, archive, move, mark as read or delete anything, so the rest of my mail stays exactly "
         "where it arrived.\n"
         "\n"
@@ -182,7 +183,7 @@ PROMPTS: tuple[Prompt, ...] = (
         "   - Leave everything else out, even from a vendor's own address. Plenty of vendors are shops I "
         "buy from, and their receipts, orders and newsletters aren't donation mail. Nor is anything this "
         "site forwarded to me, which comes from its relay address with the club's name in brackets at "
-        "the start of the subject: a donation reply among those is on the record already.\n"
+        "the start of the subject: that is club or auction mail, not a vendor writing back.\n"
         "   - Somebody not on the list who is plainly answering one of our requests, from a colleague's "
         "address, say: ask me which vendor it belongs to.\n"
         "   - If they ask not to be contacted again, update_donation_vendor with status do_not_contact, "
@@ -192,16 +193,17 @@ PROMPTS: tuple[Prompt, ...] = (
         "3. Tell me where things stand, briefly: who replied and what they said, who is due a follow-up "
         "(list_donation_vendors with status 'due'), and who is new and has never been asked. Then ask me "
         "which of them to write to.\n"
-        "4. For each one I pick, describe_donation_vendor, then write the email and save it as a draft "
-        "in my mailbox, to their address, as a reply in the same thread when there is one. End every "
-        "one with the email_footer exactly as it comes: the club's postal address and the vendor's "
-        "unsubscribe link go on every donation email. Skip anyone it says can't be contacted. For a "
-        "vendor who takes requests through a form on their own site, give me what_their_form_asks_for "
-        "and the link instead, and once I've filled it in, record_donation_contact. Don't send them "
-        "unless I tell you to. List the drafts with a link to each.\n"
-        "5. Once they've gone, find each one in my sent mail and record_donation_email it as 'sent', "
-        "with the sent copy's own message_id. Whatever I send later is recorded the next time we do "
-        "this.\n"
+        "4. For each one I pick, describe_donation_vendor, then write the email, to their address, as a "
+        "reply in the same thread when there is one. End every one with the email_footer exactly as it "
+        "comes, when there is one: it is the vendor's unsubscribe link. In the first email to a vendor, "
+        "also put the club's mailing address and tax ID in it (not in later ones, unless they ask). Skip "
+        "anyone it says can't be contacted. For a vendor who takes requests through a form on their own "
+        "site, give me what_their_form_asks_for and the link instead, and once I've filled it in, "
+        "record_donation_contact. Show me each email and don't send it until I say so; then send it from "
+        "my mailbox, or save it as a draft there if I'd rather send it myself.\n"
+        "5. Once they've gone, record_donation_email each one as 'sent', with the sent copy's own "
+        "message_id (find it in my sent mail). Whatever I send myself later is recorded the next time we "
+        "do this.\n"
         "\n"
         "How to write them. Use only what describe_donation_vendor gives you (club_donation_context, the "
         "club's mailing address, club_next_event, the context on the vendor and the messages so far) and "
@@ -216,10 +218,7 @@ PROMPTS: tuple[Prompt, ...] = (
         "   - An answer to them: reply to what they asked in the first sentence, and don't introduce the "
         "club or ask again. If they asked where or how to send something, put the club's mailing "
         "address in the body. If they said no, thank them and say the club won't ask again. Under 150 "
-        "words.\n"
-        "\n"
-        "None of this counts against the club's daily donation-email limit, which is only for mail this "
-        "site sends.",
+        "words.",
     ),
     Prompt(
         "find_donation_vendors",

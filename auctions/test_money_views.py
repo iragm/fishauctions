@@ -435,7 +435,7 @@ class DynamicSetLotWinnerTests(StandardTestCase):
         invoice.status = "PAID"
         invoice.save()
         data = self.post()
-        self.assertEqual(data["winner"], "This user's invoice is not open")
+        self.assertEqual(data["winner"], "This bidder's invoice is closed, so they can't buy more")
         self.assert_unsold()
 
     def test_seller_with_a_closed_invoice(self):
@@ -443,7 +443,23 @@ class DynamicSetLotWinnerTests(StandardTestCase):
         invoice.status = "UNPAID"
         invoice.save()
         data = self.post()
-        self.assertEqual(data["lot"], "The seller's invoice is not open")
+        self.assertEqual(data["lot"], "The seller's invoice is closed, so this lot can't be changed")
+        self.assert_unsold()
+
+    def test_bidder_number_with_stray_spaces_is_found(self):
+        data = self.post(winner=" 555 ")
+        self.assertEqual(data["winner"], "valid")
+        self.assertEqual(Lot.objects.get(pk=self.in_person_lot.pk).auctiontos_winner, self.in_person_buyer)
+
+    def test_online_bid_warning_says_what_the_bid_was(self):
+        self.in_person_auction.online_bidding = "allow"
+        self.in_person_auction.save()
+        lot = Lot.objects.get(pk=self.in_person_lot.pk)
+        Bid.objects.create(user=self.userB, lot_number=lot, amount=10)
+        data = self.post(price="10", winner="504")
+        self.assertEqual(data["price"], "An online bid is at least this much")
+        self.assertIn("online high bidder", data["winner"])
+        self.assertNotIn("more than", data["winner"])
         self.assert_unsold()
 
     def test_already_sold_to_someone_else_is_not_overwritten(self):

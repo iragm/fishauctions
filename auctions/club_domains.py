@@ -356,6 +356,13 @@ def add(site, raw: str, mail_only: bool = False):
         return existing, ""
     if existing and (existing.verified or existing.owned_on):
         return None, "Another club already uses that domain."
+    if not mail_only:
+        base = hostname.removeprefix("www.")
+        # Cloudflare for SaaS limits custom hostnames: a club gets one website domain, and its www variant is free.
+        # Email-only domains never reach Cloudflare, so they don't count.
+        others = site.domains.filter(mail_only=False).exclude(pk=existing.pk if existing else None)
+        if any(other.hostname.removeprefix("www.") != base for other in others):
+            return None, "A club can have one website domain (plus its www version). Remove the other first."
     if site.domains.count() >= MAX_DOMAINS:
         return None, f"A website can have {MAX_DOMAINS} domains. Remove one first."
     if existing:
@@ -395,6 +402,13 @@ def add(site, raw: str, mail_only: bool = False):
     domain.cloudflare_id = cloudflare_id
     domain.save(update_fields=["cloudflare_id"])
     return domain, ""
+
+
+def forget_note(domain) -> str:
+    """What the domain card says about a domain that still isn't connected a day after it was added."""
+    if domain.usable or timezone.now() - domain.created_on <= timedelta(hours=24):
+        return ""
+    return f"Without it, it's removed after {FORGET_DAYS} days."
 
 
 def make_primary(domain) -> bool:

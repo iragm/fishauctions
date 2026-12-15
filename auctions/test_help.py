@@ -833,10 +833,10 @@ class HelpKnowsYourClubTests(StandardTestCase):
         self.assertContains(self.guide("club-membership"), f"That rule is on in {self.online_auction.title}")
 
     def test_the_mailing_address_tip_is_only_for_a_club_without_one(self):
-        self.assertContains(self.guide("club-email"), "Membership and donation emails wait until Chart Test Club")
+        self.assertContains(self.guide("club-email"), "Membership emails wait until Chart Test Club")
         self.club.mailing_address = "PO Box 1, Springfield"
         self.club.save()
-        self.assertNotContains(self.guide("club-email"), "Membership and donation emails wait")
+        self.assertNotContains(self.guide("club-email"), "Membership emails wait")
 
     def test_it_lists_the_membership_emails_still_off(self):
         self.assertContains(
@@ -923,6 +923,32 @@ class HelpKnowsYourAiAgentsTests(StandardTestCase):
         response = self.client.get(help_guides.GUIDES["ai-agents"].url)
         self.assertContains(response, "Claude is connected 2 times")
         self.assertNotContains(response, "ChatGPT is connected")
+
+    def test_an_agent_connected_twice_at_each_endpoint_is_one_line_each_and_never_repeated(self):
+        self.connect("Claude", count=2)
+        self.connect("Claude", count=2, resource=["https://auction.fish/mcp/admin"])
+        self.connect("ChatGPT")
+        names = [row["name"] for row in help_guides.HelpContext(user=self.user).ai_duplicates]
+        self.assertCountEqual(names, ["Claude", "Claude (admin)"])
+        self.client.force_login(self.user)
+        html = self.client.get(help_guides.GUIDES["ai-agents"].url).content.decode()
+        self.assertEqual(html.count("Claude is connected 2 times"), 1)
+        self.assertEqual(html.count("Claude (admin) is connected 2 times"), 1)
+
+    def test_a_grant_left_behind_by_reconnecting_is_not_a_second_connection(self):
+        from oauth2_provider.models import get_refresh_token_model
+
+        self.connect("Claude", count=2)
+        old = get_refresh_token_model().objects.filter(user=self.user).order_by("pk").first()
+        get_refresh_token_model().objects.filter(pk=old.pk).update(created=timezone.now() - datetime.timedelta(days=30))
+        self.assertEqual(help_guides.HelpContext(user=self.user).ai_duplicates, [])
+
+    def test_a_signed_out_connection_is_not_counted(self):
+        from oauth2_provider.models import get_refresh_token_model
+
+        self.connect("Claude", count=2)
+        get_refresh_token_model().objects.filter(user=self.user).order_by("pk").first().revoke()
+        self.assertEqual(help_guides.HelpContext(user=self.user).ai_duplicates, [])
 
     def test_a_single_connection_says_nothing(self):
         self.connect("Claude")

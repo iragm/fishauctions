@@ -25,6 +25,11 @@
         {% endif %}
     </div>
 </div>
+{% elif species_second %}
+<form method="post" action="{% url 'lot_species_flag' pk=species_flag_lot.pk %}" hx-post="{% url 'lot_species_flag' pk=species_flag_lot.pk %}" hx-target="#species-flag" hx-swap="outerHTML" class="mt-1">
+    {% csrf_token %}<input type="hidden" name="do" value="second">
+    <button type="submit" class="btn btn-link btn-sm text-muted p-0">Not this? <i>{{ species_second.full_scientific_name }}</i></button>
+</form>
 {% elif species_reported %}
 <span class="text-muted small">Reported</span>
 {% elif species_can_report %}

@@ -231,6 +231,16 @@ urlpatterns = [
         name="species_cache_forget",
     ),
     path(
+        "admin-dashboard/species-gaps/assign/",
+        views.SpeciesGapAssignView.as_view(),
+        name="species_gap_assign",
+    ),
+    path(
+        "admin-dashboard/species-gaps/not-a-species/",
+        views.SpeciesGapNotASpeciesView.as_view(),
+        name="species_gap_not_a_species",
+    ),
+    path(
         "admin-dashboard/species-gaps/approve/<int:pk>/",
         views.SpeciesApproveView.as_view(),
         name="species_approve",
@@ -994,6 +1004,7 @@ urlpatterns = [
         name="club_detail_tab",
     ),
     path("clubs/<slug:slug>/", views.ClubDetailView.as_view(), name="club_detail"),
+    path("clubs/<slug:slug>/leave/", views.ClubLeave.as_view(), name="club_leave"),
     path(
         "clubs/<slug:slug>/member/<uuid:uuid>/",
         views.ClubMemberByUUIDView.as_view(),
@@ -1085,6 +1096,7 @@ urlpatterns = [
         name="club_site_address_check",
     ),
     path("clubs/<slug:slug>/auction/", views.club_current_auction, name="club_current_auction"),
+    path("clubs/<slug:slug>/event/", views.club_next_event, name="club_next_event"),
     path("clubs/<slug:slug>/site/menu/add/", views.ClubSiteMenuLinkView.as_view(), name="club_site_link_add"),
     path("clubs/<slug:slug>/site/menu/<int:pk>/", views.ClubSiteMenuLinkView.as_view(), name="club_site_link_edit"),
     path(
@@ -1281,6 +1293,16 @@ urlpatterns = [
         name="club_announcements_embed",
     ),
     path(
+        "clubs/<slug:slug>/next-event-embed/",
+        views.ClubNextEventEmbedView.as_view(),
+        name="club_next_event_embed",
+    ),
+    path(
+        "clubs/<slug:slug>/sponsors-embed/",
+        views.ClubSponsorsEmbedView.as_view(),
+        name="club_sponsors_embed",
+    ),
+    path(
         "clubs/<slug:slug>/auction-embed/",
         views.ClubAuctionEmbedView.as_view(),
         name="club_auction_embed",
@@ -1403,11 +1425,6 @@ urlpatterns = [
         name="api_club_species_common_names",
     ),
     path("api/v1/email-routing/resolve/", views.InboundEmailRoutingView.as_view(), name="inbound_email_routing"),
-    path(
-        "api/v1/email-routing/donation/",
-        donation_views.InboundDonationEmailView.as_view(),
-        name="inbound_donation_email",
-    ),
     # Donation tracking. The unsubscribe link goes to people with no account here, so it sits
     # outside the clubs/<slug>/ admin block, keyed on an unguessable uuid.
     path(
@@ -1431,6 +1448,11 @@ urlpatterns = [
         name="club_donation_vendor_create",
     ),
     path(
+        "clubs/<slug:slug>/donations/import/",
+        donation_views.DonationVendorImportView.as_view(),
+        name="club_donation_vendor_import",
+    ),
+    path(
         "donations/vendor/<int:pk>/",
         donation_views.DonationVendorPanelView.as_view(),
         name="club_donation_vendor",
@@ -1439,16 +1461,6 @@ urlpatterns = [
         "donations/vendor/<int:pk>/delete/",
         donation_views.DonationVendorDeleteView.as_view(),
         name="club_donation_vendor_delete",
-    ),
-    path(
-        "donations/vendor/<int:pk>/contact/",
-        donation_views.DonationContactView.as_view(),
-        name="club_donation_contact",
-    ),
-    path(
-        "donations/vendor/<int:pk>/dossier/",
-        donation_views.DonationDossierView.as_view(),
-        name="club_donation_dossier",
     ),
     path(
         "donations/email/<int:pk>/",

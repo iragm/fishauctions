@@ -123,7 +123,7 @@ def _initialize(caller: Caller, params: dict[str, Any]) -> dict[str, Any]:
             "completions": {},
         },
         "serverInfo": {
-            "name": SERVER_NAME,
+            "name": getattr(settings, "SITE_DOMAIN", "") or SERVER_NAME,
             "title": getattr(settings, "SITE_DOMAIN", "") or SERVER_TITLE,
             "version": SERVER_VERSION,
             "icons": icons.server(),

@@ -70,7 +70,8 @@ PUBLIC_ROUTE_NAMES = frozenset(
         # Summernote editor iframe and Django admin's own sign-in form.
         "account_reauthenticate", "mobile-auth-social-done", "django_summernote-editor", "login",
         # Public club embeds, and the OAuth/MCP discovery documents.
-        "club_events_embed", "club_past_events_embed", "club_auction_embed", "club_announcement_embed",
+        "club_events_embed", "club_past_events_embed", "club_auction_embed",
+        "club_next_event_embed", "club_next_event", "club_announcement_embed",
         "club_bap_embed", "club_calendar", "oauth-resource-metadata", "oauth-resource-metadata-path",
         "oauth-server-metadata", "oauth-server-metadata-issuer", "authorized-token-list", "device",
         "mobile-config", "square_success", "paypal_success",

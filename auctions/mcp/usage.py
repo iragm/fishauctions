@@ -180,6 +180,10 @@ def outcome_of(method: str, answer: dict[str, Any]) -> tuple[str, str, int]:
     return MCPCall.OK, "", size
 
 
+#: Tool arguments that are secrets: never written to the call log.
+SECRET_ARGUMENTS = {"set_gift_card_code": ("code",)}
+
+
 def record(
     request, credential, message: Any, answer: dict[str, Any] | None, started: float, admin: bool = False
 ) -> None:
@@ -195,6 +199,8 @@ def record(
         params = message.get("params") if isinstance(message.get("params"), dict) else {}
         tool = str(params.get("name") or "") if method == "tools/call" else ""
         arguments = params.get("arguments") if method == "tools/call" else None
+        if isinstance(arguments, dict) and tool in SECRET_ARGUMENTS:
+            arguments = {k: v for k, v in arguments.items() if k not in SECRET_ARGUMENTS[tool]}
         outcome, detail, size = outcome_of(method, answer)
         # Contact details out before anything is cut, so a cut can't leave half an address behind.
         from .admin import redact

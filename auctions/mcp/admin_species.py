@@ -19,7 +19,7 @@ from typing import Any
 from django.core.exceptions import PermissionDenied
 from django.db.models import F
 
-from auctions import palette_actions, species_admin
+from auctions import palette_actions, species_admin, species_synonyms
 from auctions.palette_actions import DANGER_CONFIRM, DANGER_SAFE, Action, _error, _int, _need, _ok, _str
 
 untrusted_short = palette_actions.untrusted_short
@@ -27,12 +27,13 @@ untrusted_short = palette_actions.untrusted_short
 #: What ``species_dashboard`` can show, and what each holds.
 SECTIONS = {
     "summary": "counts of everything below, and how much of the backfill is left",
-    "gaps": "lot names with no species, with the matcher's last verdict on each",
+    "gaps": "lot names that need a person, most lots first, with why and two guesses (verdict: every name with it)",
     "pending": "species added on the site that only their author's club sees until approved",
     "remembered": "lot names the site remembers as a species, with the lots that kept or took it off",
     "not_a_species": "lot names remembered as no species, or identified but missing from the list",
     "retired": "pairings retired because lots kept taking them off",
     "duplicates": "pairs of species flagged as possibly the same",
+    "renamed": "species whose scientific name science has made a synonym of another species: merge candidates",
 }
 
 #: Names one ``backfill_species`` step may name: what fits on one approval and in one request.
@@ -109,7 +110,11 @@ def _lots(params: dict[str, Any]):
 
 def _gaps(limit, offset, verdict=None):
     # Filtered, every name is read anyway, so the whole list is kept and counted.
-    rows = species_admin.gap_rows(limit=offset + limit if verdict is None else None, verdict=verdict)
+    # Unfiltered, the queue the gaps page shows: names that need a person, most lots first.
+    if verdict is None:
+        rows = species_admin.needs_a_person(limit=offset + limit)
+    else:
+        rows = species_admin.gap_rows(limit=None, verdict=verdict)
     total = len(rows) if verdict else None
     rows = rows[offset : offset + limit]
     return [
@@ -121,6 +126,15 @@ def _gaps(limit, offset, verdict=None):
             "verdict": row["verdict_key"],
             "verdict_detail": row["verdict_detail"],
             "answer": row["answer"],
+            **(
+                {
+                    "why": [species_admin.REASONS[reason] for reason in row["reasons"]],
+                    "best_guess": _echo(row["guesses"][0]) if row["guesses"] else None,
+                    "second_guess": _echo(row["guesses"][1]) if len(row["guesses"]) > 1 else None,
+                }
+                if "reasons" in row
+                else {}
+            ),
         }
         for row in rows
     ], total
@@ -215,6 +229,24 @@ def _duplicates(limit, offset):
     ], None
 
 
+def _renamed(limit, offset):
+    """Species still listed under an old name of another species, with that species. Reads only."""
+    rows = species_synonyms.renamed_duplicates()
+    total = rows.count()
+    out = []
+    for species in rows.select_related("category")[offset : offset + limit]:
+        for current, synonym in species_synonyms.current_species(species)[:1]:
+            out.append(
+                {
+                    "species": {**_echo(species), "lots": species.lots},
+                    "now_called": _echo(current),
+                    "renamed_on": synonym.renamed_on.isoformat() if synonym.renamed_on else None,
+                    "source": synonym.source,
+                }
+            )
+    return out, total
+
+
 def _summary() -> dict[str, Any]:
     from auctions.models import Species, SpeciesNameRejection, SpeciesSearchCache
 
@@ -236,6 +268,7 @@ def _summary() -> dict[str, Any]:
         "missing_from_the_list": cache.filter(species__isnull=True).exclude(scientific_name="").count(),
         "retired": SpeciesNameRejection.objects.count(),
         "duplicate_pairs": len(species_admin.duplicate_pairs(limit=1000)),
+        "renamed_duplicates": species_synonyms.renamed_duplicates().count(),
         "backlog_by_verdict": species_admin.backlog(),
     }
 
@@ -270,6 +303,7 @@ def species_dashboard(request, params: dict[str, Any]) -> dict[str, Any]:
         "not_a_species": _not_a_species,
         "retired": _retired,
         "duplicates": _duplicates,
+        "renamed": _renamed,
     }[section](limit, offset)
     result = {"section": section, "rows": rows}
     if total is not None:
@@ -489,7 +523,12 @@ def find_species(request, params: dict[str, Any]) -> dict[str, Any]:
     if len(text) < 3:
         return _need("Which species? Give at least three letters of a scientific or common name.")
     words = text.split()
-    match = Q(scientific_name__icontains=text) | Q(common_name__icontains=text) | Q(common_names__name__icontains=text)
+    match = (
+        Q(scientific_name__icontains=text)
+        | Q(common_name__icontains=text)
+        | Q(common_names__name__icontains=text)
+        | Q(synonyms__name__icontains=text)
+    )
     if len(words) > 1:
         # "Gymnocorys ternetzi": the epithet within a genus that starts the same way.
         match |= Q(genus__istartswith=words[0][:4], species__iexact=words[1])
@@ -616,6 +655,7 @@ def backfill_species(request, params: dict[str, Any]) -> dict[str, Any]:
         return _error(problem or lots_problem)
     set_category = bool(palette_actions._flag(params, "set_category"))
     applied, skipped, total, refiled = 0, [], 0, 0
+    species_admin.settle_remembered(lots.filter(lot_name__in=names))
     for name in names:
         species, _source = species_admin.automatic_answer(name)
         if species is None:
@@ -650,6 +690,7 @@ def set_species_on_lot_names(request, params: dict[str, Any]) -> dict[str, Any]:
         set_category=bool(palette_actions._flag(params, "set_category")),
         teach=palette_actions._flag(params, "remember") is not False,
         user=request.user,
+        stamp=True,
     )
     summary = f"{species.label} set on {count} lot(s)."
     if refiled:
@@ -691,6 +732,14 @@ def _move(params):
     return lots, to, names, ""
 
 
+def _teaches(params, to) -> bool:
+    """Whether a move remembers its names. Taking a species off is a wrong match, not a verdict that the
+    name is hardware, so it teaches "not a species" only when asked outright (``remember: true``): by
+    default it once filed real animals as "not a species, chosen by a person"."""
+    asked = palette_actions._flag(params, "remember")
+    return asked is True if to is None else asked is not False
+
+
 def change_lots_species(request, params: dict[str, Any]) -> dict[str, Any]:
     """Find the lots with one species and give them another, or none: the fix for a wrong match."""
     _superuser(request)
@@ -704,7 +753,7 @@ def change_lots_species(request, params: dict[str, Any]) -> dict[str, Any]:
         to,
         names=names,
         set_category=bool(palette_actions._flag(params, "set_category")),
-        teach=bool(names) and palette_actions._flag(params, "remember") is not False,
+        teach=bool(names) and _teaches(params, to),
         user=request.user,
     )
     summary = f"{count} lot(s) moved to {to.label if to else 'no species'}."
@@ -729,6 +778,37 @@ def remember_not_a_species(request, params: dict[str, Any]) -> dict[str, Any]:
     if written < len(names):
         summary += " The others name a species exactly, so the list answers them and nothing was remembered."
     return _ok(summary)
+
+
+def _common_name(params: dict[str, Any]):
+    """``(species, name, "")`` for a species that carries that exact common or alternate name, else a reason."""
+    species, problem = _species(params)
+    if problem:
+        return None, "", problem
+    name = _as_typed(params.get("name") or "")
+    if not name:
+        return None, "", "name must be the common name to take off the species."
+    normalized = species_admin.normalize(name)
+    if not normalized or not (
+        species.common_name_normalized == normalized or species.common_names.filter(name_normalized=normalized).exists()
+    ):
+        return None, "", f"Species {species.pk} has no common or alternate name {untrusted_short(name)}."
+    return species, name, ""
+
+
+def forget_species_common_name(request, params: dict[str, Any]) -> dict[str, Any]:
+    """Take one exact common or alternate name off one species; its scientific name stays."""
+    _superuser(request)
+    species, name, problem = _common_name(params)
+    if problem:
+        return _error(problem)
+    removed, cleared = species_admin.forget_common_name(species, name, user=request.user)
+    if not removed:
+        return _error(f"Species {species.pk} has no common or alternate name {untrusted_short(name)}.")
+    summary = f"{species.label} no longer answers to {untrusted_short(name)}."
+    if cleared:
+        summary += f" {cleared} remembered answer(s) for it were forgotten."
+    return _ok(summary, species=_echo(species), removed=len(removed), forgotten_answers=cleared)
 
 
 _LOT_NAMES = "array of string, required. Lot names exactly as species_dashboard or species_backfill gave them"
@@ -837,11 +917,28 @@ APPROVAL_ONLY: list[Action] = [
         resolver=remember_not_a_species,
     ),
     Action(
+        name="forget_species_common_name",
+        description=(
+            "Take one exact common or alternate name off one species, so a generic lot name (tetra, cichlid) "
+            "that a species carries stops matching it and can be answered as not a species. The scientific "
+            "name stays; remembered answers that would keep matching it are forgotten. Find the species with "
+            "find_species."
+        ),
+        params={
+            "species": "integer, required. The species number that carries the name.",
+            "name": "string, required. The exact common or alternate name to remove from that species.",
+        },
+        danger=DANGER_CONFIRM,
+        idempotent=True,
+        confirm_template="Take a common name off a species",
+        resolver=forget_species_common_name,
+    ),
+    Action(
         name="change_lots_species",
         description=(
             "Fix lots matched to the wrong species: every lot carrying species, or only those called one "
             "of lot_names, gets to instead (none takes the species off). Named lot names are remembered "
-            "as the new answer. Read lots_by_species first."
+            "as the new answer, except that none teaches nothing unless remember is true. Read lots_by_species first."
         ),
         params={
             "species": "integer, required. The species number the lots carry now.",
@@ -852,7 +949,7 @@ APPROVAL_ONLY: list[Action] = [
             ),
             "auction": "string, optional. Only lots in this auction, by slug.",
             "set_category": _SET_CATEGORY,
-            "remember": "boolean, optional, default true. false moves the lots without teaching the matcher.",
+            "remember": "boolean, optional. Default true, except that to none remembers nothing unless true. false moves the lots without teaching the matcher.",
         },
         danger=DANGER_CONFIRM,
         idempotent=True,
@@ -890,6 +987,7 @@ PROPOSAL_CHECKS = {
         _species(arguments)[1] or _lot_names(arguments, species_admin.MAX_REMEMBERED)[1] or _lots(arguments)[1]
     ),
     "remember_not_a_species": lambda arguments: _lot_names(arguments, species_admin.MAX_NOT_A_SPECIES)[1],
+    "forget_species_common_name": lambda arguments: _common_name(arguments)[2],
     "change_lots_species": lambda arguments: _move(arguments)[3],
     "add_species": _already_listed,
 }
@@ -1090,6 +1188,11 @@ def describe_step(tool: str, arguments: dict[str, Any]) -> str | None:
         return f"{_species_text(arguments)} on lots{where} named {_names_text(names)}{category}{taught}."
     if tool == "remember_not_a_species":
         return f"Not a species, never looked up again: {_names_text(names)}."
+    if tool == "forget_species_common_name":
+        return (
+            f"Take the common name {untrusted_short(_str(arguments, 'name'))} off {_species_text(arguments)}; "
+            "its scientific name stays."
+        )
     if tool == "change_lots_species":
         to, problem = _to_species(arguments)
         target = "(a species that no longer exists)" if problem else (to.label if to else "no species")

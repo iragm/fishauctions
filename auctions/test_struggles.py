@@ -12,7 +12,7 @@ from django.utils import timezone
 from auctions import blockers
 from auctions.friction_models import AbandonedBid, Blocker
 from auctions.mcp import admin, admin_struggles
-from auctions.models import AuctionHistory, Bid, Lot, LotHistory, TapToPayAttempt, VoiceCommandLog
+from auctions.models import AuctionHistory, AuctionTOS, Bid, Lot, LotHistory, TapToPayAttempt, VoiceCommandLog
 from auctions.services import remove_bid
 from auctions.test_support import isolated_cache
 from auctions.tests import StandardTestCase
@@ -160,6 +160,56 @@ class BuyerTests(StruggleTestCase):
         typed = self.signal(result, "bid_typed_and_left")
         self.assertEqual((typed["times"], typed["people"], typed["bid_later"]), (2, 1, 1))
         self.assertEqual(self.signal(result, "bid_confirm_cancelled")["bid_later"], 0)
+
+    def test_what_a_cancelled_confirmation_was_followed_by(self):
+        from auctions.models import PageView
+
+        long_ago = timezone.now() - timedelta(hours=2)
+        people = [self.user, self.userB, self.user_with_no_lots, self.admin_user]
+        for person in people:
+            AbandonedBid.objects.create(lot=self.lot, user=person, stage="confirm")
+        AbandonedBid.objects.filter(stage="confirm").update(updatedon=long_ago)
+        # The first of them bids on another lot, the second views a page of the site, the third reloads the lot.
+        other = Bid.objects.create(user=self.user, lot_number=self.lotB, amount=5)
+        Bid.objects.filter(pk=other.pk).update(last_bid_time=long_ago + timedelta(minutes=5))
+        for person, lot in ((self.userB, self.lotC), (self.user_with_no_lots, self.lot)):
+            view = PageView.objects.create(user=person, lot_number=lot)
+            PageView.objects.filter(pk=view.pk).update(date_start=long_ago + timedelta(minutes=2))
+        # A page view after the window is not a next action, so the fourth person is counted as leaving.
+        late = PageView.objects.create(user=self.admin_user)
+        PageView.objects.filter(pk=late.pk).update(date_start=long_ago + timedelta(minutes=45))
+        # A cancel too recent for the window to close is left out.
+        AbandonedBid.objects.filter(user=self.admin_user).update(updatedon=timezone.now())
+        result = self.run_read(admin_struggles.buyer_struggles)
+        row = self.signal(result, "bid_confirm_cancelled")
+        self.assertEqual(
+            row["next_action"], {"bid on another lot": 1, "viewed another page": 1, "reloaded this lot": 1}
+        )
+        self.assertNotIn(self.userB.username, json.dumps(result))
+
+    def test_joining_the_auction_and_bidding_after_a_cancel(self):
+        long_ago = timezone.now() - timedelta(hours=2)
+        AbandonedBid.objects.create(lot=self.lot, user=self.user_with_no_lots, stage="confirm")
+        AbandonedBid.objects.create(lot=self.lot, user=self.userB, stage="confirm")
+        AbandonedBid.objects.update(updatedon=long_ago)
+        AuctionTOS.objects.filter(user=self.user_with_no_lots, auction=self.lot.auction).update(
+            createdon=long_ago + timedelta(minutes=3)
+        )
+        again = Bid.objects.create(user=self.userB, lot_number=self.lot, amount=7)
+        Bid.objects.filter(pk=again.pk).update(last_bid_time=long_ago + timedelta(minutes=1))
+        row = self.signal(self.run_read(admin_struggles.buyer_struggles), "bid_confirm_cancelled")
+        self.assertEqual(row["next_action"], {"joined the auction": 1, "bid on this lot": 1})
+
+    def test_a_bid_in_another_auction_is_not_the_follow_up(self):
+        long_ago = timezone.now() - timedelta(hours=2)
+        AbandonedBid.objects.create(lot=self.lot, user=self.userB, stage="confirm")
+        AbandonedBid.objects.update(updatedon=long_ago)
+        elsewhere = Lot.objects.exclude(auction=self.lot.auction).filter(is_deleted=False).first()
+        self.assertIsNotNone(elsewhere)
+        other = Bid.objects.create(user=self.userB, lot_number=elsewhere, amount=7)
+        Bid.objects.filter(pk=other.pk).update(last_bid_time=long_ago + timedelta(minutes=1))
+        row = self.signal(self.run_read(admin_struggles.buyer_struggles), "bid_confirm_cancelled")
+        self.assertEqual(row["next_action"], {"nothing, left": 1})
 
     def test_removed_bids_count_only_real_removals(self):
         own = Bid.objects.create(user=self.user_with_no_lots, lot_number=self.unsoldLot, amount=5)

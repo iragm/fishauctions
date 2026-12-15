@@ -29,7 +29,7 @@ create/edit AuctionTOS dialog (generic_admin_form.html) and mounted the same way
               <dd class="col-sm-9"><a href="{{ vendor.contact_url }}" target="_blank" rel="noopener noreferrer">{{ vendor.contact_url }}</a></dd>
               {% endif %}
               <dt class="col-sm-3">Email</dt>
-              <dd class="col-sm-9">{% if vendor.email %}{{ vendor.email }}{% else %}<span class="text-muted">None</span>{% endif %}</dd>
+              <dd class="col-sm-9">{% if vendor.email %}<span class="user-select-all">{{ vendor.email }}</span> <button type="button" class="btn btn-sm btn-link p-0 align-baseline" title="Copy address" aria-label="Copy address" data-copy="{{ vendor.email }}" onclick="navigator.clipboard.writeText(this.dataset.copy)"><i class="bi bi-clipboard"></i></button>{% else %}<span class="text-muted">None</span>{% endif %}</dd>
               <dt class="col-sm-3">Status</dt><dd class="col-sm-9">{{ vendor.get_status_display }}</dd>
               <dt class="col-sm-3">Last contact</dt>
               <dd class="col-sm-9">{% if vendor.last_contact %}{{ vendor.last_contact|date:"N j, Y" }}{% else %}<span class="text-muted">Never</span>{% endif %}</dd>
@@ -37,10 +37,6 @@ create/edit AuctionTOS dialog (generic_admin_form.html) and mounted the same way
               <dd class="col-sm-9">{% if vendor.followup_due %}{{ vendor.followup_due|date:"N j, Y" }}{% else %}<span class="text-muted">None set</span>{% endif %}</dd>
               {% if vendor.context %}
               <dt class="col-sm-3">Context</dt><dd class="col-sm-9">{{ vendor.context|linebreaksbr }}</dd>
-              {% endif %}
-              {% if reply_to_address %}
-              <dt class="col-sm-3">Replies to</dt>
-              <dd class="col-sm-9"><span class="text-warning">{{ reply_to_address }}</span></dd>
               {% endif %}
             </dl>
 
@@ -89,16 +85,6 @@ create/edit AuctionTOS dialog (generic_admin_form.html) and mounted the same way
         {% comment %}Only when not editing: the form draws its own footer with Cancel and Save, and a second row holding one more Close button under it is just clutter.{% endcomment %}
         {% if not editing %}
         <div class="modal-footer flex-wrap">
-          {% if cannot_contact_reason %}
-          {% comment %}Unavailable, not hidden: keep it clickable and say why (style_reference.md).{% endcomment %}
-          <button type="button" class="btn btn-primary donation-contact-blocked" data-reason="{{ cannot_contact_reason }}">
-            <i class="bi bi-envelope-slash me-1"></i> Contact
-          </button>
-          {% else %}
-          <button type="button" class="btn btn-primary" hx-get="{{ contact_url }}" hx-target="#modals-here" hx-trigger="click">
-            <i class="bi {% if vendor.contacted_off_site %}bi-clipboard-check{% else %}bi-envelope{% endif %} me-1"></i> Contact
-          </button>
-          {% endif %}
           <button type="button" class="btn btn-primary" hx-get="{% url 'club_donation_vendor' vendor.pk %}?edit=1" hx-target="#modals-here" hx-trigger="click">
             <i class="bi bi-pencil me-1"></i> Edit
           </button>

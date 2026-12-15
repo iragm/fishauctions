@@ -295,6 +295,10 @@ def ask(request, conversation: str, question: str, page_path: str = "") -> dict:
     overrun by asking many at once. ``page_path`` is :func:`came_from`'s: the page they were on, which
     the model is told and the tools default to, exactly as on that page's own palette.
     """
+    from .mcp.auth import ordinary_user
+
+    # The site's owner gets no more reach from this assistant than any member with the same roles.
+    request.user = ordinary_user(request.user)
     user = request.user
     page_path = came_from(page_path)
     # ``assistant_page``: ``mcp.tools._call_tool`` clears ``palette_page`` for agents, which have no

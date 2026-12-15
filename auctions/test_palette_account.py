@@ -392,6 +392,32 @@ class AuctionSetupTests(AccountTestCase):
         self.auction.refresh_from_db()
         self.assertTrue(self.auction.use_quantity_field)
 
+    def test_a_model_choice_field_never_lists_its_rows(self):
+        from django import forms
+
+        from auctions.models import Club
+        from auctions.palette_actions import _choices_text
+
+        Club.objects.create(name="Some private club")
+        self.assertEqual(_choices_text(forms.ModelChoiceField(queryset=Club.objects.all())), "")
+        self.assertEqual(_choices_text(forms.ChoiceField(choices=[("a", "A")])), "a (A)")
+
+    def test_a_choice_setting_refused_lists_what_it_allows(self):
+        """A true/false sent to a setting that takes one of a few values says which values it takes."""
+        for value in (True, "maybe"):
+            result = self._run(
+                "update_auction_setting",
+                {"auction": self.auction.slug, "setting": "online_bidding", "value": value},
+                user=self.admin_user,
+            )
+            self.assertIn("error", result, result)
+            self.assertIn("Allowed values for online_bidding", result["error"])
+            for allowed in ("allow (Allow buy now and bidding)", "buy_now_only", "disable (No online bidding)"):
+                self.assertIn(allowed, result["error"])
+        from auctions.palette_actions import get_action
+
+        self.assertIn("buy_now_only", get_action("update_auction_setting").params["value"])
+
     def test_naming_a_field_whose_switch_is_off_says_the_form_overrode_it(self):
         """``AuctionCustomFieldsForm.clean`` blanks the name of a checkbox that is switched off."""
         self.auction.use_custom_checkbox_field = False
@@ -688,7 +714,9 @@ class ClubIntegrationTests(AccountTestCase):
         result = self._run("club_website_snippets", {"club": self.club.name})
         self.assertTrue(result.get("found"), result)
         keys = {row["snippet"] for row in result["embeds"]}
-        self.assertEqual(keys, {"events", "past_events", "auction", "announcement", "leaderboard"})
+        self.assertEqual(
+            keys, {"events", "past_events", "next_event", "auction", "announcement", "sponsors", "leaderboard"}
+        )
         leaderboard = next(row for row in result["embeds"] if row["snippet"] == "leaderboard")
         self.assertFalse(leaderboard["would_show_something_now"])
 
@@ -889,3 +917,31 @@ class LotDescriptionTests(AccountTestCase):
         self.online_auction.save()
         result = self._run("edit_lot", {"lot": self.lot.lot_name, "description": "A short one."}, user=self.admin_user)
         self.assertIn("error", result)
+
+
+class ClubHintTests(AccountTestCase):
+    """A club asked for by its full name, with a US state spelled out or abbreviated either way round."""
+
+    def _join(self, name):
+        club = Club.objects.create(name=name)
+        ClubMember.objects.create(club=club, user=self.user, name="Ada Member", email=self.user.email)
+        return club
+
+    def test_a_spelled_out_state_finds_the_club_stored_with_the_abbreviation(self):
+        from auctions import palette_routes
+
+        club = self._join("Northern VA Aquarium Society")
+        self.assertEqual(palette_routes._club_from_hint(self.user, "Northern Virginia Aquarium Society, Inc."), club)
+
+    def test_an_abbreviation_finds_the_club_stored_with_the_state_spelled_out(self):
+        from auctions import palette_routes
+
+        club = self._join("Tidewater Aquarium Society of North Carolina, Inc.")
+        self.assertEqual(palette_routes._club_from_hint(self.user, "Tidewater Aquarium Society of NC"), club)
+        self.assertEqual(palette_routes._club_from_hint(self.user, "tidewater aquarium society of nc"), club)
+
+    def test_a_club_the_user_is_not_in_is_never_found(self):
+        from auctions import palette_routes
+
+        Club.objects.create(name="Lone Star Cichlid Society of TX")
+        self.assertIsNone(palette_routes._club_from_hint(self.user, "Lone Star Cichlid Society of Texas"))

@@ -9,7 +9,7 @@
       {{ redirect_field }}
       <div class="d-flex flex-wrap align-items-center gap-2">
         <button id="confirm-login-code-submit" class="btn btn-success text-dark" type="submit">Sign In</button>
-        {% if can_resend %}<button class="btn btn-link" type="submit" form="resend-login-code">Send a new code</button>{% endif %}
+        {% if can_resend %}<button class="btn btn-link" type="submit" form="resend-login-code">Email the code again</button>{% endif %}
         <a class="btn btn-link" href="{{ login_url }}">Other ways to sign in</a>
       </div>
     </form>

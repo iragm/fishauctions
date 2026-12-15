@@ -20,6 +20,7 @@ from auctions.models import (
     Club,
     Lot,
     PayPalSeller,
+    PickupLocation,
 )
 from auctions.tests import StandardTestCase, give_contact_info
 
@@ -774,3 +775,65 @@ class MovingAnOnlineAuctionsEndTests(StandardTestCase):
     def test_an_end_further_out_is_fine(self):
         later = timezone.now() + datetime.timedelta(days=3)
         self.assertEqual(self.form_with_end(later).clean_date_end(), later)
+
+
+class PromoteFromBannerTests(StandardTestCase):
+    """The "not promoted" banner promotes the auction itself, under the rules page's checks."""
+
+    def setUp(self):
+        super().setUp()
+        userdata = self.user.userdata
+        userdata.is_trusted = True
+        userdata.save()
+        Auction.objects.filter(pk=self.online_auction.pk).update(
+            promote_this_auction=False, summernote_description="Our rules"
+        )
+        self.online_auction.refresh_from_db()
+        PickupLocation.objects.create(
+            name="Hall",
+            auction=self.online_auction,
+            latitude=42.0,
+            longitude=-72.0,
+            pickup_time=timezone.now() + datetime.timedelta(days=3),
+        )
+        self.url = reverse("auction_page_action", kwargs={"slug": self.online_auction.slug})
+
+    def promoted(self):
+        return Auction.objects.get(pk=self.online_auction.pk).promote_this_auction
+
+    def test_the_banner_has_the_button_for_an_admin(self):
+        self.client.login(username="my_lot", password="testpassword")
+        page = self.client.get(reverse("auction_main", kwargs={"slug": self.online_auction.slug}))
+        self.assertContains(page, 'value="promote"')
+
+    def test_an_admin_promotes_it(self):
+        self.client.login(username="my_lot", password="testpassword")
+        response = self.client.post(self.url, {"action": "promote"})
+        self.assertEqual(response.status_code, 302)
+        self.assertTrue(self.promoted())
+
+    def test_someone_else_cannot(self):
+        self.client.login(username="no_lots", password="testpassword")
+        self.assertEqual(self.client.post(self.url, {"action": "promote"}).status_code, 403)
+        self.assertFalse(self.promoted())
+
+    def test_the_rules_pages_checks_still_apply(self):
+        self.client.login(username="my_lot", password="testpassword")
+        Auction.objects.filter(pk=self.online_auction.pk).update(
+            summernote_description="You should remove this line and edit this section to suit your auction."
+        )
+        self.client.post(self.url, {"action": "promote"})
+        self.assertFalse(self.promoted())
+        Auction.objects.filter(pk=self.online_auction.pk).update(summernote_description="Our rules")
+        userdata = self.user.userdata
+        userdata.is_trusted = False
+        userdata.save()
+        self.client.post(self.url, {"action": "promote"})
+        self.assertFalse(self.promoted())
+
+    def test_an_auction_with_no_creator_is_untrusted_rather_than_an_error(self):
+        from auctions.services import promotion_problem
+
+        Auction.objects.filter(pk=self.online_auction.pk).update(created_by=None)
+        self.online_auction.refresh_from_db()
+        self.assertIn("permission", promotion_problem(self.online_auction))

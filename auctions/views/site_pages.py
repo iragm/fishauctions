@@ -53,6 +53,7 @@ from auctions.models import (
     AuctionTOS,
     BlockedEmailAddress,
     BlockedEmailDomain,
+    ContactMessage,
     Invoice,
     Lot,
     LotImage,
@@ -101,7 +102,8 @@ class SupportView(FormView):
     Leads with connecting an AI agent (``/ai/``), then the help guides, feature requests, and the message
     form. The App Store's Support URL is opened with no session, so nothing here requires one; the site
     owner's address is never rendered (scrapers), and the message is emailed to ``settings.ADMINS[0][1]``
-    with the sender as ``Reply-To``. reCAPTCHA stands in for the login.
+    with the sender as ``Reply-To``. reCAPTCHA stands in for the login. A signed-out visitor's message is
+    queued as a ``ContactMessage`` instead of emailed.
 
     Lives at /support/; /contact/ is a permanent redirect.
     """
@@ -158,7 +160,15 @@ class SupportView(FormView):
         # Off the account when signed in, off the form otherwise. See ContactForm.
         name = form.sender_name
         email = form.sender_email
-        signed_in = self.request.user.username if self.request.user.is_authenticated else "not signed in"
+        if not self.request.user.is_authenticated:
+            # A stranger's words wait in the queue the owner's routine reads, and are never emailed.
+            ContactMessage.objects.create(name=name[:100], email=email, message=form.cleaned_data["message"])
+            messages.success(
+                self.request,
+                f"Thanks - your message is on its way. We'll reply to {email}.",
+            )
+            return super().form_valid(form)
+        signed_in = self.request.user.username
         mail.send(
             settings.ADMINS[0][1],
             subject=f"Contact form: {name}",
@@ -520,6 +530,7 @@ class AllAuctions(LocationMixin, HTMxTableView):
             last_auction_pk = self.request.user.userdata.last_auction_used.pk
         qs = (
             Auction.objects.all()
+            .select_related("club")
             .annotate(
                 is_last_used=Case(
                     When(pk=last_auction_pk, then=Value(1)),

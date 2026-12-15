@@ -1,4 +1,4 @@
-"""The parts of an outgoing email that anti-spam law requires, and the donation footer's address.
+"""The parts of an outgoing email that anti-spam law requires, and the donation opt-out.
 
 Not style: CAN-SPAM wants a postal address and a working opt-out on bulk commercial mail, CASL wants
 the sender identified in every commercial message and exempts less. Both are invisible when you read
@@ -8,7 +8,6 @@ the email, which is what makes them worth a test. See :mod:`auctions.email_foote
 from django.contrib.auth.models import User
 from django.template import Context, Template
 from django.test import TestCase, override_settings
-from django.urls import reverse
 
 from auctions.email_footer import EXAMPLE_MAILING_ADDRESS, UNSET_MAILING_ADDRESS, mailing_address
 from auctions.models import Club, DonationVendor, UserData
@@ -114,8 +113,8 @@ class UnconfiguredAddressTests(TestCase):
 
 
 class DonationRequestNeedsAnAddressTests(TestCase):
-    """A donation request is unambiguously bulk commercial mail to a stranger, so it can't go out
-    with only the club's name where the postal address belongs."""
+    """A donation request is unambiguously bulk commercial mail to a stranger, so a club can't switch
+    tracking on without the postal address its first email to each vendor carries."""
 
     def setUp(self):
         # Saved straight onto the model: a club that switched tracking on before the form asked for
@@ -123,20 +122,19 @@ class DonationRequestNeedsAnAddressTests(TestCase):
         self.club = Club.objects.create(name="Some Fish Club", mailing_address="", enable_donation_tracking=True)
         self.vendor = DonationVendor.objects.create(club=self.club, name="Pet Shop", email="shop@example.com")
 
-    def test_footer_refuses_to_build_without_an_address(self):
+    def test_footer_is_the_opt_out_link_and_nothing_else(self):
         from auctions import donations
 
-        with self.assertRaises(donations.MissingMailingAddress):
-            donations.unsubscribe_footer(self.vendor)
-
-    def test_footer_has_the_address_and_the_opt_out_once_it_is_set(self):
-        from auctions import donations
-
-        self.club.mailing_address = "PO Box 1, Burlington VT 05401"
-        self.club.save()
         footer = donations.unsubscribe_footer(self.vendor)
-        self.assertIn("PO Box 1, Burlington VT 05401", footer)
         self.assertIn(str(self.vendor.unsubscribe_url), footer)
+        self.assertNotIn("donation request from", footer)
+
+    def test_the_opt_out_is_optional(self):
+        from auctions import donations
+
+        self.club.donation_unsubscribe_link = False
+        self.club.save()
+        self.assertEqual(donations.unsubscribe_footer(self.vendor), "")
 
     def test_the_form_will_not_switch_tracking_on_without_an_address(self):
         """Where an admin finds out, before any vendor is contacted."""
@@ -146,21 +144,8 @@ class DonationRequestNeedsAnAddressTests(TestCase):
             instance=self.club,
             data={
                 "enable_donation_tracking": True,
-                "donation_email_mode": Club.DONATION_EMAIL_MODE_COPY,
                 "donation_followup_days": 14,
             },
         )
         self.assertFalse(form.is_valid())
         self.assertIn("club settings", str(form.errors["enable_donation_tracking"]))
-
-    def test_contacting_a_vendor_without_an_address_offers_the_settings_page(self):
-        """A club that switched tracking on before that rule existed gets a screen, not a traceback."""
-        user = User.objects.create_user(username="clubadmin", email="a@example.com", password="x")
-        UserData.objects.get_or_create(user=user)
-        user.is_superuser = True
-        user.save()
-        self.client.force_login(user)
-        response = self.client.get(reverse("club_donation_contact", kwargs={"pk": self.vendor.pk}))
-        self.assertEqual(response.status_code, 200)
-        self.assertContains(response, "mailing address")
-        self.assertContains(response, reverse("club_edit", kwargs={"slug": self.club.slug}))

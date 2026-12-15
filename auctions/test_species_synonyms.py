@@ -1,0 +1,243 @@
+"""Old scientific names: the FishBase import, matching by them, the "formerly" window and the duplicate read."""
+
+import datetime
+import tempfile
+from io import StringIO
+from pathlib import Path
+
+from django.utils import timezone
+
+from auctions import aquarium_species, species_synonyms
+from auctions.management.commands.import_fishbase import Command
+from auctions.models import FORMERLY_SHOWN_YEARS, Species, SpeciesSynonym
+from auctions.species_matching import exact_matches, suggest_species
+from auctions.test_mcp_admin import AdminEndpointCase
+from auctions.test_species import make_species
+from auctions.tests import StandardTestCase
+
+#: Rows shaped like FishBase's synonyms.parquet (columns SpecCode, SynGenus, SynSpecies, Status, TaxonLevel,
+#: Misspelling), trimmed to what the importer reads.
+FIXTURE = [
+    {
+        "SpecCode": 1,
+        "SynGenus": "Pelvicachromis",
+        "SynSpecies": "taeniatus",
+        "Status": "synonym",
+        "TaxonLevel": "Species",
+        "Misspelling": 0,
+    },
+    # Not taken: a misapplied name, a misspelling, an accepted name, a subspecies, a code we don't hold.
+    {
+        "SpecCode": 1,
+        "SynGenus": "Pelvi",
+        "SynSpecies": "applied",
+        "Status": "misapplied name",
+        "TaxonLevel": "Species",
+        "Misspelling": 0,
+    },
+    {
+        "SpecCode": 1,
+        "SynGenus": "Pelvicachromis",
+        "SynSpecies": "taenatus",
+        "Status": "synonym",
+        "TaxonLevel": "Species",
+        "Misspelling": 1,
+    },
+    {
+        "SpecCode": 1,
+        "SynGenus": "Pelvicachromis",
+        "SynSpecies": "pulcher",
+        "Status": "accepted name",
+        "TaxonLevel": "Species",
+        "Misspelling": 0,
+    },
+    {
+        "SpecCode": 1,
+        "SynGenus": "Pelvicachromis",
+        "SynSpecies": "sub",
+        "Status": "synonym",
+        "TaxonLevel": "Subspecies",
+        "Misspelling": 0,
+    },
+    {
+        "SpecCode": 99,
+        "SynGenus": "Nowhere",
+        "SynSpecies": "fish",
+        "Status": "synonym",
+        "TaxonLevel": "Species",
+        "Misspelling": 0,
+    },
+    {
+        "SpecCode": 2,
+        "SynGenus": "Gymnocorymbus",
+        "SynSpecies": "ternetzi",
+        "Status": "synonym",
+        "TaxonLevel": "Species",
+        "Misspelling": 0,
+    },
+]
+
+
+class SynonymImportTests(StandardTestCase):
+    def setUp(self):
+        super().setUp()
+        self.pulcher = make_species("Pelvicachromis", "pulcher", "Kribensis", speccode=1)
+        self.tetra = make_species("Gymnocorymbus", "thayeri", "Black skirt tetra", speccode=2)
+
+    def test_only_synonyms_of_a_valid_species_are_taken(self):
+        rows = species_synonyms.synonym_rows(FIXTURE)
+        self.assertEqual(rows, [(1, "Pelvicachromis taeniatus"), (99, "Nowhere fish"), (2, "Gymnocorymbus ternetzi")])
+
+    def test_import_stores_names_against_the_species_and_skips_unknown_codes(self):
+        added, renamed = species_synonyms.import_fishbase_synonyms(species_synonyms.synonym_rows(FIXTURE))
+        self.assertEqual((added, renamed), (2, 0))
+        self.assertEqual(list(self.pulcher.synonyms.values_list("name", flat=True)), ["Pelvicachromis taeniatus"])
+        self.assertIsNone(self.pulcher.synonyms.get().renamed_on)
+        # Re-running adds nothing.
+        self.assertEqual(species_synonyms.import_fishbase_synonyms(species_synonyms.synonym_rows(FIXTURE)), (0, 0))
+
+    def test_a_name_still_on_the_list_as_its_own_species_is_a_rename_found_today(self):
+        old = make_species("Gymnocorymbus", "ternetzi", "Black tetra", source="admin")
+        added, renamed = species_synonyms.import_fishbase_synonyms(species_synonyms.synonym_rows(FIXTURE))
+        self.assertEqual((added, renamed), (2, 1))
+        synonym = SpeciesSynonym.objects.get(species=self.tetra)
+        self.assertEqual(synonym.renamed_on, timezone.localdate())
+        self.assertTrue(Species.objects.filter(pk=old.pk).exists(), "the old row is left for an admin to merge")
+
+    def test_a_species_fishbase_renames_in_place_keeps_its_old_name(self):
+        fields = {
+            "genus": "Hyphessobrycon",
+            "species": "thayeri",
+            "common_name": "Black skirt tetra",
+            "freshwater": True,
+            "brackish": False,
+            "saltwater": False,
+            "family": "",
+            "order": "",
+            "aquarium_use": "",
+            "source": "fishbase",
+        }
+        Command(stdout=StringIO())._save({2: fields}, {}, "fishbase")
+        synonym = SpeciesSynonym.objects.get(species=self.tetra)
+        self.assertEqual(synonym.name, "Gymnocorymbus thayeri")
+        self.assertEqual(synonym.renamed_on, timezone.localdate())
+        self.assertEqual([species.pk for species in exact_matches("Gymnocorymbus thayeri")], [self.tetra.pk])
+
+    def test_the_curated_formerly_column_maps_an_old_name(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "list.csv"
+            path.write_text(
+                "scientific_name,variety,common_names,family,order,kind,habitat,formerly\n"
+                "Pelvicachromis pulcher,,,,,,,Pelvicachromis kribensis|Pelvi old\n",
+                encoding="utf-8",
+            )
+            result = aquarium_species.load(path)
+        self.assertEqual(result.formerly, 2)
+        self.assertEqual(self.pulcher.synonyms.filter(source="curated", renamed_on=timezone.localdate()).count(), 2)
+
+
+class MatchingByOldNameTests(StandardTestCase):
+    def setUp(self):
+        super().setUp()
+        self.pulcher = make_species("Pelvicachromis", "pulcher", "Kribensis")
+        # Long ago, so it is never shown, but still matched.
+        SpeciesSynonym.objects.create(species=self.pulcher, name="Pelvicachromis kribensis", source="fishbase")
+
+    def test_an_old_scientific_name_resolves_to_the_current_species(self):
+        self.assertEqual(exact_matches("Pelvicachromis kribensis"), [self.pulcher])
+        self.assertEqual(exact_matches("  pelvicachromis  KRIBENSIS "), [self.pulcher])
+        self.assertEqual(suggest_species("Pelvicachromis kribensis", use_llm=False)[0], [self.pulcher])
+
+    def test_only_an_exact_old_name_matches(self):
+        self.assertEqual(exact_matches("Pelvicachromis kribens"), [])
+
+    def test_an_unapproved_species_is_not_reached_through_its_old_name(self):
+        Species.objects.filter(pk=self.pulcher.pk).update(approved=False)
+        self.assertEqual(exact_matches("Pelvicachromis kribensis"), [])
+
+    def test_merging_keeps_the_losing_name_matching(self):
+        loser = make_species("Pelvicachromis", "subocellatus", "Moliwe")
+        self.pulcher.merge_duplicate(loser)
+        self.assertEqual(exact_matches("Pelvicachromis subocellatus"), [self.pulcher])
+
+
+class FormerlyDisplayTests(StandardTestCase):
+    def setUp(self):
+        super().setUp()
+        self.species = make_species("Pelvicachromis", "pulcher", "Kribensis")
+        self.today = timezone.localdate()
+
+    def add(self, name, days_ago):
+        return SpeciesSynonym.objects.create(
+            species=self.species, name=name, renamed_on=self.today - datetime.timedelta(days=days_ago)
+        )
+
+    def test_shown_only_within_the_window(self):
+        self.add("Recent name", 30)
+        self.add("Old name", 365 * FORMERLY_SHOWN_YEARS + 10)
+        SpeciesSynonym.objects.create(species=self.species, name="Never renamed here")
+        self.assertEqual(self.species.formerly_names, ["Recent name"])
+        self.assertEqual(self.species.formerly_line, "formerly Recent name")
+        self.assertEqual(self.species.label_with_formerly, "Pelvicachromis pulcher (formerly Recent name)")
+
+    def test_a_strain_shows_its_parents_old_name(self):
+        self.add("Recent name", 5)
+        strain = Species.objects.create(
+            genus="Pelvicachromis", species="pulcher", variety="Albino", parent=self.species
+        )
+        self.assertEqual(strain.formerly_line, "formerly Recent name")
+
+    def test_the_species_page_shows_it_and_stops_after_the_window(self):
+        row = self.add("Recent name", 30)
+        response = self.client.get(self.species.get_absolute_url())
+        self.assertContains(response, "formerly Recent name")
+        row.renamed_on = self.today - datetime.timedelta(days=365 * FORMERLY_SHOWN_YEARS + 10)
+        row.save()
+        response = self.client.get(self.species.get_absolute_url())
+        self.assertNotContains(response, "formerly")
+
+    def test_the_lot_page_shows_it(self):
+        self.add("Recent name", 30)
+        self.lot.species = self.species
+        self.lot.lot_name = "Kribs"
+        self.lot.save()
+        response = self.client.get(self.lot.lot_link)
+        self.assertContains(response, "formerly Recent name")
+
+
+class RenamedDuplicatesReadTests(AdminEndpointCase):
+    def setUp(self):
+        super().setUp()
+        self.current = make_species("Gymnocorymbus", "thayeri", "Black skirt tetra", speccode=2)
+        self.old = make_species("Gymnocorymbus", "ternetzi", "Black tetra", source="admin")
+        SpeciesSynonym.objects.create(
+            species=self.current, name="Gymnocorymbus ternetzi", source="fishbase", renamed_on=timezone.localdate()
+        )
+
+    def test_lists_species_carrying_an_old_name_of_another_without_writing(self):
+        from django.db import connection
+        from django.test.utils import CaptureQueriesContext
+
+        with CaptureQueriesContext(connection) as captured:
+            result = self.call("species_dashboard", {"section": "renamed"})
+        self.assertFalse(result["isError"], result)
+        writes = [
+            query["sql"]
+            for query in captured.captured_queries
+            if query["sql"].lstrip().upper().startswith(("INSERT", "UPDATE", "DELETE"))
+            and "oauth2_provider" not in query["sql"]
+            and "auctions_mcpcall" not in query["sql"]
+        ]
+        self.assertEqual(writes, [])
+        data = result["structuredContent"]
+        self.assertEqual(data["total"], 1)
+        row = data["rows"][0]
+        self.assertEqual(row["species"]["species_id"], self.old.pk)
+        self.assertEqual(row["now_called"]["species_id"], self.current.pk)
+        self.assertEqual(row["renamed_on"], timezone.localdate().isoformat())
+
+    def test_the_summary_counts_them_and_find_species_reaches_an_old_name(self):
+        summary = self.call("species_dashboard", {})["structuredContent"]
+        self.assertEqual(summary["renamed_duplicates"], 1)
+        found = self.call("find_species", {"name": "ternetzi"})["structuredContent"]
+        self.assertIn(self.current.pk, [row["species_id"] for row in found["rows"]])

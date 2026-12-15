@@ -71,11 +71,13 @@ from auctions.models import (
 )
 from auctions.notifications import user_has_app_push
 from auctions.services import (
+    copy_gift_card_code,
     copy_lot_images,
     join_auction,
     missing_contact_info,
     readable_list,
     remove_bid,
+    same_name_hint,
     user_can_clone_lot,
 )
 from auctions.species_matching import record_choice as record_species_choice
@@ -576,6 +578,12 @@ class ViewLot(DetailView):
         ) or (lot.winner and self.request.user.is_authenticated and self.request.user == lot.winner):
             if lot.feedback_rating == 0 and lot.date_end and timezone.now() > lot.date_end + timedelta(days=2):
                 context["show_feedback_dialog"] = True
+        if lot.gift_card_code:
+            context["is_gift_card"] = True
+            if lot.won_by(self.request.user):
+                context["gift_card_sent_on"] = lot.gift_card_code_sent_on
+                context["gift_card_sent_to"] = lot.gift_card_code_sent_to
+                context["gift_card_winner"] = True
         return context
 
 
@@ -592,8 +600,11 @@ class LotSpeciesFlagView(LoginRequiredMixin, View):
             species_flags.report(lot, request.user)
         elif what == "correct":
             species_flags.confirm(request, lot)
-        elif what == "fix":
-            result = species_flags.fix(request, lot, request.POST.get("species", ""))
+        elif what in ("fix", "second"):
+            if what == "second":
+                result = species_flags.switch(request, lot)
+            else:
+                result = species_flags.fix(request, lot, request.POST.get("species", ""))
             if result.get("ok"):
                 if request.headers.get("HX-Request"):
                     response = HttpResponse("")
@@ -867,6 +878,7 @@ class LotValidation(LoginRequiredMixin):
                     original_lot = Lot.objects.get(pk=form.cleaned_data["cloned_from"], is_deleted=False)
                     if user_can_clone_lot(self.request.user, original_lot):
                         copy_lot_images(original_lot, lot)
+                        copy_gift_card_code(original_lot, lot)
                 except Exception as e:
                     logger.exception(e)
         # if image_url is set, add an image to the lot using this URL, then clear the field
@@ -950,7 +962,7 @@ class LotCreateView(FormFrictionMixin, LotValidation, CreateView):
 
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
-        context["title"] = "New lot"
+        context["title"] = f"New lot in {self.auction.title}" if self.auction else "New lot"
         context["new"] = True
         # From an auction's Add Lot the auction is already chosen, so "Put into an auction?" isn't asked.
         context["auction_chosen"] = bool(
@@ -1019,7 +1031,14 @@ class LotCreateView(FormFrictionMixin, LotValidation, CreateView):
         lot = form.save(commit=False)
         if lot.auction and lot.auctiontos_seller:
             Invoice.for_participant(lot.auctiontos_seller, lot.auction).recalculate()
+        # Checked before the save so the new lot isn't its own duplicate. A hint, never a block.
+        hint = ""
+        if lot.auction:
+            seller = AuctionTOS.objects.filter(user=self.request.user, auction=lot.auction).first()
+            hint = same_name_hint(lot.auction, seller, lot.lot_name)
         result = super().form_valid(form, **kwargs)
+        if hint:
+            messages.info(self.request, hint)
         # Create history after lot is saved and has a lot_number_display
         if lot.auction and lot.auctiontos_seller:
             lot.auction.create_history(
@@ -1378,6 +1397,8 @@ class LotAdmin(LoginRequiredMixin, TemplateView, FormMixin, AuctionViewMixin):
             # on the gaps page. Seller forms don't. The vote first, so it is about the old answer.
             if self.auction.use_scientific_name and obj.lot_name:
                 record_species_choice(obj, previous=previous_species, user=self.request.user)
+            if species_changed and obj.lot_name:
+                Lot.objects.filter(pk=obj.pk).update(species_reviewed_on=timezone.now())
             if species_changed and species and obj.lot_name:
                 remember_species(obj.lot_name, species, source="user", user=self.request.user)
             # add message if the winner or price changed

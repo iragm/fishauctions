@@ -47,7 +47,8 @@ it read-only, not a client prompt, because a scheduled routine runs connectors' 
 there to approve.
 
 - **Who gets in, checked on every request** (`admin.refusal`): a superuser, over OAuth (never an
-  `ak_` key), through a client in `MCP_ADMIN_CLIENT_IDS` (claude.ai's CIMD document by default:
+  ordinary `ak_` key; a superuser's key made with `for_admin` is also accepted, read-only, and is
+  refused on `/mcp/`), through a client in `MCP_ADMIN_CLIENT_IDS` (claude.ai's CIMD document by default:
   anyone can DCR-register a client called "Claude", nobody else controls claude.ai's redirect URIs),
   on a token whose RFC 8707 `resource` is this host and path (`MCP_ADMIN_REQUIRE_RESOURCE`). Anything
   else is a `403`. A token minted for `/mcp/admin` can't write on `/mcp/`.

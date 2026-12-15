@@ -557,15 +557,16 @@ class PayPalSubscriptionWebhookView(PayPalAPIMixin, View):
             return False
 
     def _candidate_clubs(self):
-        """Active clubs with a webhook id whose credentials could verify it (site-PayPal or own credentials)."""
-        return (
+        """Active clubs with a webhook id whose credentials could verify it (site-PayPal or own credentials).
+
+        paypal_secret is encrypted, so the database can't compare it: it is checked here after loading.
+        """
+        clubs = (
             Club.objects.filter(active=True)
             .exclude(paypal_webhook_id="")
-            .filter(
-                Q(use_site_paypal_account=True)
-                | (Q(allow_non_oauth_paypal=True) & ~Q(paypal_client_id="") & ~Q(paypal_secret=""))
-            )
+            .filter(Q(use_site_paypal_account=True) | (Q(allow_non_oauth_paypal=True) & ~Q(paypal_client_id="")))
         )
+        return [club for club in clubs if club.use_site_paypal_account or club.paypal_secret]
 
     def _identify_and_verify_club(self, subscription_id, headers, event):
         member = (

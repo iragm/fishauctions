@@ -120,6 +120,259 @@ class LoginCodeTests(StandardTestCase):
         self.assertEqual(self.signed_in_user(), existing)
         self.assertEqual(User.objects.filter(email="racing@example.com").count(), 1)
 
+    # One code at a time, and old codes named as old
+
+    def resend(self):
+        mail.outbox.clear()
+        return self.client.post(reverse(CONFIRM), {"action": "resend"})
+
+    def age_pending_code(self, seconds):
+        session = self.client.session
+        session["account_login"]["state"]["stages"]["login_by_code"]["data"]["at"] -= seconds
+        session.save()
+
+    def test_dashes_spaces_and_capitals_do_not_matter(self):
+        user = self.make_user("typist@example.com")
+        self.request_code("typist@example.com")
+        code = self.code_from_mail()
+        self.confirm(" " + code.replace("-", " ").lower() + " ")
+        self.assertEqual(self.signed_in_user(), user)
+
+    def test_email_the_code_again_sends_the_same_code(self):
+        user = self.make_user("again@example.com")
+        self.request_code("again@example.com")
+        first = self.code_from_mail()
+        self.resend()
+        self.assertEqual(self.code_from_mail(), first)
+        self.confirm(first)
+        self.assertEqual(self.signed_in_user(), user)
+
+    def test_asking_again_sends_the_same_code_for_a_new_account_too(self):
+        self.request_code("twice-new@example.com")
+        first = self.code_from_mail()
+        self.request_code("TWICE-new@example.com")
+        self.assertEqual(self.code_from_mail(), first)
+        self.confirm(first)
+        self.assertEqual(self.signed_in_user().email.lower(), "twice-new@example.com")
+
+    def test_another_address_gets_its_own_code(self):
+        self.make_user("one@example.com")
+        self.make_user("two@example.com")
+        self.request_code("one@example.com")
+        first = self.code_from_mail()
+        self.request_code("two@example.com")
+        self.assertNotEqual(self.code_from_mail(), first)
+
+    def test_asking_again_keeps_the_wrong_tries(self):
+        self.make_user("counted@example.com")
+        self.request_code("counted@example.com")
+        code = self.code_from_mail()
+        self.confirm("WRONG1")
+        self.confirm("WRONG2")
+        self.request_code("counted@example.com")
+        self.assertEqual(self.code_from_mail(), code)
+        self.confirm("WRONG3")
+        self.confirm(code)
+        self.assertIsNone(self.signed_in_user())
+
+    def test_an_expired_code_gets_a_new_one_and_typing_the_old_one_says_expired(self):
+        user = self.make_user("slow@example.com")
+        self.request_code("slow@example.com")
+        old = self.code_from_mail()
+        self.age_pending_code(11 * 60)
+        self.request_code("slow@example.com")
+        new = self.code_from_mail()
+        self.assertNotEqual(new, old)
+        for _ in range(3):
+            # Not counted as a wrong try: only the inbox's owner has it.
+            response = self.confirm(old)
+            self.assertContains(response, "That code has expired. Request a new code.")
+        self.assertIsNone(self.signed_in_user())
+        self.confirm(new)
+        self.assertEqual(self.signed_in_user(), user)
+
+    def test_a_code_typed_after_it_ran_out_says_expired(self):
+        self.make_user("late@example.com")
+        self.request_code("late@example.com")
+        code = self.code_from_mail()
+        self.age_pending_code(11 * 60)
+        response = self.confirm(code)
+        self.assertEqual(response.status_code, 302)
+        self.assertTrue(response["Location"].startswith(reverse(REQUEST)))
+        page = self.client.get(response["Location"])
+        self.assertContains(page, "That code has expired. Request a new code.")
+        self.assertIsNone(self.signed_in_user())
+
+    def test_a_resend_late_in_the_login_gets_its_full_ten_minutes(self):
+        user = self.make_user("resender@example.com")
+        self.request_code("resender@example.com")
+        code = self.code_from_mail()
+        session = self.client.session
+        session["account_login"]["initiated_at"] -= 14 * 60
+        session.save()
+        self.resend()
+        session = self.client.session
+        session["account_login"]["initiated_at"] -= 2 * 60
+        session.save()
+        self.confirm(code)
+        self.assertEqual(self.signed_in_user(), user)
+
+    def test_one_code_is_not_reused_forever(self):
+        self.make_user("forever@example.com")
+        self.request_code("forever@example.com")
+        first = self.code_from_mail()
+        session = self.client.session
+        session["account_login"]["state"]["stages"]["login_by_code"]["data"]["fa_issued_at"] -= 31 * 60
+        session.save()
+        self.request_code("forever@example.com")
+        self.assertNotEqual(self.code_from_mail(), first)
+
+    def test_another_addresss_old_code_is_incorrect_not_expired(self):
+        self.make_user("first-try@example.com")
+        self.make_user("second-try@example.com")
+        self.request_code("first-try@example.com")
+        old = self.code_from_mail()
+        self.request_code("second-try@example.com")
+        response = self.confirm(old)
+        self.assertNotContains(response, "expired")
+
+    def test_expired_reads_the_same_for_an_address_that_gets_no_code(self):
+        user = self.make_user("closed@example.com")
+        User.objects.filter(pk=user.pk).update(is_active=False)
+        self.request_code("closed@example.com")
+        self.assertEqual(len(mail.outbox), 0)
+        self.age_pending_code(11 * 60)
+        response = self.confirm("BCDF-GHJK")
+        page = self.client.get(response["Location"])
+        self.assertContains(page, "That code has expired. Request a new code.")
+
+    def test_a_mistyped_code_is_still_just_incorrect(self):
+        self.make_user("typo@example.com")
+        self.request_code("typo@example.com")
+        response = self.confirm("BCDF-GHJK")
+        self.assertNotContains(response, "expired")
+
+    # The link beside the code
+
+    def link_from_mail(self):
+        self.assertEqual(len(mail.outbox), 1)
+        match = re.search(r"https?://\S+?(/login/code/link/[^/\s]+/)", mail.outbox[0].body)
+        self.assertIsNotNone(match, mail.outbox[0].body)
+        return match.group(1)
+
+    def test_the_link_signs_in_only_when_the_button_is_pressed(self):
+        user = self.make_user("tapper@example.com")
+        self.request_code("tapper@example.com")
+        link = self.link_from_mail()
+        from django.test import Client
+
+        # Another browser: the asking one also shows "a code was sent to" with the address.
+        page = Client().get(link)
+        self.assertContains(page, "Sign in as t***@example.com")
+        self.assertNotContains(page, "tapper@")
+        self.client.get(link)
+        self.assertIsNone(self.signed_in_user())
+        self.client.post(link)
+        self.assertEqual(self.signed_in_user(), user)
+
+    def test_the_link_works_in_another_browser_and_makes_a_new_account(self):
+        from django.test import Client
+
+        self.request_code("other-browser@example.com")
+        link = self.link_from_mail()
+        phone = Client()
+        phone.post(link)
+        user = User.objects.get(email="other-browser@example.com")
+        self.assertEqual(str(user.pk), phone.session.get("_auth_user_id"))
+        self.assertTrue(EmailAddress.objects.get(user=user).verified)
+
+    def test_the_link_works_once(self):
+        self.make_user("once@example.com")
+        self.request_code("once@example.com")
+        link = self.link_from_mail()
+        self.client.post(link)
+        self.client.logout()
+        response = self.client.post(link)
+        self.assertIsNone(self.signed_in_user())
+        page = self.client.get(response["Location"])
+        self.assertContains(page, "That link has expired. Request a new code.")
+
+    def test_using_the_code_ends_the_link(self):
+        from django.test import Client
+
+        self.make_user("code-first@example.com")
+        self.request_code("code-first@example.com")
+        link = self.link_from_mail()
+        self.confirm(self.code_from_mail())
+        other = Client()
+        other.post(link)
+        self.assertIsNone(other.session.get("_auth_user_id"))
+
+    def test_a_resend_mails_the_same_link_and_a_new_code_a_new_one(self):
+        self.make_user("relink@example.com")
+        self.request_code("relink@example.com")
+        first = self.link_from_mail()
+        self.resend()
+        self.assertEqual(self.link_from_mail(), first)
+        self.age_pending_code(11 * 60)
+        self.request_code("relink@example.com")
+        self.assertNotEqual(self.link_from_mail(), first)
+        self.assertRedirects(self.client.get(first), reverse(REQUEST), fetch_redirect_response=False)
+
+    def test_the_link_keeps_next(self):
+        self.make_user("link-next@example.com")
+        mail.outbox.clear()
+        self.client.post(reverse(REQUEST) + "?next=/lots/", {"email": "link-next@example.com", "next": "/lots/"})
+        response = self.client.post(self.link_from_mail())
+        self.assertEqual(response["Location"], "/lots/")
+
+    def test_next_is_only_for_the_browser_that_asked(self):
+        from django.test import Client
+
+        self.make_user("link-next2@example.com")
+        mail.outbox.clear()
+        self.client.post(reverse(REQUEST) + "?next=/lots/", {"email": "link-next2@example.com", "next": "/lots/"})
+        response = Client().post(self.link_from_mail())
+        self.assertNotEqual(response["Location"], "/lots/")
+
+    def test_three_wrong_codes_end_the_link_too(self):
+        from django.test import Client
+
+        self.make_user("guess-link@example.com")
+        self.request_code("guess-link@example.com")
+        link = self.link_from_mail()
+        for _ in range(3):
+            self.confirm("WRONG1")
+        other = Client()
+        other.post(link)
+        self.assertIsNone(other.session.get("_auth_user_id"))
+
+    def test_a_used_link_is_not_brought_back_by_a_resend(self):
+        from django.test import Client
+
+        self.make_user("revive@example.com")
+        self.request_code("revive@example.com")
+        link = self.link_from_mail()
+        Client().post(link)
+        self.resend()
+        self.assertNotEqual(self.link_from_mail(), link)
+        other = Client()
+        other.post(link)
+        self.assertIsNone(other.session.get("_auth_user_id"))
+
+    def test_someone_signed_in_is_asked_to_switch(self):
+        self.make_user("switch-to@example.com")
+        self.request_code("switch-to@example.com")
+        link = self.link_from_mail()
+        signed_in = self.make_user("already-in@example.com")
+        self.client.force_login(signed_in)
+        self.assertContains(self.client.get(link), "Switch to s***@example.com")
+
+    def test_a_made_up_link_signs_in_nobody(self):
+        response = self.client.post(reverse("account_login_code_link", args=["made-up-token"]))
+        self.assertEqual(response.status_code, 302)
+        self.assertIsNone(self.signed_in_user())
+
     def test_inactive_account_gets_nothing(self):
         user = self.make_user("gone@example.com")
         User.objects.filter(pk=user.pk).update(is_active=False)
@@ -279,6 +532,10 @@ class AppLoginCodeTests(StandardTestCase):
         self.assertEqual(self.app_confirm(challenge, self.code_from_mail()).status_code, 200)
         user.refresh_from_db()
         self.assertTrue(user.check_password("secret-pass-123"))
+
+    def test_the_apps_mail_has_no_link(self):
+        self.app_request("app-nolink@example.com")
+        self.assertNotIn("/login/code/link/", mail.outbox[0].body)
 
     def test_three_wrong_codes_end_the_challenge(self):
         challenge = self.app_request("app-guess@example.com").json()["challenge"]

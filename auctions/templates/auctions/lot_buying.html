@@ -5,7 +5,7 @@
 
 {% block extra_head %}
   {% comment %}webpush.js dereferences the subscribe button on load, so only load it when the button is rendered.{% endcomment %}
-  {% if note == "push_offer" %}{% webpush_header %}{% endif %}
+  {% if note == "push_offer" %}{% include "webpush_guarded_header.html" %}{% endif %}
 {% endblock %}
 
 {% block htmx_table_filter_form %}{% if auction or all_auctions %}{{ block.super }}{% endif %}{% endblock %}

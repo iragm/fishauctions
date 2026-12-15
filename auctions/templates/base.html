@@ -277,6 +277,7 @@
       //   }
       // {% endif %}
       </script>
+      {% block canonical %}{% if allow_search_indexing and not request.is_private_page and not request.GET %}<link rel="canonical" href="{{ page_canonical }}">{% endif %}{% endblock %}
       {% block extra_head %}{% endblock %}
     </head>
 

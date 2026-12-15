@@ -588,3 +588,70 @@ class PayPalCSVPermissionTests(StandardTestCase):
         self.client.login(username="admin_user", password="testpassword")
         response = self.client.get(reverse("paypal_csv", kwargs={"slug": self.online_auction.slug, "chunk": 50}))
         self.assertEqual(len(_csv_rows(response)), 1)
+
+
+class SameNameHintTests(_OpenInPersonAuction):
+    """A seller adding a second lot of the same name is told, once and quietly, and never blocked (#101)."""
+
+    def setUp(self):
+        super().setUp()
+        self.tos = self.in_person_buyer
+        self.lot_name = "Java moss"
+
+    def _seed(self, name="java  MOSS!"):
+        Lot.objects.create(
+            lot_name=name,
+            auction=self.in_person_auction,
+            auctiontos_seller=self.tos,
+            user=self.tos.user,
+            quantity=1,
+            reserve_price=5,
+        )
+
+    def test_hint_matches_on_the_normalised_name(self):
+        from auctions.services import same_name_hint
+
+        self.assertEqual(same_name_hint(self.in_person_auction, self.tos, self.lot_name), "")
+        self._seed()
+        self.assertEqual(
+            same_name_hint(self.in_person_auction, self.tos, self.lot_name),
+            "You already have a lot called Java moss here.",
+        )
+        self.assertEqual(same_name_hint(self.in_person_auction, self.tos, "Anubias"), "")
+        self.assertEqual(same_name_hint(self.in_person_auction, self.admin_in_person_tos, self.lot_name), "")
+
+    def test_bulk_add_hints_but_still_adds_the_lot(self):
+        self._seed()
+        self.client.login(username="no_lots", password="testpassword")
+        url = reverse("bulk_add_lots_for_myself", kwargs={"slug": self.in_person_auction.slug})
+        data = {
+            "form-TOTAL_FORMS": "1",
+            "form-INITIAL_FORMS": "0",
+            "form-MIN_NUM_FORMS": "0",
+            "form-MAX_NUM_FORMS": "1000",
+            "form-0-lot_name": self.lot_name,
+            "form-0-quantity": "1",
+            "form-0-reserve_price": "5",
+        }
+        response = self.client.post(url, data)
+        self.assertEqual(Lot.objects.filter(auctiontos_seller=self.tos, lot_name=self.lot_name).count(), 1)
+        shown = [str(m) for m in get_messages(response.wsgi_request)]
+        self.assertIn("You already have a lot called Java moss here.", shown)
+
+    def test_palette_add_lot_puts_the_hint_in_the_result(self):
+        from django.test import RequestFactory
+
+        from auctions import palette_actions
+
+        self._seed()
+        request = RequestFactory().post("/")
+        request.user = self.user_with_no_lots
+        request.palette_page = {}
+        params = {"name": self.lot_name, "auction": self.in_person_auction.slug}
+        result = palette_actions.run_action(request, "add_lot", params)
+        self.assertTrue(result.get("ok"), result)
+        self.assertEqual(result["hint"], "You already have a lot called «Java moss» here.")
+        self.assertIn("You already have a lot called", result["summary"] if "summary" in result else str(result))
+        self.assertEqual(Lot.objects.filter(auctiontos_seller=self.tos).count(), 2)
+        again = palette_actions.run_action(request, "add_lot", {**params, "name": "Something else"})
+        self.assertNotIn("hint", again)

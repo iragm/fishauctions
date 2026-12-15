@@ -1,0 +1,113 @@
+"""Scientific names a species used to have: recording them, and reading them back.
+
+Three writers share :func:`record`: the FishBase import (:func:`import_fishbase_synonyms`, plus a species
+whose genus or epithet FishBase changed in place), the curated CSV's ``formerly`` column, and
+:meth:`Species.merge_duplicate`. A name is kept for matching forever
+(:func:`auctions.species_matching.exact_matches` reads it); ``SpeciesSynonym.renamed_on`` only decides how
+long it is displayed as "formerly" (``FORMERLY_SHOWN_YEARS``).
+
+:func:`renamed_duplicates` is the read behind the admin's "renamed" section: species rows that are still
+on the list under a name science has since made a synonym of another row.
+"""
+
+from __future__ import annotations
+
+from django.db.models import Count, Exists, OuterRef
+from django.utils import timezone
+
+from .models import Species, SpeciesSynonym, normalize_species_name
+
+#: FishBase's ``Status`` for a name that is a synonym of a valid species. "misapplied name" and
+#: "ambiguous synonym" are deliberately not here: they don't say which species a name now belongs to.
+FISHBASE_SYNONYM_STATUS = "synonym"
+
+#: FishBase ``TaxonLevel`` values taken. Genus-level and subspecies synonyms are not species names.
+FISHBASE_TAXON_LEVELS = ("Species",)
+
+
+def record(species, name, source, *, renamed_on=None):
+    """Attach *name* as an old name of *species*. Returns the row, and whether it is new.
+
+    Never the species' own name, and never twice (an existing row keeps its date). A name that is also a
+    live species row elsewhere is a rename the site has just learned of, so *renamed_on* is not needed
+    from the caller there: pass ``renamed_on=timezone.localdate()`` when the rename itself is news.
+    """
+    key = normalize_species_name(name)
+    if not key or key == normalize_species_name(species.scientific_name):
+        return None, False
+    row = SpeciesSynonym.objects.filter(species=species, name_normalized=key).first()
+    if row:
+        return row, False
+    return SpeciesSynonym.objects.create(species=species, name=name[:255], source=source, renamed_on=renamed_on), True
+
+
+def synonym_rows(table_rows):
+    """``[(speccode, "Genus species"), ...]`` for the usable rows of FishBase's synonyms table, as dicts."""
+    out = []
+    seen = set()
+    for row in table_rows:
+        if (row.get("Status") or "").strip().lower() != FISHBASE_SYNONYM_STATUS:
+            continue
+        if row.get("TaxonLevel") not in FISHBASE_TAXON_LEVELS or row.get("Misspelling"):
+            continue
+        code = row.get("SpecCode")
+        genus = (row.get("SynGenus") or "").replace("\x00", "").strip()
+        epithet = (row.get("SynSpecies") or "").replace("\x00", "").strip()
+        if not code or not genus or not epithet:
+            continue
+        key = (int(code), normalize_species_name(f"{genus} {epithet}"))
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append((int(code), f"{genus} {epithet}"))
+    return out
+
+
+def import_fishbase_synonyms(rows, source="fishbase", today=None):
+    """Store the ``(speccode, name)`` pairs from :func:`synonym_rows` against the species they name.
+
+    A name some other nominal species row currently carries is a rename the site just found out about, so
+    it gets ``renamed_on=today`` and the live row stays put for an admin to merge (see
+    :func:`renamed_duplicates`). Re-runs touch nothing already stored. Returns ``(added, renamed)``.
+    """
+    today = today or timezone.localdate()
+    by_code = {species.speccode: species for species in Species.objects.filter(source=source, speccode__isnull=False)}
+    live = {}
+    for pk, name in Species.objects.filter(variety="", is_hybrid=False).values_list("pk", "scientific_name"):
+        live.setdefault(normalize_species_name(name), set()).add(pk)
+    added = renamed = 0
+    for code, name in rows:
+        species = by_code.get(code)
+        if species is None:
+            continue
+        others = live.get(normalize_species_name(name), set()) - {species.pk}
+        _, created = record(species, name, "fishbase", renamed_on=today if others else None)
+        if created:
+            added += 1
+            renamed += bool(others)
+    return added, renamed
+
+
+def renamed_duplicates():
+    """Live nominal species whose own scientific name is an old name of a different species, as a queryset
+    annotated with ``lots``; pair each with :func:`current_species`. Candidates for ``merge_species``.
+    """
+    old_name = SpeciesSynonym.objects.filter(name=OuterRef("scientific_name")).exclude(species=OuterRef("pk"))
+    return (
+        Species.objects.filter(variety="", is_hybrid=False)
+        .exclude(scientific_name="")
+        .filter(Exists(old_name))
+        .annotate(lots=Count("lot"))
+        .order_by("scientific_name", "pk")
+    )
+
+
+def current_species(species):
+    """The ``(species, synonym)`` pairs saying what *species*' name is now called, newest rename first."""
+    rows = (
+        SpeciesSynonym.objects.filter(name=species.scientific_name)
+        .exclude(species=species)
+        .select_related("species")
+        .order_by("-renamed_on", "pk")
+    )
+    return [(row.species, row) for row in rows]

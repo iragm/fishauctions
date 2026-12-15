@@ -36,6 +36,7 @@ from django_filters.views import FilterView
 from django_tables2 import SingleTableMixin
 from rest_framework.permissions import BasePermission
 
+from auctions import lot_feedback
 from auctions.client_ip import visitor_coordinates
 from auctions.crawlers import is_crawler
 from auctions.helper_functions import cookie_coordinates
@@ -64,7 +65,7 @@ MILES_TO_KM = 1.60934
 INVOICE_NOTIFICATION_DELAY_SECONDS = 15
 
 # Maximum length for feedback text fields
-FEEDBACK_TEXT_MAX_LENGTH = 500
+FEEDBACK_TEXT_MAX_LENGTH = lot_feedback.FEEDBACK_TEXT_MAX_LENGTH
 
 UNASSIGNED_BIDDER_NUMBER_LABEL = "not assigned"
 

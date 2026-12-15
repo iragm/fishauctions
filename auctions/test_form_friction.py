@@ -490,6 +490,11 @@ class BeaconCsrfTests(StandardTestCase):
         script = (Path(__file__).resolve().parent / "static" / "js" / "unsaved_changes.js").read_text()
         self.assertIn('payload.append("csrfmiddlewaretoken", csrfToken)', script)
 
+    def test_a_file_input_is_checked_before_the_multiple_select_branch(self):
+        """An <input type="file" multiple> has no options, so it must not reach the select branch."""
+        script = (Path(__file__).resolve().parent / "static" / "js" / "unsaved_changes.js").read_text()
+        self.assertLess(script.index('el.type === "file"'), script.index("if (el.multiple)"))
+
 
 class AnonymousRunTests(TestCase):
     """A signed-out person needs a session key, or their run cannot be told from anybody else's."""

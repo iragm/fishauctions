@@ -122,6 +122,9 @@ class MCPEndpointView(View):
             refused = admin.refusal(credential, request)
             if refused:
                 return self.forbidden(refused)
+        elif auth.is_admin_key(credential):
+            # Made for /mcp/admin/ (read-only): it opens nothing else.
+            return self.forbidden(admin.ADMIN_KEY_ONLY_HERE)
         if not auth.within_rate_limit(credential):
             response = _rpc_error(protocol.INTERNAL_ERROR, "Too many requests. Try again later.", status=429)
             response["Retry-After"] = str(RETRY_AFTER_SECONDS)
@@ -136,7 +139,8 @@ class MCPEndpointView(View):
             return _rpc_error(protocol.INVALID_REQUEST, "Batched requests are not supported.", status=400)
 
         # Resolvers run as this credential's user; set only on this endpoint, not via middleware.
-        request.user = credential.user
+        # An ordinary member's reach, whoever it is: only /mcp/admin/ reads with a superuser's.
+        request.user = credential.user if self.admin else auth.ordinary_user(credential.user)
         log_context.set_user(request)  # the middleware saw no user: MCP signs in here, not by session
         request.mcp_credential = credential
         request.assistant_surface = credential.label  # what the auction history says did this

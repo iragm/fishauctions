@@ -5158,3 +5158,276 @@ class UnlistedScientificNameTests(StandardTestCase):
     def test_the_source_says_why(self):
         found, source = suggest_species("Bluefin Krib - Enigmatichromis lucanusi", use_llm=False, record=False)
         self.assertEqual((found, source), ([], "unlisted"))
+
+
+class SpeciesReviewedOnceTests(StandardTestCase):
+    """A lot a person decided isn't asked about again, unless a reader flags its species."""
+
+    def setUp(self):
+        super().setUp()
+        self.user_admin = User.objects.create_superuser("review_admin", "review_admin@example.com", "testpassword")
+        self.tetra = make_species("Hyphessobrycon", "herbertaxelrodi", "Black neon tetra")
+
+    def make_lot(self, name):
+        from auctions.models import Lot
+
+        lot = Lot.objects.create(
+            lot_name=name,
+            auction=self.online_auction,
+            user=self.user,
+            auctiontos_seller=self.online_tos,
+            quantity=1,
+            reserve_price=5,
+            date_end=self.lot.date_end,
+        )
+        Lot.objects.filter(pk=lot.pk).update(species=None)
+        lot.refresh_from_db()
+        return lot
+
+    def test_a_decision_stamps_the_lot_and_the_lists_skip_it(self):
+        from auctions import species_admin
+
+        lot = self.make_lot("Mystery tetra")
+        self.assertIn(lot.pk, species_admin.eligible_lots().values_list("pk", flat=True))
+        species_admin.apply_species(species_admin.eligible_lots(), self.tetra, ["Mystery tetra"], stamp=True)
+        lot.refresh_from_db()
+        self.assertIsNotNone(lot.species_reviewed_on)
+        # Taken off again, it was still decided once.
+        species_admin.move_lots(species_admin.lots_on_species(self.tetra), self.tetra, None)
+        lot.refresh_from_db()
+        self.assertIsNone(lot.species)
+        self.assertNotIn(lot.pk, species_admin.eligible_lots().values_list("pk", flat=True))
+        self.assertNotIn("Mystery tetra", [row["lot_name"] for row in species_admin.gap_rows()])
+
+    def test_an_open_flag_brings_a_reviewed_lot_back(self):
+        from auctions import species_admin
+        from auctions.models import Lot, SpeciesFlag
+
+        lot = self.make_lot("Mystery tetra")
+        Lot.objects.filter(pk=lot.pk).update(species=self.tetra, species_reviewed_on=timezone.now())
+        self.assertFalse(species_admin.unreviewed(Lot.objects.filter(pk=lot.pk)).exists())
+        flag = SpeciesFlag.objects.create(lot=lot, user=self.admin_user, species=self.tetra)
+        self.assertTrue(species_admin.unreviewed(Lot.objects.filter(pk=lot.pk)).exists())
+        SpeciesFlag.objects.filter(pk=flag.pk).update(confirmed_on=timezone.now())
+        self.assertFalse(species_admin.unreviewed(Lot.objects.filter(pk=lot.pk)).exists())
+
+    def test_a_new_lot_with_a_name_a_person_called_not_a_species_is_not_asked_about(self):
+        from auctions import species_admin
+
+        old = self.make_lot("Sponge filter")
+        species_admin.remember_not_a_species(["Sponge filter"], user=self.user_admin)
+        old.refresh_from_db()
+        self.assertIsNotNone(old.species_reviewed_on)
+        new = self.make_lot("SPONGE  filter")
+        self.assertNotIn("SPONGE  filter", [row["lot_name"] for row in species_admin.gap_rows()])
+        eligible = species_admin.eligible_lots()
+        self.assertNotIn("SPONGE  filter", [row["lot_name"] for row in species_admin.name_counts(eligible)])
+        groups = species_admin.review_groups(eligible, include_unmatched=True, min_lots=1)
+        self.assertFalse([group for group in groups if "SPONGE  filter" in group.names])
+        # An explicit ask for the settled rows still lists them.
+        settled = species_admin.gap_rows(verdict="not_a_species_by_a_person")
+        self.assertIn("SPONGE  filter", [row["lot_name"] for row in settled])
+        self.assertEqual(species_admin.settle_remembered(), (0, 1))
+        new.refresh_from_db()
+        self.assertIsNotNone(new.species_reviewed_on)
+
+    def test_a_new_lot_with_a_name_a_person_taught_gets_the_species(self):
+        from auctions import species_admin
+        from auctions.species_matching import remember
+
+        first = self.make_lot("Blackie tetra")
+        species_admin.apply_species(
+            species_admin.eligible_lots(), self.tetra, ["Blackie tetra"], teach=True, stamp=True
+        )
+        first.refresh_from_db()
+        self.assertEqual(first.species, self.tetra)
+        new = self.make_lot("Blackie tetra")
+        self.assertEqual(species_admin.settle_remembered(), (1, 0))
+        new.refresh_from_db()
+        self.assertEqual(new.species, self.tetra)
+        # Applying a taught answer is automatic: nobody looked at this lot.
+        self.assertIsNone(new.species_reviewed_on)
+        self.assertTrue(remember("Blackie tetra", self.tetra, source="user"))
+
+
+class SpeciesNeedsAPersonTests(StandardTestCase):
+    """The gaps page is a queue of names only a person can settle, most lots first, with buttons."""
+
+    def setUp(self):
+        super().setUp()
+        from auctions import species_admin
+
+        self.species_admin = species_admin
+        self.url = reverse("species_gaps")
+        self.superuser = User.objects.create_superuser("queue_admin", "queue_admin@example.com", "testpassword")
+        self.tetra = make_species("Hyphessobrycon", "herbertaxelrodi", "Black neon tetra")
+        self.client.login(username="queue_admin", password="testpassword")
+
+    def make_lots(self, name, count=1, bred=False):
+        from auctions.models import Lot
+
+        made = []
+        for _ in range(count):
+            lot = Lot.objects.create(
+                lot_name=name,
+                auction=self.online_auction,
+                user=self.user,
+                auctiontos_seller=self.online_tos,
+                quantity=1,
+                reserve_price=5,
+                date_end=self.lot.date_end,
+                i_bred_this_fish=bred,
+            )
+            Lot.objects.filter(pk=lot.pk).update(species=None)
+            made.append(lot)
+        return made
+
+    def names(self):
+        return [row["lot_name"] for row in self.species_admin.needs_a_person()]
+
+    def test_most_lots_first_and_settled_names_are_hidden(self):
+        self.make_lots("Plain mystery fish", 2)
+        self.make_lots("Bigger mystery fish", 4)
+        self.make_lots("Sponge filter", 9)
+        self.species_admin.remember_not_a_species(["Sponge filter"], user=self.superuser)
+        names = self.names()
+        self.assertNotIn("Sponge filter", names)
+        self.assertLess(names.index("Bigger mystery fish"), names.index("Plain mystery fish"))
+
+    def test_an_organism_remembered_as_not_a_species_comes_back_with_guesses(self):
+        self.make_lots("Black neon tetra", 3)
+        SpeciesSearchCache.objects.create(search_text="black neon tetra", species=None, source="llm")
+        rows = [row for row in self.species_admin.needs_a_person() if row["lot_name"] == "Black neon tetra"]
+        self.assertEqual(len(rows), 1)
+        self.assertIn("organism", rows[0]["reasons"])
+        self.assertEqual(rows[0]["guesses"][0], self.tetra)
+
+    def test_a_collector_number_comes_back(self):
+        self.make_lots("L128 pleco", 2)
+        SpeciesSearchCache.objects.create(search_text="l128 pleco", species=None, source="user")
+        # Only a person's "no" is settled; but this one reads as an organism.
+        self.assertIn("L128 pleco", self.names())
+
+    def test_a_filter_a_model_called_not_a_species_stays_hidden(self):
+        self.make_lots("Sponge filter", 5)
+        SpeciesSearchCache.objects.create(search_text="sponge filter", species=None, source="llm")
+        self.assertNotIn("Sponge filter", self.names())
+
+    def test_the_page_buttons_assign_and_dismiss(self):
+        self.make_lots("Black neon tetra", 2)
+        self.make_lots("Heater", 1)
+        body = self.client.get(self.url).content.decode()
+        self.assertIn("Assign to best guess", body)
+        self.assertIn("Add a species", body)
+        response = self.client.post(self.url + "assign/", {"lot_name": "Black neon tetra", "species": self.tetra.pk})
+        self.assertEqual(response.status_code, 302)
+        from auctions.models import Lot
+
+        self.assertEqual(Lot.objects.filter(species=self.tetra, lot_name="Black neon tetra").count(), 2)
+        self.assertNotIn("Black neon tetra", self.names())
+        self.client.post(self.url + "not-a-species/", {"lot_name": "Heater"})
+        self.assertNotIn("Heater", self.names())
+        self.assertTrue(SpeciesSearchCache.objects.filter(search_text="heater", species=None, source="user").exists())
+
+    def test_the_buttons_are_for_superusers(self):
+        self.client.logout()
+        self.client.login(username="my_lot", password="testpassword")
+        self.assertEqual(self.client.post(self.url + "not-a-species/", {"lot_name": "x"}).status_code, 302)
+        self.assertFalse(SpeciesSearchCache.objects.filter(search_text="x").exists())
+
+
+class SpeciesReviewFixTests(StandardTestCase):
+    """Who stamps a lot reviewed, what clears the stamp, and what the queue and assign reach."""
+
+    def setUp(self):
+        super().setUp()
+        from auctions import species_admin
+
+        self.species_admin = species_admin
+        self.superuser = User.objects.create_superuser("fix_admin", "fix_admin@example.com", "testpassword")
+        self.tetra = make_species("Hyphessobrycon", "herbertaxelrodi", "Black neon tetra")
+
+    def make_lot(self, name, **extra):
+        from auctions.models import Lot
+
+        lot = Lot.objects.create(
+            lot_name=name,
+            auction=self.online_auction,
+            user=self.user,
+            auctiontos_seller=self.online_tos,
+            quantity=1,
+            reserve_price=5,
+            date_end=self.lot.date_end,
+            **extra,
+        )
+        Lot.objects.filter(pk=lot.pk).update(species=None)
+        lot.refresh_from_db()
+        return lot
+
+    def test_assign_name_reaches_lots_an_earlier_not_a_species_decision_stamped(self):
+        lot = self.make_lot("Mystery tetra")
+        self.species_admin.remember_not_a_species(["Mystery tetra"], user=self.superuser)
+        lot.refresh_from_db()
+        self.assertIsNotNone(lot.species_reviewed_on)
+        before = lot.species_reviewed_on
+        count, _taught = self.species_admin.assign_name("Mystery tetra", self.tetra, user=self.superuser)
+        self.assertEqual(count, 1)
+        lot.refresh_from_db()
+        self.assertEqual(lot.species, self.tetra)
+        self.assertGreater(lot.species_reviewed_on, before)
+
+    def test_the_automatic_pass_never_stamps(self):
+        lot = self.make_lot("Mystery tetra")
+        self.species_admin.apply_species(self.species_admin.eligible_lots(), self.tetra, ["Mystery tetra"])
+        lot.refresh_from_db()
+        self.assertEqual(lot.species, self.tetra)
+        self.assertIsNone(lot.species_reviewed_on)
+
+    def test_a_person_answer_stamps(self):
+        lot = self.make_lot("Mystery tetra")
+        self.species_admin.apply_species(
+            self.species_admin.eligible_lots(), self.tetra, ["Mystery tetra"], teach=True, stamp=True
+        )
+        lot.refresh_from_db()
+        self.assertIsNotNone(lot.species_reviewed_on)
+
+    def test_renaming_a_reviewed_lot_clears_the_stamp(self):
+        lot = self.make_lot("Mystery tetra")
+        self.species_admin.stamp_reviewed([lot.pk])
+        lot.refresh_from_db()
+        self.assertIsNotNone(lot.species_reviewed_on)
+        lot.lot_name = "Something else entirely"
+        lot.save()
+        lot.refresh_from_db()
+        self.assertIsNone(lot.species_reviewed_on)
+
+    def test_saving_without_renaming_keeps_the_stamp(self):
+        lot = self.make_lot("Mystery tetra")
+        self.species_admin.stamp_reviewed([lot.pk])
+        lot.refresh_from_db()
+        lot.description = "now with a description"
+        lot.save()
+        lot.refresh_from_db()
+        self.assertIsNotNone(lot.species_reviewed_on)
+
+    def test_forgetting_a_not_a_species_answer_clears_its_stamps(self):
+        lot = self.make_lot("Sponge filter")
+        self.species_admin.remember_not_a_species(["Sponge filter"], user=self.superuser)
+        lot.refresh_from_db()
+        self.assertIsNotNone(lot.species_reviewed_on)
+        row = SpeciesSearchCache.objects.get(search_text="sponge filter")
+        self.species_admin.forget(row)
+        lot.refresh_from_db()
+        self.assertIsNone(lot.species_reviewed_on)
+
+    def test_the_queue_is_filtered_before_it_is_cut(self):
+        from auctions.species_admin import needs_a_person
+
+        # Many settled names with more lots than the one real question.
+        for index in range(4):
+            for _ in range(3):
+                self.make_lot(f"Settled thing {index}")
+            SpeciesSearchCache.objects.create(search_text=f"settled thing {index}", species=None, source="user")
+        self.make_lot("Never looked up fish")
+        names = [row["lot_name"] for row in needs_a_person(limit=1)]
+        self.assertEqual(names, ["Never looked up fish"])

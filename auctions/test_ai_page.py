@@ -46,6 +46,21 @@ class AIPageTests(StandardTestCase):
     def ask(self, question, conversation="c1"):
         return self.client.post(reverse("ai_ask"), {"q": question, "conversation": conversation})
 
+    def test_the_assistant_gives_a_superuser_no_extra_reach(self):
+        from django.contrib.auth import get_user_model
+
+        get_user_model().objects.filter(pk=self.user.pk).update(is_superuser=True, is_staff=True)
+        seen = []
+
+        def fake_call(request, name, arguments, writes=False):
+            seen.append((request.user.is_superuser, request.user.is_staff))
+            return {"content": [{"type": "text", "text": "ok"}], "isError": False}
+
+        self.provider.replies = [lookup("my_context"), answer("Done.")]
+        with mock.patch("auctions.mcp.tools.call_tool", fake_call):
+            self.ask("who am I?")
+        self.assertEqual(seen, [(False, False)])
+
     def test_the_page_they_came_from_is_what_this_auction_means(self):
         """Asked "mark him paid in this auction" with no page, the model went looking in the club."""
         path = reverse("auction_main", kwargs={"slug": self.online_auction.slug})

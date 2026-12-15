@@ -120,16 +120,22 @@ class UserAPIKeyView(View):
         if not name:
             messages.error(request, "Give the key a name so you can tell it apart later.")
             return redirect(reverse("user_api_keys"))
+        for_admin = request.POST.get("for_admin") == "on" and request.user.is_superuser
         raw_key, prefix, key_hash = UserAPIKey.generate()
-        # Blank means never expires.
+        # Blank means never expires, except for an admin key, which always expires.
         expiry_days = {"30": 30, "90": 90, "365": 365}.get(request.POST.get("expires_in", ""))
+        if for_admin and not expiry_days:
+            messages.error(request, "A key for the admin connection has to expire: pick 30, 90 or 365 days.")
+            return redirect(reverse("user_api_keys"))
         expires_at = timezone.now() + timedelta(days=expiry_days) if expiry_days else None
         UserAPIKey.objects.create(
             user=request.user,
             name=name[:100],
             prefix=prefix,
             key_hash=key_hash,
-            allow_writes=request.POST.get("allow_writes") == "on",
+            # An admin key is a superuser's, and read-only: it can never also write.
+            allow_writes=request.POST.get("allow_writes") == "on" and not for_admin,
+            for_admin=for_admin,
             expires_at=expires_at,
         )
         # In the session, so refreshing doesn't show the secret again.
@@ -142,7 +148,9 @@ class CommandPaletteView(View):
 
     def get(self, request, *args, **kwargs):
         from auctions import command_palette
+        from auctions.mcp.auth import ordinary_user
 
+        request.user = ordinary_user(request.user)  # a site admin has no more reach here than any member
         q = request.GET.get("q", "")
         path = request.GET.get("path", "")
         groups = command_palette.with_ask_ai(command_palette.search(request, q, path=path), q, request.user, path)
@@ -227,10 +235,12 @@ class CommandPaletteAssistView(CommandPaletteAssistBase):
 
     def post(self, request, *args, **kwargs):
         from auctions import palette_assist
+        from auctions.mcp.auth import ordinary_user
 
         throttled = self.throttled_response(request)
         if throttled:
             return throttled
+        request.user = ordinary_user(request.user)  # a site admin has no more reach here than any member
         data = self.load_json(request)
         query = data.get("q", "")
         context = data.get("context")
@@ -276,10 +286,12 @@ class CommandPaletteExecuteView(CommandPaletteAssistBase):
 
     def post(self, request, *args, **kwargs):
         from auctions import palette_assist
+        from auctions.mcp.auth import ordinary_user
 
         throttled = self.throttled_response(request)
         if throttled:
             return throttled
+        request.user = ordinary_user(request.user)  # a site admin has no more reach here than any member
         data = self.load_json(request)
         response = palette_assist.execute(
             request, data.get("action", ""), data.get("params"), data.get("path", ""), data.get("box") is True
@@ -292,7 +304,9 @@ class CommandPaletteCancelView(View):
 
     def post(self, request, *args, **kwargs):
         from auctions import palette_assist, palette_routes
+        from auctions.mcp.auth import ordinary_user
 
+        request.user = ordinary_user(request.user)
         try:
             data = json.loads((request.body or b"").decode("utf-8") or "{}")
         except (ValueError, UnicodeDecodeError):

@@ -23,6 +23,7 @@ from rest_framework.authentication import SessionAuthentication, TokenAuthentica
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.views import APIView
 
+from auctions import blockers
 from auctions.forms import (
     QUICK_ADD_LOT_FIELDS,
     LotFormSetHelper,
@@ -47,6 +48,7 @@ from auctions.services import (
     existing_tos_for_club_member,
     lot_add_block,
     recalculate_seller_invoice,
+    same_name_hint,
     save_new_lot,
 )
 from auctions.species_matching import record_choice as record_species_choice
@@ -98,10 +100,15 @@ class BulkAddLots(LoginRequiredMixin, AuctionViewMixin, TemplateView):
             new_lot_count = 0
             # Each saved lot's form: what the row had before, and what the page offered it.
             forms_by_lot = {id(form.instance): form for form in lot_formset.forms}
+            hints = []
             for lot in lots:
                 lot_is_new = not lot.pk
                 if lot_is_new:
                     new_lot_count += 1
+                    # Before the save, so the lot isn't its own duplicate. A hint, never a block.
+                    hint = same_name_hint(self.auction, self.tos, lot.lot_name)
+                    if hint and hint not in hints:
+                        hints.append(hint)
                     # save_new_lot is shared with the palette's add_lot action.
                     save_new_lot(lot, auction=self.auction, tos=self.tos, added_by=self.request.user)
                 else:
@@ -128,6 +135,8 @@ class BulkAddLots(LoginRequiredMixin, AuctionViewMixin, TemplateView):
                     user=self.request.user,
                 )
                 messages.success(self.request, f"Updated lots for {self.tos.name}")
+                for hint in hints[:3]:
+                    messages.info(self.request, hint)
                 recalculate_seller_invoice(self.auction, self.tos)
             # Saving labels doesn't navigate, so go somewhere and then download.
             if "print" in str(self.request.GET.get("type", "")):
@@ -178,6 +187,7 @@ class BulkAddLots(LoginRequiredMixin, AuctionViewMixin, TemplateView):
         block = lot_add_block(self.auction, self.tos, self.is_admin)
         if block:
             code, message = block
+            blockers.refusing_because(request, code, message, self.auction.title, str(self.auction))
             messages.error(request, message)
             if code == LOT_ADD_BLOCK_NO_TOS:
                 return redirect(
@@ -293,6 +303,7 @@ class BulkAddLotsAuto(LoginRequiredMixin, AuctionViewMixin, TemplateView):
         block = lot_add_block(self.auction, self.tos, self.is_admin)
         if block:
             code, message = block
+            blockers.refusing_because(request, code, message, self.auction.title, str(self.auction))
             messages.error(request, message)
             if code == LOT_ADD_BLOCK_NO_TOS:
                 return redirect(

@@ -554,6 +554,17 @@ def main_site_url(path: str) -> str:
     return f"{scheme}://{site_domain()}{path}"
 
 
+def canonical_main_url(request, path: str | None = None) -> str:
+    """The one address a page of this site should be indexed under: https, on ``SITE_DOMAIN`` (never
+    ``www``, never a club's host), without the query string. ``path`` is the page's own path, as
+    ``reverse`` gave it on this request; it defaults to the request's. On a club host that path is
+    under ``/a/``, and the address drops the prefix."""
+    path = request.path if path is None else path.split("?")[0]
+    if getattr(request, "club_site", None) and (path == "/a" or path.startswith("/a/")):
+        path = path[2:] or "/"
+    return main_site_url(path)
+
+
 def _embed_allowed(src: str) -> bool:
     parts = urlsplit(src or "")
     return parts.scheme == "https" and (parts.hostname or "") in EMBED_HOSTS
@@ -578,7 +589,7 @@ def clean_body(html: str | None) -> str:
         sizes = [f"{name}:{tag[name]}px" for name in names if str(tag.get(name, "")).strip().isdigit()]
         if sizes:
             tag["style"] = ";".join([*sizes, tag.get("style", "")]).strip(";")
-    cleaned = sanitize_summernote_html(str(soup), allowed_tags=SITE_TAGS, keep_ids=True)
+    cleaned = sanitize_summernote_html(str(soup), allowed_tags=SITE_TAGS, keep_ids=True, bootstrap_classes=True)
     soup = BeautifulSoup(cleaned, "html.parser")
     for tag in soup.find_all("iframe"):
         if not _embed_allowed(tag.get("src", "")):
@@ -760,7 +771,9 @@ def save_post(site, *, post=None, title: str, body: str, published_on, slug: str
 
 
 def sponsors(club):
-    """Donors the club thanks on its website: opted in, and given within the last ``SPONSOR_DAYS``."""
+    """Donors the club thanks on its website: ``show_on_site`` ticked, and given within the last
+    ``SPONSOR_DAYS``. The embed on somebody else's site also needs ``Club.donation_sponsors_embed``.
+    """
     import datetime
 
     from django.utils import timezone

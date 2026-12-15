@@ -7,13 +7,15 @@ import re
 from unittest.mock import patch
 
 from django.conf import settings
+from django.contrib.auth.models import User
 from django.contrib.staticfiles.storage import staticfiles_storage
 from django.test import RequestFactory, SimpleTestCase
+from django.urls import reverse
 from django.utils import timezone
 
 from auctions import palette_actions
 from auctions.mcp import icons, prompts, protocol, resources, tools
-from auctions.models import UserAPIKey, UserData
+from auctions.models import Club, Lot, UserAPIKey, UserData
 from auctions.test_support import isolated_cache
 from auctions.tests import StandardTestCase
 
@@ -127,7 +129,6 @@ class RegistryConformance(SimpleTestCase):
                 "retract_announcement",
                 "send_membership_card",
                 "resend_member_card",
-                "contact_donation_vendor",
                 "add_club_event",
                 "update_club_event",
                 "request_volunteers",
@@ -558,7 +559,8 @@ class EndpointTests(StandardTestCase):
         # No logging, sampling or elicitation: those need the server to speak first. See
         # docs/mcp_next.md.
         self.assertEqual(set(result["capabilities"]), {"tools", "resources", "prompts", "completions"})
-        self.assertTrue(result["serverInfo"]["name"])
+        self.assertEqual(result["serverInfo"]["name"], settings.SITE_DOMAIN)
+        self.assertEqual(result["serverInfo"]["title"], settings.SITE_DOMAIN)
         self.assertTrue(result["instructions"].strip())
         self.assertTrue(result["serverInfo"]["icons"])
         self.assertTrue(result["serverInfo"]["websiteUrl"].startswith("https://"))
@@ -688,6 +690,146 @@ class EndpointTests(StandardTestCase):
             )
         )
         self.assertFalse(result["isError"], result["content"][0]["text"])
+
+
+@isolated_cache("mcp-ordinary")
+class SuperuserIsOrdinaryHereTests(StandardTestCase):
+    """On ``/mcp/`` and the palette a superuser or staff user reaches what any member with the same roles
+    reaches: the two flags read False for the request and can't be saved back."""
+
+    url = "/mcp/"
+
+    @classmethod
+    def setUpTestData(cls):
+        super().setUpTestData()
+        cls.boss = User.objects.create_superuser("boss_of_the_site", "boss@example.invalid", "testpassword")
+        cls.boss_key, prefix, key_hash = UserAPIKey.generate()
+        UserAPIKey.objects.create(user=cls.boss, name="boss", prefix=prefix, key_hash=key_hash, allow_writes=True)
+
+    def setUp(self):
+        super().setUp()
+        UserData.objects.update(use_llm_search=True)
+
+    def call(self, name, arguments=None):
+        body = {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {"name": name, "arguments": arguments or {}},
+        }
+        response = self.client.post(
+            self.url,
+            data=json.dumps(body),
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {self.boss_key}",
+            HTTP_MCP_PROTOCOL_VERSION=protocol.LATEST_PROTOCOL_VERSION,
+        )
+        self.assertEqual(response.status_code, 200, response.content)
+        return json.loads(response.content)["result"]
+
+    def test_the_auction_is_not_theirs_to_run(self):
+        self.assertTrue(self.online_auction.permission_check(self.boss))  # the web page says yes
+        result = self.call("list_people", {"auction": self.online_auction.slug})
+        self.assertTrue(result["isError"], result["content"][0]["text"])
+
+    def test_another_persons_lot_cannot_be_removed(self):
+        result = self.call("remove_lot", {"lot": self.lot.lot_number_display, "auction": self.online_auction.slug})
+        self.assertTrue(result["isError"], result["content"][0]["text"])
+        self.assertTrue(Lot.objects.filter(pk=self.lot.pk, is_deleted=False).exists())
+
+    def test_every_club_at_once_is_for_the_admin_endpoint_only(self):
+        Club.objects.create(name="Elsewhere Aquarists", abbreviation="EA")
+        result = self.call("club_history", {"all_clubs": True})
+        self.assertNotIn("Elsewhere", result["content"][0]["text"])
+        self.assertNotIn("every club", result["content"][0]["text"])
+
+    def test_the_flags_read_false_and_never_reach_the_database(self):
+        from auctions.mcp.auth import ordinary_user
+
+        boss = User.objects.get(pk=self.boss.pk)
+        boss.is_staff = True
+        boss.save()
+        ordinary = ordinary_user(boss)
+        self.assertFalse(ordinary.is_superuser or ordinary.is_staff)
+        self.assertFalse(ordinary.has_perm("auctions.change_lot"))
+        ordinary.first_name = "Renamed"
+        ordinary.save()
+        ordinary.refresh_from_db()
+        self.assertFalse(ordinary.is_superuser or ordinary.is_staff)
+        stored = User.objects.get(pk=self.boss.pk)
+        self.assertEqual(stored.first_name, "Renamed")
+        self.assertTrue(stored.is_superuser and stored.is_staff)
+        # The credential's own user was never touched.
+        self.assertTrue(boss.is_superuser)
+
+    def test_an_ordinary_member_is_passed_through_untouched(self):
+        from auctions.mcp.auth import ordinary_user
+
+        self.assertIs(ordinary_user(self.user), self.user)
+
+    def test_the_palette_runs_its_tools_the_same_way(self):
+        self.client.force_login(self.boss)
+        captured = {}
+
+        def spy(request, *args, **kwargs):
+            captured["user"] = request.user
+            return {"kind": "error", "message": "spied"}
+
+        with patch("auctions.palette_assist.assist", spy):
+            self.client.post(
+                reverse("command_palette_assist"),
+                data=json.dumps({"q": "x", "stream": False}),
+                content_type="application/json",
+            )
+        self.assertFalse(captured["user"].is_superuser)
+
+
+class AuctionNotFoundOffersNeighboursTests(StandardTestCase):
+    """A wrong auction name answers with the auctions the caller can see that look closest."""
+
+    def run_as(self, user, name, params):
+        request = RequestFactory().get("/mcp/")
+        request.user = user
+        return palette_actions.run_action(request, name, params)
+
+    def test_a_near_miss_lists_the_closest_auctions_with_their_slugs(self):
+        result = self.run_as(self.admin_user, "describe_auction", {"auction": "This auction is onlin3 sale"})
+        self.assertIn("couldn't find an auction", result["error"])
+        self.assertIn("Closest:", result["error"])
+        self.assertIn(f"(slug: {self.online_auction.slug})", result["error"])
+
+    def test_nothing_alike_still_offers_recent_auctions(self):
+        result = self.run_as(self.admin_user, "describe_auction", {"auction": "qqqzzz"})
+        self.assertIn("Recent auctions you can see:", result["error"])
+        self.assertIn(f"(slug: {self.online_auction.slug})", result["error"])
+        self.assertLessEqual(result["error"].count("(slug:"), 5)
+
+    def test_only_what_the_caller_can_see_is_offered(self):
+        from auctions.models import Auction
+
+        hidden = Auction.objects.create(
+            created_by=self.user,
+            title="Hidden Zebra Sale",
+            promote_this_auction=False,
+            is_online=True,
+            date_start=timezone.now() + datetime.timedelta(days=3),
+            date_end=timezone.now() + datetime.timedelta(days=5),
+        )
+        result = self.run_as(self.user_with_no_lots, "describe_auction", {"auction": "Hidden Zebra"})
+        self.assertNotIn(hidden.slug, result["error"])
+
+
+class FindInvoiceForAnUnknownNumberTests(StandardTestCase):
+    def test_a_bidder_number_matching_no_one_is_a_plain_answer(self):
+        request = RequestFactory().get("/mcp/")
+        request.user = self.admin_user
+        for person in ("0", 0, "99999"):
+            result = palette_actions.run_action(
+                request, "find_invoice", {"auction": self.online_auction.slug, "person": person}
+            )
+            self.assertIn("error", result)
+            self.assertIn("no one with that bidder number", result["error"], result)  # an answer, not a crash
+            self.assertNotIn("Something went wrong", result["error"])
 
 
 @isolated_cache("mcp-oauth")
@@ -823,6 +965,11 @@ class DiscoveryDocumentTests(StandardTestCase):
         self.assertTrue(document["resource"].endswith("/mcp"))
         self.assertTrue(document["authorization_servers"])
 
+    def test_the_server_is_named_for_the_site_not_a_generic_label(self):
+        document = self.metadata("/.well-known/oauth-protected-resource/mcp")
+        self.assertEqual(document["resource_name"], settings.SITE_DOMAIN)
+        self.assertNotIn("MCP endpoint", json.dumps(document))
+
     def test_cimd_is_advertised_in_the_two_places_claude_reads(self):
         document = self.metadata("/.well-known/oauth-authorization-server")
         self.assertIs(document["client_id_metadata_document_supported"], True)
@@ -939,7 +1086,7 @@ class ConnectPageTests(StandardTestCase):
 
     def test_signed_out_the_steps_show_but_not_the_key_form(self):
         body = self.client.get(self.url, follow=True).content.decode()
-        self.assertIn("Add a custom connector", body)
+        self.assertIn("https://claude.ai/plugins", body)
         self.assertNotIn("Create key", body)
         self.client.post(self.url, {"name": "anonymous"})
         self.assertFalse(UserAPIKey.objects.filter(name="anonymous").exists())
@@ -953,8 +1100,9 @@ class ConnectPageTests(StandardTestCase):
         body = response.content.decode()
         # The address for Claude, and ChatGPT's official app.
         self.assertIn("/mcp", body)
-        self.assertIn("Add a custom connector", body)
+        self.assertIn("https://claude.ai/plugins", body)
         self.assertIn("chatgpt.com/plugins/", body)
+        self.assertNotIn("customize-connectors", body)
         self.assertIn("Create key", body)
 
     def test_creating_a_key_shows_it_exactly_once(self):

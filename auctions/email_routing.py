@@ -1,4 +1,3 @@
-import re
 from email.utils import formataddr
 from urllib.parse import urlsplit
 
@@ -58,29 +57,6 @@ def _is_on_routing_domain(address):
     return bool(domain) and address.rsplit("@", 1)[-1].strip().lower() == domain
 
 
-#: ``<club-slug>-donations-<10 digits>``. The slug is for readability; the digits identify the
-#: vendor, so a club rename doesn't strand replies in flight.
-DONATION_ALIAS_RE = re.compile(r"^(?P<club_slug>.+)-donations-(?P<key>\d{10})$")
-
-
-def resolve_donation_alias(local_part):
-    """``{"vendor": <DonationVendor>}`` for a donation reply address, else None.
-
-    None for a well-formed address whose vendor is gone, whose club turned donation tracking off, or
-    whose club isn't sending donation mail from here -- all of which mean "drop it silently".
-    """
-    match = DONATION_ALIAS_RE.match(local_part or "")
-    if not match:
-        return None
-    DonationVendor = apps.get_model("auctions", "DonationVendor")
-    vendor = (
-        DonationVendor.objects.filter(routing_key=match.group("key"), is_deleted=False).select_related("club").first()
-    )
-    if not vendor or not vendor.club.sends_donation_email:
-        return None
-    return {"vendor": vendor}
-
-
 def resolve_routing_info(local_part):
     """Forwarding info for an alias local-part, or None ("drop this message").
 
@@ -91,12 +67,11 @@ def resolve_routing_info(local_part):
       agent address is itself on this domain
     - ``<club-slug>-auctions`` -> oldest non-admin auction manager, then admin, then site admin
     - ``<club-slug>-contact`` -> oldest non-admin membership manager, then admin, else drop
-    - ``<club-slug>-donations-<10 digits>`` -> the club's donation contact, or nobody
+    - ``<club-slug>-donations-<anything>`` -> the same as ``<club-slug>-contact``: the per-vendor reply
+      addresses of old donation emails, whose key is no longer stored, so a reply is forwarded as plain mail
     - ``<auction-slug>`` -> the club's auction manager, else the auction creator
 
-    Returns ``{"recipient": ..., "display_name": ...}``. Donation aliases add ``"kind"`` and
-    ``"vendor_key"``, and are the one case where ``recipient`` may be empty: the message still has to be
-    posted to ``/api/v1/email-routing/donation/`` to be recorded.
+    Returns ``{"recipient": ..., "display_name": ...}``.
     """
     local_part = (local_part or "").strip().lower()
     if not local_part:
@@ -139,18 +114,14 @@ def resolve_routing_info(local_part):
             return None
         return {"recipient": routing_email, "display_name": club.name}
 
-    donation = resolve_donation_alias(local_part)
-    if donation:
-        vendor = donation["vendor"]
-        # Unlike every other alias, a donation address is worth answering with nowhere to forward
-        # to: the reply's value is the record kept against the vendor. Clubs are steered towards
-        # exactly this setup on the settings page.
-        return {
-            "recipient": vendor.club.donation_routing_email or "",
-            "display_name": vendor.club.name,
-            "kind": "donation",
-            "vendor_key": vendor.routing_key,
-        }
+    marker = "-donations-"
+    position = local_part.find(marker)
+    while position > 0:
+        club = Club.objects.filter(slug=local_part[:position]).first()
+        if club:
+            routing_email = club.contact_routing_email
+            return {"recipient": routing_email, "display_name": club.name} if routing_email else None
+        position = local_part.find(marker, position + 1)
 
     auction = Auction.objects.filter(slug=local_part, is_deleted=False).select_related("created_by", "club").first()
     if auction:

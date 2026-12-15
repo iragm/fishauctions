@@ -88,6 +88,7 @@ urlpatterns = [
     # Ahead of allauth's own two, at the same paths and names: see auctions/login_code.py.
     path("login/code/", login_code.request_login_code, name="account_request_login_code"),
     path("login/code/confirm/", login_code.confirm_login_code, name="account_confirm_login_code"),
+    path("login/code/link/<str:token>/", login_code.code_link, name="account_login_code_link"),
     path("", include("allauth.urls")),
     # path("__debug__/", include(debug_toolbar.urls)),
 ]

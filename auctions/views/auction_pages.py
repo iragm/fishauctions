@@ -66,6 +66,8 @@ from auctions.services import (
     link_auction_to_club,
     missing_contact_info,
     paid_club_for,
+    promoting_makes_it_the_clubs_current_auction,
+    promotion_problem,
     readable_list,
     switch_to_club_managed,
 )
@@ -817,6 +819,25 @@ class AuctionPageAction(LoginRequiredMixin, AuctionViewMixin, View):
                 request.user, self.auction.club, "permission_manage_auctions"
             ):
                 raise PermissionDenied()
+        elif action == "promote":
+            # The rules page's "promote this auction" setting, with its checks (services.promotion_problem).
+            self.require_auction_admin()
+            problem = promotion_problem(self.auction)
+            if problem:
+                messages.error(request, problem)
+            elif not self.auction.promote_this_auction:
+                self.auction.promote_this_auction = True
+                self.auction.save(update_fields=["promote_this_auction"])
+                self.auction.create_history(
+                    "RULES",
+                    action="Edited promote this auction",
+                    user=request.user,
+                    changed_fields={"promote_this_auction": {"from": False, "to": True}},
+                )
+                if promoting_makes_it_the_clubs_current_auction(self.auction, False):
+                    messages.info(request, f"This is now the current auction for {self.auction.club.name}.")
+                else:
+                    messages.success(request, "This auction is now promoted.")
         elif action == "link_club":
             # Only a club the banner offered this person; the same rule decides both.
             club = next(

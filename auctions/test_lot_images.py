@@ -751,3 +751,34 @@ class AdminUserSignupsJSONTests(TestCase):
         self.client.force_login(regular_user)
         response = self.client.get(reverse("admin_user_signups_json"))
         self.assertNotEqual(response.status_code, 200)
+
+
+class ImageUploadFormTests(TestCase):
+    """What the add and edit image forms do with a file that is picked, ticked off, or missing."""
+
+    def _upload(self):
+        from django.core.files.uploadedfile import SimpleUploadedFile
+
+        return SimpleUploadedFile("photo.png", b"not decoded here", content_type="image/png")
+
+    def test_a_new_file_wins_over_the_clear_box(self):
+        from auctions.forms import NewFileWinsInput
+
+        upload = self._upload()
+        widget = NewFileWinsInput()
+        value = widget.value_from_datadict({"image-clear": "on"}, {"image": upload}, "image")
+        self.assertIs(value, upload)
+
+    def test_clear_alone_still_clears(self):
+        from auctions.forms import NewFileWinsInput
+
+        widget = NewFileWinsInput()
+        self.assertIs(widget.value_from_datadict({"image-clear": "on"}, {}, "image"), False)
+
+    def test_nothing_reaching_the_server_says_so_once(self):
+        from auctions.forms import CreateImageForm
+
+        form = CreateImageForm(data={"image_source": "RANDOM"})
+        self.assertFalse(form.is_valid())
+        self.assertEqual(form.errors["image"], ["No photo reached us. Pick the photo again, or paste a link to one."])
+        self.assertNotIn("url", form.errors)

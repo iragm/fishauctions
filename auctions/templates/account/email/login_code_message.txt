@@ -1,0 +1,8 @@
+{% extends "account/email/base_message.txt" %}
+{% block content %}{% if link %}Sign in: {{ link }}
+
+Or enter this code in your open browser window:{% else %}Your sign-in code is below. Enter it in your open browser window.{% endif %}
+
+{{ code }}
+
+If you didn't try to sign in, you can ignore this email.{% endblock content %}

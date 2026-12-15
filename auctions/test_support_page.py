@@ -11,6 +11,7 @@ halves: the address stays hidden, and there is still a way to reach somebody.
 from pathlib import Path
 
 from django.conf import settings
+from django.contrib.auth.models import User
 from django.core import mail as django_mail
 from django.test import TestCase, override_settings
 from django.urls import reverse
@@ -142,24 +143,32 @@ class SupportFormDeliveryTests(TestCase):
         self.url = reverse("support")
         self.body = {"name": "Ada", "email": "ada@example.com", "message": "How do I join an auction?"}
 
-    def test_a_signed_out_visitor_can_send_a_message(self):
-        response = self.client.post(self.url, self.body, follow=True)
-        self.assertEqual(response.status_code, 200)
+    def test_a_signed_out_visitor_is_queued_and_not_emailed(self):
         from post_office.models import Email
 
+        from auctions.models import ContactMessage
+
+        response = self.client.post(self.url, self.body, follow=True)
+        self.assertContains(response, "your message is on its way")
+        self.assertFalse(Email.objects.filter(to=[settings.ADMINS[0][1]]).exists(), "a stranger's text was emailed")
+        queued = ContactMessage.objects.get()
+        self.assertEqual((queued.name, queued.email), ("Ada", "ada@example.com"))
+        self.assertIn("How do I join an auction?", queued.message)
+        self.assertFalse(queued.handled)
+
+    def test_a_signed_in_member_is_still_emailed_with_the_reply_to(self):
+        from post_office.models import Email
+
+        from auctions.models import ContactMessage
+
+        member = User.objects.create_user("writer", "writer@example.com", "pw")
+        self.client.force_login(member)
+        self.client.post(self.url, {"message": "How do I join an auction?"})
         sent = Email.objects.filter(to=[settings.ADMINS[0][1]]).first()
         self.assertIsNotNone(sent, "the message never reached the site owner")
         self.assertIn("How do I join an auction?", sent.message)
-        self.assertIn("Ada", sent.subject)
-
-    def test_the_reply_goes_back_to_whoever_wrote_in(self):
-        # Reply-To, not From: the From is the site's routed sender and a visitor's address there
-        # would fail SPF.
-        self.client.post(self.url, self.body)
-        from post_office.models import Email
-
-        sent = Email.objects.filter(to=[settings.ADMINS[0][1]]).first()
-        self.assertEqual(sent.headers.get("Reply-To"), "ada@example.com")
+        self.assertEqual(sent.headers.get("Reply-To"), "writer@example.com")
+        self.assertFalse(ContactMessage.objects.exists())
 
     def test_an_incomplete_message_is_not_sent(self):
         from post_office.models import Email
@@ -195,13 +204,12 @@ class SupportFormDeliveryTests(TestCase):
         """The floor under reCAPTCHA: a site with no keys has no captcha, and a solved one is not a promise
         about the next thousand messages.
         """
-        from post_office.models import Email
-
+        from auctions.models import ContactMessage
         from auctions.views import SupportView
 
         for _ in range(SupportView.MESSAGES_PER_HOUR + 3):
             self.client.post(self.url, self.body)
-        self.assertEqual(Email.objects.filter(to=[settings.ADMINS[0][1]]).count(), SupportView.MESSAGES_PER_HOUR)
+        self.assertEqual(ContactMessage.objects.count(), SupportView.MESSAGES_PER_HOUR)
 
     def test_a_filled_honeypot_looks_sent_but_sends_nothing(self):
         from post_office.models import Email
@@ -220,6 +228,9 @@ class SupportFormDeliveryTests(TestCase):
             response = self.client.post(self.url, {**self.body, "email": email}, follow=True)
             self.assertContains(response, "your message is on its way")
         self.assertFalse(Email.objects.filter(to=[settings.ADMINS[0][1]]).exists())
+        from auctions.models import ContactMessage
+
+        self.assertFalse(ContactMessage.objects.exists(), "a blocked domain was queued")
 
     def test_a_blocked_sender_looks_sent_but_sends_nothing(self):
         from post_office.models import Email
@@ -230,17 +241,19 @@ class SupportFormDeliveryTests(TestCase):
         response = self.client.post(self.url, {**self.body, "email": "PEST@example.ORG"}, follow=True)
         self.assertContains(response, "your message is on its way")
         self.assertFalse(Email.objects.filter(to=[settings.ADMINS[0][1]]).exists())
+        from auctions.models import ContactMessage
+
+        self.assertFalse(ContactMessage.objects.exists())
         self.client.post(self.url, {**self.body, "email": "other@example.org"})
-        self.assertTrue(Email.objects.filter(to=[settings.ADMINS[0][1]]).exists())
+        self.assertTrue(ContactMessage.objects.filter(email="other@example.org").exists())
 
     def test_a_lookalike_domain_is_not_blocked(self):
-        from post_office.models import Email
 
-        from auctions.models import BlockedEmailDomain
+        from auctions.models import BlockedEmailDomain, ContactMessage
 
         BlockedEmailDomain.objects.create(domain="spam.example")
         self.client.post(self.url, {**self.body, "email": "bob@notspam.example"})
-        self.assertTrue(Email.objects.filter(to=[settings.ADMINS[0][1]]).exists())
+        self.assertTrue(ContactMessage.objects.exists())
 
     def test_the_admin_rejects_something_that_is_not_a_domain(self):
         from django.core.exceptions import ValidationError

@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from django.apps import apps
+from django.contrib.auth import get_user_model
 from django.core.cache import cache
 from django.db.models import Q
 from django.utils import timezone
@@ -101,6 +102,61 @@ class Credential:
 STRUCTURED_CONTENT_CLIENTS = ("chatgpt.com",)
 
 
+#: The columns that make somebody a site administrator. An agent never acts with them.
+SITE_POWER_FIELDS = ("is_superuser", "is_staff")
+
+
+def ordinary_user(user):
+    """The same person as an ordinary member: ``is_superuser`` and ``is_staff`` read False, for this request only.
+
+    Tools reuse the web pages' permission checks, and those say yes to a superuser everywhere. An
+    assistant acting for the site's owner on ``/mcp/`` or the palette gets the same reach as anyone else
+    with the same club and auction roles; ``/mcp/admin/`` is the one place that reads with more.
+
+    It is a fresh instance, never the credential's own, with the two flags overridden and the ways
+    back to the database closed: ``save`` leaves the columns out, ``refresh_from_db`` puts the override
+    back, and ``has_perm``/``has_perms``/``has_module_perms`` answer no, because Django's own
+    permission backends would otherwise still grant a staff user what their groups say.
+    """
+    if not getattr(user, "is_authenticated", False) or getattr(user, "pk", None) is None:
+        return user
+    if not any(getattr(user, field, False) for field in SITE_POWER_FIELDS):
+        return user
+    fresh = get_user_model()._default_manager.select_related("userdata").get(pk=user.pk)
+
+    def clamp():
+        for field in SITE_POWER_FIELDS:
+            setattr(fresh, field, False)
+
+    clamp()
+    original_save = fresh.save
+    original_refresh = fresh.refresh_from_db
+
+    def save(*args, **kwargs):
+        update_fields = kwargs.get("update_fields")
+        if update_fields is None:
+            update_fields = [f.name for f in fresh._meta.concrete_fields if not f.primary_key]
+        kwargs["update_fields"] = [f for f in update_fields if f not in SITE_POWER_FIELDS]
+        if not kwargs["update_fields"]:
+            return None
+        return original_save(*args, **kwargs)
+
+    def refresh_from_db(*args, **kwargs):
+        result = original_refresh(*args, **kwargs)
+        clamp()
+        return result
+
+    fresh.save = save
+    fresh.refresh_from_db = refresh_from_db
+    fresh.has_perm = lambda *args, **kwargs: False
+    fresh.has_perms = lambda *args, **kwargs: False
+    fresh.has_module_perms = lambda *args, **kwargs: False
+    fresh.get_all_permissions = lambda *args, **kwargs: set()
+    fresh.get_user_permissions = lambda *args, **kwargs: set()
+    fresh.get_group_permissions = lambda *args, **kwargs: set()
+    return fresh
+
+
 def reads_structured_content(credential: Credential | None) -> bool:
     """Whether this credential's client is one of :data:`STRUCTURED_CONTENT_CLIENTS`, by the OAuth
     application's CIMD ``client_id`` URL (which nobody else can claim), never by a self-chosen name."""
@@ -186,6 +242,11 @@ def minted_for_admin(credential: Credential) -> bool:
     return any(is_admin_path(path) for path in resource_paths(credential))
 
 
+def is_admin_key(credential: Credential) -> bool:
+    """Whether this credential is a ``UserAPIKey`` made for ``/mcp/admin/``."""
+    return credential.kind == "key" and bool(getattr(credential.token, "for_admin", False))
+
+
 def _from_oauth(request) -> Credential | Refusal | None:
     """An OAuth 2.1 access token issued by this site's authorization server."""
     if not oauth_enabled():
@@ -223,7 +284,8 @@ def _from_api_key(request) -> Credential | Refusal | None:
     if not key.user.is_active:
         return Refusal(INACTIVE_MESSAGE)
     _touch(key)
-    return Credential(user=key.user, writes=key.allow_writes, kind="key", token=key)
+    # An admin key reads on /mcp/admin/ and nowhere else, exactly like an admin OAuth token.
+    return Credential(user=key.user, writes=key.allow_writes and not key.for_admin, kind="key", token=key)
 
 
 def _touch(key) -> None:
@@ -331,6 +393,11 @@ def _for_admin(resource) -> bool:
     return any(is_admin_path(urlsplit(str(uri)).path) for uri in resource or [])
 
 
+#: A connection whose live refresh token is older than this has not refreshed lately, so it is not doing
+#: anything: a client that reconnected leaves its old grant behind, and that one is not a duplicate.
+IN_USE_DAYS = 7
+
+
 def connected_apps(user) -> list[dict]:
     """What ``user`` has signed in from, one row per application and endpoint, newest first.
 
@@ -338,7 +405,7 @@ def connected_apps(user) -> list[dict]:
     a refresh token family: rotation adds a row to the family and revokes the one before, so one
     connection holds one live refresh token however often it refreshes. Access tokens last an hour;
     one that has run out says nothing, because the next call refreshes it. ``live`` is a connection
-    that can still refresh (or an access token still good), and ``connections`` counts those. The
+    that can still refresh (or an access token still good), and ``connections`` counts those, and ``in_use`` the ones that refreshed within :data:`IN_USE_DAYS`. The
     admin endpoint is its own row: a connector to ``/mcp/admin/`` beside one to ``/mcp/`` is two
     connectors, not one twice. ``connected`` is the newest token, so roughly the last time it was used.
     """
@@ -349,6 +416,7 @@ def connected_apps(user) -> list[dict]:
 
     now = timezone.now()
     refresh_cutoff = now - datetime.timedelta(seconds=oauth2_settings.REFRESH_TOKEN_EXPIRE_SECONDS or 0)
+    in_use_cutoff = now - datetime.timedelta(days=IN_USE_DAYS)
     rows = {}
 
     def row_for(token):
@@ -363,6 +431,7 @@ def connected_apps(user) -> list[dict]:
                 "live": False,
                 "writes": False,
                 "connections": set(),
+                "in_use": set(),
                 "scope_from": None,
             },
         )
@@ -386,8 +455,11 @@ def connected_apps(user) -> list[dict]:
         if not oauth2_settings.REFRESH_TOKEN_EXPIRE_SECONDS or token.created > refresh_cutoff:
             row["live"] = True
             row["connections"].add(token.token_family or token.pk)
+            if token.created > in_use_cutoff:
+                row["in_use"].add(token.token_family or token.pk)
     for row in rows.values():
         row["connections"] = len(row["connections"])
+        row["in_use"] = len(row["in_use"])
         del row["scope_from"]
     return sorted(rows.values(), key=lambda row: row["connected"], reverse=True)
 

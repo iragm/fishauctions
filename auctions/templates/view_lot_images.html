@@ -15,7 +15,7 @@
     webpush.js dereferences the subscribe button on load, so only load it when the button is
     actually rendered -- app users and the app's own WebView never get the button.
     {% endcomment %}
-    {% if push_notifications_possible and can_subscribe_to_webpush %}{% webpush_header %}{% endif %}
+    {% if push_notifications_possible and can_subscribe_to_webpush %}{% include "webpush_guarded_header.html" %}{% endif %}
 {% endblock %}
 {% block extra_css %}
 <link rel="stylesheet" type="text/css" href="{% static 'css/lot.css' %}">
@@ -287,6 +287,10 @@ Nothing has been dropped -- see the git history of this file if a fact looks mis
     <div class="row">
         <div class="col-12 col-xl-8">
             <div class="mt-2 mb-4">
+                {% if gift_card_winner %}
+                <div class="alert alert-info py-2">{% if gift_card_sent_on %}The gift card code was sent to {{ gift_card_sent_to }} on {{ gift_card_sent_on|date:"M j, Y" }}. Check your spam folder if it is missing.{% else %}The gift card code will be emailed to you within an hour of your invoice being paid.{% endif %}</div>
+                {% endif %}
+                {% if is_gift_card %}<div class="text-muted small mb-2"><i class="bi bi-gift"></i> This lot is a digital gift card. The code is emailed to the winner after the invoice is paid.</div>{% endif %}
 
                 {% comment %}Everything you can do to this lot, in one place. Watching, finding it in the
                 room, printing its label, editing it and the admin actions used to be spread over three
@@ -447,7 +451,7 @@ Nothing has been dropped -- see the git history of this file if a fact looks mis
                 {% comment %}The scientific name the seller picked.  Italics because that is how a binomial is set, and a cultivar is shown as Genus species 'Strain' -- see Species.full_scientific_name.  The "?" is where FishBase's attribution lives: it is asked for wherever their data is used, and this is the one page where a reader is actually reading the name, so it is here rather than under every lot form on the site.{% endcomment %}
                 {% comment %}Which of the two names goes underneath depends on which one the seller typed up there -- see Lot.scientific_name_line and Lot.common_name_line.  A lot called "Labidochromis caeruleus" gets "Yellow lab" here, not the same two words in italics.{% endcomment %}
                 {% comment %}Species pages are unlinked while they are new: only a superuser gets the link.{% endcomment %}
-                {% if lot.scientific_name_line %}<div class="text-muted">{% if request.user.is_superuser and lot.species_id %}<a class="text-muted" href="{{ lot.species.get_absolute_url }}"><i>{{ lot.scientific_name_line }}</i></a>{% else %}<i>{{ lot.scientific_name_line }}</i>{% endif %} <a class="text-muted small" data-bs-toggle="collapse" href="#fishbase-citation" role="button" aria-expanded="false" aria-controls="fishbase-citation" aria-label="Where does this name come from?" title="Where does this name come from?"><i class="bi bi-question-circle"></i></a></div>
+                {% if lot.scientific_name_line %}<div class="text-muted">{% if request.user.is_superuser and lot.species_id %}<a class="text-muted" href="{{ lot.species.get_absolute_url }}"><i>{{ lot.scientific_name_line }}</i></a>{% else %}<i>{{ lot.scientific_name_line }}</i>{% endif %}{% if lot.species.formerly_line %} <span class="small">({{ lot.species.formerly_line }})</span>{% endif %} <a class="text-muted small" data-bs-toggle="collapse" href="#fishbase-citation" role="button" aria-expanded="false" aria-controls="fishbase-citation" aria-label="Where does this name come from?" title="Where does this name come from?"><i class="bi bi-question-circle"></i></a></div>
                 {% elif lot.common_name_line %}<div class="text-muted">{{ lot.common_name_line }} <a class="text-muted small" data-bs-toggle="collapse" href="#fishbase-citation" role="button" aria-expanded="false" aria-controls="fishbase-citation" aria-label="Where does this name come from?" title="Where does this name come from?"><i class="bi bi-question-circle"></i></a></div>{% endif %}
                 {% if lot.scientific_name_line or lot.common_name_line %}<div class="collapse" id="fishbase-citation">{% fishbase_citation %}</div>{% endif %}
                 {% if lot.species_id and request.user.is_authenticated %}{% include "lot_species_flag.html" %}{% endif %}
@@ -627,12 +631,12 @@ Nothing has been dropped -- see the git history of this file if a fact looks mis
                                         $('#bid_amount').removeClass('is-invalid');
                                         $('#confirmBid').modal('show');
                                         {% if force_buy_now %}
-                                        var dialogText = "Buy {{ lot.lot_name|force_escape|escapejs }} now for {{ lot.currency_symbol|escapejs }}" + bid + "?<br><br><small>All sales are final</small>";
+                                        var dialogText = "Buy {{ lot.lot_name|force_escape|escapejs }} now for {{ lot.currency_symbol|escapejs }}" + bid + "?<br><br><small>This ends the lot right away.</small>";
                                         {% else %}
-                                        var dialogText = "Bid {{ lot.currency_symbol|escapejs }}" + bid + " on {{ lot.lot_name|force_escape|escapejs }}<br><br><small>{% if not lot.auction.allow_deleting_bids %}All bids are final{% endif %}</small>";
+                                        var dialogText = "Your max bid on {{ lot.lot_name|force_escape|escapejs }}: {{ lot.currency_symbol|escapejs }}" + bid + "<br><br><small>The price only rises as far as needed to beat other bids.{% if not lot.auction.allow_deleting_bids %} Bids can't be removed.{% endif %}</small>";
                                         {% endif %}
                                         {% if not lot.auction %}
-                                            dialogText += "<br><div>This lot is sold directly by {{ lot.user|force_escape|escapejs }}.  Make sure to check the user's feedback.</div>";
+                                            dialogText += "<br><div>Sold directly by {{ lot.user|force_escape|escapejs }}; check their feedback.</div>";
                                             {% if request.user.is_authenticated and request.user.userdata.last_auction_used and not request.user.userdata.last_auction_used.closed %}
                                                 dialogText += "<br><div class='text-warning'>This lot is not part of {{ request.user.userdata.last_auction_used|force_escape|escapejs }}</div>";
                                             {% endif %}
@@ -967,7 +971,7 @@ side. They are closed after the recommended-lots strip at the bottom of the page
 </div>
 {% if request.user.is_authenticated %}
 <script>
-{% comment %}A bid started here and not placed: friction_models.AbandonedBid. Typed an amount, was told they can't bid, or cancelled the confirmation. The server keeps the furthest stage.{% endcomment %}
+{% comment %}A bid started here and not placed: friction_models.AbandonedBid. Typed an amount, was told they can't bid, or cancelled the confirmation. The server keeps the furthest stage. Pressing Place bid sets `placed`, so only a dialog closed any other way (Cancel, the X, the backdrop, Escape) is recorded as "confirm"; pressing Place bid never is.{% endcomment %}
 (function () {
   var box = document.getElementById('bid_amount');
   if (!box || !navigator.sendBeacon) { return; }
@@ -1309,12 +1313,33 @@ container-fluid unclosed. Balanced now: one wrapper, both contents optional.{% e
 <script>
 window.mountHtmxModal(document.currentScript.previousElementSibling);
 function feedback(pk, leave_as, rating, text) {
-  data = {};
+  data = {source: "lot_page"};
+  var box = $("#text_" + pk + "_" + leave_as);
+  var pendingKey = pk + "_" + leave_as;
+  window.pendingMinusOne = window.pendingMinusOne || {};
+  if (rating === -1 && !text) {
+    // A -1 needs a comment: ask for it first, and send both together once it is typed.
+    text = (box.val() || "").trim();
+    if (!text) {
+      window.pendingMinusOne[pendingKey] = true;
+      box.addClass('is-invalid').attr('placeholder', 'Comment required for -1').focus();
+      return;
+    }
+  }
+  if (rating === 1 || rating === 0) {
+    delete window.pendingMinusOne[pendingKey];
+  }
+  if (rating === null && text && window.pendingMinusOne[pendingKey]) {
+    // The -1 was clicked first with no comment: it goes now, with the comment, as one request.
+    rating = -1;
+    delete window.pendingMinusOne[pendingKey];
+  }
   if (rating !== null) {
     data.rating = rating;
   }
   if (text) {
     data.text = text;
+    box.removeClass('is-invalid');
   }
   $.ajax({
       type: "POST",
@@ -1323,6 +1348,11 @@ function feedback(pk, leave_as, rating, text) {
       },
       url: "/api/feedback/" + pk + "/" + leave_as + "/",
       data: data,
+      error: function(xhr) {
+        if (rating === -1) {
+          box.addClass('is-invalid').attr('placeholder', 'Comment required for -1').focus();
+        }
+      },
       success : function(result) {
         if (text) {
           $("#text_" + pk + "_" + leave_as).addClass('is-valid');

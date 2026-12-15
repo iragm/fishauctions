@@ -34,6 +34,15 @@ a desktop.  The table filters as you type, so there is no apply button.
     <i class="bi bi-plus-circle"></i> Add vendor
   </a>
 
+  <form method="post" action="{% url 'club_donation_vendor_import' club.slug %}" enctype="multipart/form-data" class="d-inline">
+    {% csrf_token %}
+    <input type="file" name="file" accept=".csv,text/csv" class="d-none" id="donation-import-file"
+           onchange="this.form.submit()">
+    <button type="button" class="btn btn-sm btn-primary" onclick="document.getElementById('donation-import-file').click()">
+      <i class="bi bi-upload"></i> Import CSV
+    </button>
+  </form>
+
 </div>
 
 <script>

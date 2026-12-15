@@ -31,6 +31,7 @@ from auctions.species_admin import (
     name_counts,
     remember_not_a_species,
     review_groups,
+    settle_remembered,
 )
 from auctions.species_admin import status as list_status
 from auctions.species_categories import CategoryResolver, hint_for
@@ -124,9 +125,10 @@ class Command(BaseCommand):
         return name_counts(self.lots, limit)
 
     def _apply(self, species, names, *, teach=False):
-        """:func:`~auctions.species_admin.apply_species` with this run's flags; ``(lots, refiled)``."""
+        """:func:`~auctions.species_admin.apply_species` with this run's flags; ``(lots, refiled)``.
+        Only the reviewed pass (``teach``) is a person's answer, so only it stamps the lots."""
         return apply_species(
-            self.lots, species, names, set_category=self.set_category, teach=teach, dry_run=self.dry_run
+            self.lots, species, names, set_category=self.set_category, teach=teach, dry_run=self.dry_run, stamp=teach
         )
 
     # ------------------------------------------------------------------ status
@@ -166,6 +168,11 @@ class Command(BaseCommand):
 
     def _auto(self, options):
         """Apply the matcher's answer wherever it is unambiguous, one lot name at a time."""
+        if not self.dry_run:
+            # New lots called what a person already decided get that answer and are never reviewed.
+            set_already, stamped = settle_remembered(self.lots)
+            if set_already or stamped:
+                self.stdout.write(f"{set_already} lot(s) given a remembered species, {stamped} already decided.")
         names = self._names(options["limit"])
         self.stdout.write(f"{len(names)} distinct lot name(s) with no species.")
         answers = {}

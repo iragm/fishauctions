@@ -12,6 +12,14 @@ the three can drift from the others:
   :func:`remember_not_a_species`;
 * **what there is to do** (:func:`gap_rows`, :func:`backlog`, :func:`duplicate_pairs`, :func:`status`),
   read by the page, the command's ``--status`` and the admin endpoint;
+* **the "needs a person" queue** (:func:`needs_a_person`): the gap names most likely wrong or undecided,
+  most lots first, each with the matcher's two best guesses for the buttons that act on it
+  (:func:`assign_name`, and :func:`remember_not_a_species`);
+* **reviewed once**: a decision stamps ``Lot.species_reviewed_on`` (:func:`stamp_reviewed`), and the
+  lists a person works from leave a stamped lot alone unless a reader flagged its species
+  (:func:`unreviewed`). A name a person already called "not a species" stays out of them too
+  (:func:`settled_not_species_keys`), so a new lot with that name isn't asked about again, and
+  :func:`settle_remembered` stamps it and sets the species a person taught the site;
 * **fixing a wrong species** (:func:`lots_on_species`, :func:`move_lots`): lots already carrying one
   species moved to another, or to none.
 
@@ -20,9 +28,12 @@ categories can flip a lot between BAP tracks while an existing ``BapAward`` refl
 ``set_category`` opts back in for Uncategorized lots with no award.
 """
 
+import logging
+import re
 from collections import defaultdict
 
-from django.db.models import Count, Max, Q
+from django.db.models import Count, Exists, Max, OuterRef, Q
+from django.utils import timezone
 
 from auctions.models import (
     Auction,
@@ -30,16 +41,22 @@ from auctions.models import (
     Category,
     Lot,
     Species,
+    SpeciesFlag,
     SpeciesNameVote,
     SpeciesSearchCache,
 )
 from auctions.species_matching import (
     base_words,
+    exact_matches,
     normalize,
+    rejected_species_ids,
     remember,
+    search_matches,
     singularize,
     suggest_species,
 )
+
+logger = logging.getLogger(__name__)
 
 #: Picklist size before "search instead" is the honest answer.
 MAX_CHOICES = 12
@@ -63,10 +80,66 @@ def missing_lots():
     return Lot.objects.filter(species__isnull=True, is_deleted=False, banned=False, auction__use_scientific_name=True)
 
 
+def unreviewed(lots):
+    """*lots* nobody has decided yet, plus any a reader flagged: a flag on the species the lot carries,
+    still open, brings a reviewed lot back."""
+    open_flag = SpeciesFlag.objects.filter(lot=OuterRef("pk"), species_id=OuterRef("species_id"), confirmed_on=None)
+    return lots.filter(Q(species_reviewed_on__isnull=True) | Exists(open_flag))
+
+
+def stamp_reviewed(lots):
+    """Record that a person decided these lots (a queryset, or primary keys). How many were stamped."""
+    if not hasattr(lots, "update"):
+        lots = Lot.objects.filter(pk__in=list(lots))
+    return lots.update(species_reviewed_on=timezone.now())
+
+
+def settled_not_species_keys(keys=None):
+    """Normalised names a person has said are not a species. *keys* narrows the look-up to those names."""
+    rows = SpeciesSearchCache.objects.filter(species__isnull=True, scientific_name="", source="user")
+    if keys is None:
+        return set(rows.values_list("search_text", flat=True))
+    keys = list(keys)
+    found = set()
+    for start in range(0, len(keys), 2000):
+        found.update(rows.filter(search_text__in=keys[start : start + 2000]).values_list("search_text", flat=True))
+    return found
+
+
+def settle_remembered(lots=None):
+    """Give lots with no species the answer a person already taught the site for their name, so a new lot
+    with a decided name never reaches a review: a remembered species is set, and a remembered "not a
+    species" is stamped reviewed. ``(set, stamped)`` lot counts. Writes, so never from a read.
+    """
+    lots = unreviewed(missing_lots().exclude(lot_name="")) if lots is None else lots
+    by_key = defaultdict(list)
+    for name in lots.order_by().values_list("lot_name", flat=True).distinct():
+        key = normalize(name)
+        if key:
+            by_key[key].append(name)
+    answers = {}
+    for start in range(0, len(by_key), 2000):
+        chunk = list(by_key)[start : start + 2000]
+        for row in SpeciesSearchCache.objects.filter(search_text__in=chunk, source="user").select_related("species"):
+            if row.species_id is None and not row.scientific_name:
+                answers[row.search_text] = None
+            elif row.species_id and row.species.approved:
+                answers[row.search_text] = row.species
+    applied = stamped = 0
+    for key, species in answers.items():
+        names = by_key[key]
+        if species is None:
+            stamped += stamp_reviewed(lots.filter(lot_name__in=names))
+        else:
+            count, _refiled = apply_species(lots, species, names)
+            applied += count
+    return applied, stamped
+
+
 def eligible_lots(auction_slug=None):
-    """The lots the backfill may touch: :func:`missing_lots` with a name, optionally in one auction.
-    ``LookupError`` for a slug that names no auction."""
-    lots = missing_lots().exclude(lot_name="")
+    """The lots the backfill may touch: :func:`missing_lots` with a name, nobody decided yet (see
+    :func:`unreviewed`), optionally in one auction. ``LookupError`` for a slug that names no auction."""
+    lots = unreviewed(missing_lots().exclude(lot_name=""))
     if auction_slug:
         if not Auction.objects.filter(slug=auction_slug).exists():
             msg = f"No auction with slug {auction_slug!r}."
@@ -123,9 +196,12 @@ def gap_rows(limit=GAP_LIMIT, verdict=None):
     reader judges. Only names of stopwords and numbers are dropped. Breeder claims first. *verdict*, a
     :data:`VERDICTS` key, keeps only those rows, and then every name is read rather than the commonest.
     """
+    every = verdict == "all"  # what needs_a_person reads: everything undecided, settled names too
+    if every:
+        verdict = None
+    lots = missing_lots().exclude(lot_name="")
     rows = (
-        missing_lots()
-        .exclude(lot_name="")
+        (lots if verdict else unreviewed(lots))
         .values("lot_name")
         .annotate(
             # Lot's primary key is lot_number, not id.
@@ -135,7 +211,7 @@ def gap_rows(limit=GAP_LIMIT, verdict=None):
         )
         .order_by("-lots", "-newest")
     )
-    if verdict is None:
+    if verdict is None and limit:
         rows = rows[: limit * 3]
     # Merged in Python: the normalisation is Python.
     merged = {}
@@ -153,12 +229,124 @@ def gap_rows(limit=GAP_LIMIT, verdict=None):
         entry["newest"] = max(entry["newest"], row["newest"]) if row["newest"] else entry["newest"]
 
     verdicts = _remembered_answers(merged)
+    if verdict is None and not every:
+        # Decided by a person already: a new lot with that name has nothing left to ask.
+        for key in settled_not_species_keys(merged):
+            del merged[key]
     for key, entry in merged.items():
         cache_row = verdicts.get(key)
         entry["answer"] = cache_row.pk if cache_row else None
         entry["verdict_key"], entry["verdict"], entry["verdict_detail"] = verdict_of(cache_row)
     entries = [entry for entry in merged.values() if verdict is None or entry["verdict_key"] == verdict]
     return sorted(entries, key=lambda entry: (-entry["bred"], -entry["lots"]))[:limit]
+
+
+#: Names that read as a particular fish or plant whatever the list holds: a collector number (L128, LDA25,
+#: C046), "sp." with a locality, or a named cultivar.
+ORGANISM_PATTERN = re.compile(
+    r"\b(?:l|lda|c)[ -]?\d{1,3}\b|\bsp\.|\bvar\.|\bcv\.|[\"'\u2018\u201c][^\"']{3,}[\"'\u2019\u201d]",
+    re.IGNORECASE,
+)
+
+#: What a row of the "needs a person" queue can say about itself, in the order a reader weighs them.
+REASONS = {
+    "flagged": "readers flagged the species",
+    "conflicting": "lots disagree about the answer",
+    "unlisted": "a real species missing from the list",
+    "organism": "looks like an organism",
+    "bred": "bred by the seller",
+    "undecided": "never looked up",
+}
+
+
+def guesses(lot_name, count=2):
+    """The matcher's best species for a lot name, ignoring what the cache remembers: ``count`` at most.
+    The list's exact answer, else the search; a pairing lots retired is left out."""
+    found = exact_matches(lot_name) or search_matches(lot_name)
+    vetoed = rejected_species_ids(normalize(lot_name))
+    return [species for species in found if species.pk not in vetoed][:count]
+
+
+def needs_a_person(limit=GAP_LIMIT):
+    """The gap names only a person can settle, most lots first: names the site never looked up, ones
+    identified but missing from the list, ones lots disagree about, and names remembered as "not a species"
+    that look like an organism (the matcher names species for them, a seller bred them, or they carry a
+    collector number or cultivar name). Everything a person already settled sensibly, and what the site
+    can answer by itself, is left out. Each row has :data:`REASONS` keys and up to two ``guesses``.
+    """
+    # Every undecided name, most lots first, and the first *limit* that qualify: cutting the list to a few
+    # times *limit* before filtering left a queue of settled rows with real ones further down.
+    base = sorted(gap_rows(limit=None, verdict="all"), key=lambda row: (-row["lots"], -row["bred"], row["lot_name"]))
+    keys = [row["key"] for row in base]
+    disputed = set()
+    for start in range(0, len(keys), 2000):
+        disputed.update(
+            SpeciesNameVote.objects.filter(
+                search_text__in=keys[start : start + 2000], agrees=False, species__isnull=False
+            )
+            .order_by()
+            .values_list("search_text", flat=True)
+        )
+    queue = []
+    for row in base:
+        if len(queue) >= limit:
+            break
+        kind = row["verdict_key"]
+        if kind == "matches_a_species":
+            continue  # the next backfill sets it
+        reasons = []
+        if row["key"] in disputed:
+            reasons.append("conflicting")
+        if kind == "missing_from_the_list":
+            reasons.append("unlisted")
+        if kind == "never_looked_up":
+            reasons.append("undecided")
+        row["guesses"] = []
+        decided = kind in ("not_a_species_by_a_person", "not_a_species_by_the_model")
+        if decided or not reasons or kind == "never_looked_up":
+            row["guesses"] = guesses(row["lot_name"])
+        looks_alive = bool(row["guesses"]) or bool(ORGANISM_PATTERN.search(row["lot_name"]))
+        if decided and looks_alive:
+            reasons.append("organism")
+        if row["bred"] and decided:
+            reasons.append("bred")
+        if not reasons:
+            continue  # settled, and nothing says it was settled wrongly
+        row["reasons"] = reasons
+        queue.append(row)
+    for row in queue:
+        if not row["guesses"]:
+            row["guesses"] = guesses(row["lot_name"])
+    return queue
+
+
+def names_like(lot_name):
+    """Every spelling of *lot_name* carried by a lot with no species, decided or not: those with the same
+    normalised name."""
+    normalized = normalize(lot_name)
+    if not normalized:
+        return []
+    lots = missing_lots().exclude(lot_name="")
+    words = sorted(base_words(lot_name), key=len, reverse=True)[:3]
+    narrowing = Q(lot_name__iexact=lot_name)
+    for word in words:
+        for form in {word, singularize(word)}:
+            narrowing |= Q(lot_name__icontains=form)
+    names = lots.filter(narrowing).order_by().values_list("lot_name", flat=True).distinct()
+    return sorted({name for name in names if normalize(name) == normalized} | {lot_name})
+
+
+def assign_name(lot_name, species, user=None):
+    """Put *species* on every lot with no species called *lot_name* (any spelling of it) and teach the name.
+    Lots an earlier "not a species" decision stamped are included: this explicit answer overrides it, and
+    stamps them again. ``(lots, taught)``: *taught* is False when ``remember()`` refused (the list answers
+    the name already, or the species isn't approved)."""
+    names = names_like(lot_name)
+    lots, _refiled = apply_species(missing_lots(), species, names, stamp=True)
+    taught = False
+    for name in names[:MAX_REMEMBERED]:
+        taught = bool(remember(name, species, source="user", user=user)) or taught
+    return lots, taught
 
 
 def backlog():
@@ -320,9 +508,16 @@ def approve(species, lot_names=20):
 
 def forget(row):
     """Delete one remembered answer so the name is worked out again; the undo for ``remember()``.
-    Returns the name it was for."""
+    Returns the name it was for. Forgetting a "not a species" answer also takes back the stamp it caused: the
+    lots with that name and no species are asked about again."""
     name = row.search_text
+    was_not_a_species = row.species_id is None and not row.scientific_name
     row.delete()
+    if was_not_a_species:
+        Lot.objects.filter(
+            pk__in=list(missing_lots().filter(lot_name__in=names_like(name)).values_list("pk", flat=True)),
+            species_reviewed_on__isnull=False,
+        ).update(species_reviewed_on=None)
     return name
 
 
@@ -334,6 +529,41 @@ def allow_again(rejection):
     SpeciesNameVote.objects.filter(search_text=name, species=species, agrees=False).delete()
     rejection.delete()
     return name, species
+
+
+def forget_common_name(species, name, user=None):
+    """Take one exact common or alternate name off one species, so a generic lot name ("tetra") that some
+    species carries stops matching it exactly (and ``remember_not_a_species`` can then take it).
+
+    Removes the species' designated ``common_name`` if it is that name, and every ``SpeciesCommonName`` row
+    of that species spelled that way (compared normalised, as lookups are). The scientific name is never
+    touched. The name cache rows that would keep answering *name* with this species are deleted too.
+    Returns ``(removed names, cache rows cleared)``; ``([], 0)`` when the species carried no such name.
+    Each removal is written to the log as a species history line.
+    """
+    normalized = normalize(name)
+    if not normalized:
+        return [], 0
+    removed = []
+    if species.common_name and species.common_name_normalized == normalized:
+        removed.append(species.common_name)
+        species.common_name = ""
+        species.save()
+    for row in list(species.common_names.filter(name_normalized=normalized)):
+        removed.append(row.name)
+        row.delete()
+    if not removed:
+        return [], 0
+    cleared = SpeciesSearchCache.objects.filter(search_text=normalized, species=species).delete()[0]
+    logger.info(
+        "Species history: species %s (%s) lost the common name %r, by %s; %s name cache row(s) cleared",
+        species.pk,
+        species.scientific_name,
+        normalized,
+        getattr(user, "pk", None),
+        cleared,
+    )
+    return removed, cleared
 
 
 def dismiss_duplicate(species):
@@ -421,6 +651,10 @@ def name_counts(lots, limit=None, skip=0):
         .annotate(count=Count("pk"), bred=Count("pk", filter=Q(i_bred_this_fish=True)))
         .order_by("-count", "lot_name")
     )
+    # A name a person called "not a species" is never a question, and nothing can match it.
+    settled = settled_not_species_keys({normalize(row["lot_name"]) for row in rows} - {""})
+    if settled:
+        rows = [row for row in rows if normalize(row["lot_name"]) not in settled]
     rows = rows[skip:]
     return rows[:limit] if limit else rows
 
@@ -432,8 +666,11 @@ def automatic_answer(lot_name, record=True):
     return (found[0], source) if len(found) == 1 else (None, source)
 
 
-def apply_species(lots, species, names, *, set_category=False, teach=False, user=None, dry_run=False):
+def apply_species(lots, species, names, *, set_category=False, teach=False, user=None, dry_run=False, stamp=False):
     """Set *species* on every lot in *lots* named any of *names*; returns ``(lots, refiled)``.
+
+    *stamp* records that a person decided these lots (:func:`stamp_reviewed`). The automatic passes leave
+    it off: only a person's answer marks a lot as reviewed.
 
     ``update()``, not ``save()`` (see the module docstring). *teach* writes the decision to the shared
     cache, as the reviewed pass does, for at most :data:`MAX_REMEMBERED` spellings.
@@ -444,7 +681,10 @@ def apply_species(lots, species, names, *, set_category=False, teach=False, user
     movable = _refilable(pks, species) if set_category else []
     if dry_run:
         return len(pks), len(movable)
-    Lot.objects.filter(pk__in=pks).update(species=species)
+    changes = {"species": species}
+    if stamp:
+        changes["species_reviewed_on"] = timezone.now()
+    Lot.objects.filter(pk__in=pks).update(**changes)
     _refile(movable, species)
     if teach:
         for name in names[:MAX_REMEMBERED]:
@@ -515,7 +755,7 @@ def move_lots(lots, from_species, to_species, *, names=(), set_category=False, t
                 .values_list("pk", flat=True)
             )
     if pks:
-        Lot.objects.filter(pk__in=pks).update(species=to_species)
+        Lot.objects.filter(pk__in=pks).update(species=to_species, species_reviewed_on=timezone.now())
         if to_species is not None and to_species.category_id:
             _refile(movable, to_species)
     keys = {normalize(lot_name) for _, lot_name in moved} - {""}
@@ -532,8 +772,12 @@ def move_lots(lots, from_species, to_species, *, names=(), set_category=False, t
 
 def remember_not_a_species(names, user=None, most=MAX_REMEMBERED):
     """Remember "not a species" for each spelling, so nothing asks about it again. Returns how many were
-    written: a name the list answers exactly is never written (``remember()``)."""
-    return sum(bool(remember(name, None, source="user", user=user)) for name in names[:most])
+    written: a name the list answers exactly is never written (``remember()``). The lots called that, in
+    exactly that spelling, are stamped reviewed."""
+    written = [name for name in names[:most] if remember(name, None, source="user", user=user)]
+    if written:
+        stamp_reviewed(missing_lots().filter(lot_name__in=written))
+    return len(written)
 
 
 def review_groups(

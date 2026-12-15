@@ -427,6 +427,12 @@ ACCOUNT_FORMS = {
     "signup": "auctions.forms.CustomSignupForm",
     "reset_password": "auctions.forms.CustomResetPasswordForm",
     "request_login_code": "auctions.login_code.CustomRequestLoginCodeForm",
+    "login": "auctions.sign_in_forms.SignInLoginForm",
+    "confirm_login_code": "auctions.sign_in_forms.SignInConfirmCodeForm",
+    "change_password": "auctions.sign_in_forms.SignInChangePasswordForm",
+    "set_password": "auctions.sign_in_forms.SignInSetPasswordForm",
+    "reset_password_from_key": "auctions.sign_in_forms.SignInResetPasswordKeyForm",
+    "add_email": "auctions.sign_in_forms.SignInAddEmailForm",
 }
 # Sign in with an emailed code, including for an address with no account yet: see auctions/login_code.py.
 # The code proves the inbox, so it satisfies the mandatory verification below. Three tries make a
@@ -1136,6 +1142,8 @@ if not _encryption_key:
     msg = f"FIELD_ENCRYPTION_KEY environment variable is required. Add this to your .env file: {env_line}"
     raise ImproperlyConfigured(msg)
 FIELD_ENCRYPTION_KEY = _encryption_key
+# Celery starts on the new code while web is still running migration 0561.
+FIELD_ENCRYPTION_ALLOW_PLAINTEXT = True
 
 # Mailchimp OAuth: one global app, authorized per club.
 MAILCHIMP_CLIENT_ID = os.environ.get("MAILCHIMP_CLIENT_ID", "")
@@ -1312,7 +1320,8 @@ OAUTH2_PROVIDER = {
     # Six months: clubs meet monthly and auction quarterly, and 30 days signed people out mid-setup.
     # Rotation and reuse protection carry the security.
     "REFRESH_TOKEN_EXPIRE_SECONDS": 60 * 60 * 24 * 180,
-    "OAUTH2_PROTECTED_RESOURCE_NAME": "Auction site MCP endpoint",
+    # What a client shows for this server: the site's own domain, not a generic label.
+    "OAUTH2_PROTECTED_RESOURCE_NAME": SITE_DOMAIN,
     # DCR happens before anyone signs in, so registration must be open.
     "DCR_REGISTRATION_PERMISSION_CLASSES": ("oauth2_provider.dcr.AllowAllDCRPermission",),
     # Only the grants an MCP client uses.

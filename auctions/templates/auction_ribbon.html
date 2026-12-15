@@ -62,7 +62,7 @@
     {% endif %}
     <div>
       {% if auction.created_by.userdata.is_trusted %}
-      <a href="{% url 'edit_auction' slug=auction.slug %}" class="btn btn-info btn-sm mt-2">Edit the rules and check promote this auction</a>
+      <form method="post" action="{% url 'auction_page_action' slug=auction.slug %}" class="d-inline">{% csrf_token %}<button type="submit" name="action" value="promote" class="btn btn-info btn-sm mt-2">Promote this auction</button></form>
       {% else %}
         <form method="post" action="{% url 'access_request' %}?next={{ request.get_full_path|urlencode }}" class="d-inline">{% csrf_token %}<input type="hidden" name="kind" value="promotion"><input type="hidden" name="auction" value="{{ auction.slug }}"><button type="submit" class="btn btn-info btn-sm mt-2">Contact us and request access</button></form>
       {% endif %}

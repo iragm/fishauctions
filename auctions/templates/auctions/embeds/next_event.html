@@ -1,0 +1,17 @@
+{% extends "auctions/embeds/base.html" %}
+{% comment %}The club's next event in a few lines, for a small "our next thing" strip under its latest announcement. An auction's event links to the auction; any other event is text only.{% endcomment %}
+{% block embed_title %}{{ club_name }} next event{% endblock %}
+{% block embed_body %}
+    {% if event %}
+    <ul class="ew-list">
+      <li>
+        {% if event.url %}<a class="ew-title" href="{{ event.url }}" target="_blank" rel="noopener">{{ event.title }}</a>{% else %}<span class="ew-title">{{ event.title }}</span>{% endif %}
+        <span class="ew-line">{{ event.when }}</span>
+        {% if event.location %}<span class="ew-line">{{ event.location }}</span>{% endif %}
+        {% if event.details %}<span class="ew-line">{{ event.details|linebreaksbr }}</span>{% endif %}
+      </li>
+    </ul>
+    {% else %}
+    <p class="ew-empty">Nothing coming up right now.</p>
+    {% endif %}
+{% endblock %}

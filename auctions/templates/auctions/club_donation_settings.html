@@ -15,25 +15,9 @@
   </div>
 </div>
 
-{% if not assist_enabled %}
-<div class="alert alert-info" role="alert">
-  <i class="bi bi-info-circle me-1"></i>
-  Automatic email writing isn't set up on this site. You can still track vendors and record what
-  you sent, but you'll be writing the emails yourself.
-</div>
-{% endif %}
-
 <form method="post" novalidate>
   {% csrf_token %}
   {% crispy form %}
-
-  {% if routing_enabled and donation_contact %}
-  <div class="alert alert-info" role="alert">
-    <i class="bi bi-info-circle me-1"></i>
-    Donation replies are currently also forwarded to <span class="text-warning">{{ donation_contact.routing_email }}</span>.
-    Change this on the <a href="{% url 'club_email_settings' club.slug %}">email settings page</a>.
-  </div>
-  {% endif %}
 
   <button type="submit" class="btn btn-primary">Save donation settings</button>
 </form>
@@ -63,9 +47,9 @@
 
         <h6>Your club is the sender</h6>
         <p>
-          Every donation email is your club's message, asking on your club's behalf, whether it
-          leaves from this site or you copy it into your own email program. This site provides the
-          tools; it does not solicit donations, is not a party to any arrangement you reach with a
+          Every donation email is your club's message, asking on your club's behalf, sent from your own
+          mailbox by you or by an assistant you connected. This site sends no donation email. It keeps
+          the record; it does not solicit donations, is not a party to any arrangement you reach with a
           vendor, and takes no share of what you're given.
         </p>
 
@@ -80,8 +64,8 @@
         </p>
         <p>
           Don't describe your club as a registered charity, or a donation as tax deductible, unless
-          that's true of your club and you're prepared to back it up. The email this site writes
-          for you is instructed never to claim either on its own.
+          that's true of your club and you're prepared to back it up. An assistant you connect is told
+          never to claim either on its own.
         </p>
 
         <h6>What you type about other people</h6>
@@ -94,7 +78,7 @@
 
         <h6>Opting out is permanent</h6>
         <p>
-          Every donation email carries an unsubscribe link. When a vendor uses it, that address is
+          Donation emails carry an unsubscribe link unless your club turns it off. When a vendor uses it, that address is
           blocked for every club on this site, immediately and permanently, and there is no way for
           you or for us to put them back. Don't work around it by adding the same business under a
           different address.
@@ -102,9 +86,9 @@
 
         <h6>Automatically written email</h6>
         <p>
-          When a language model drafts a request or summarizes a reply, the result is a starting
+          When an assistant drafts a request or summarizes a reply, the result is a starting
           point and can be wrong. Read it before you send it. What you send is what you approved,
-          not what the model wrote. Summaries and statuses attached to incoming replies are a
+          not what the assistant wrote. Summaries and statuses attached to incoming replies are a
           convenience, not a record of what a vendor actually said &mdash; the original message is
           kept, and it's the one that counts.
         </p>
@@ -112,8 +96,8 @@
         <h6>Limits, and no guarantees</h6>
         <p>
           Donation tracking is offered as-is, with no warranty of any kind. Email may be delayed,
-          rejected, filtered as spam, or lost, and replies may never reach this site. Daily limits
-          apply and may change. This site may suspend or withdraw the feature, for one club or for
+          rejected, filtered as spam, or lost, and what your assistant records here may be wrong or
+          missing. This site may suspend or withdraw the feature, for one club or for
           everyone, at any time and without notice &mdash; including where it looks like it's being
           used to send bulk unsolicited mail.
         </p>

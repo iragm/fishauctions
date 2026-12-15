@@ -3,15 +3,11 @@
 {% block title %}Lots with no scientific name{% endblock %}
 {% block content %}
 <h2 class="mb-3">Lots with no scientific name</h2>
-<p class="text-muted">
-  {{ total_missing }} lot{{ total_missing|pluralize }} missing, {{ total_with_species }} set; {{ species_total }} species, {{ species_added_here }} added here.
-</p>
 {% comment %}
-  Deliberately not filtered down to "the ones that are definitely animals". Nothing separates
-  "sponge filter" from "sponge" reliably, and a filter that hid rows would hide the ones worth
-  finding. The columns are the evidence; the reader does the judging.
+  The names only a person can settle, most lots first. Settled names and the ones the site can answer
+  itself are left out on purpose (species_admin.needs_a_person); the buttons act at once.
 {% endcomment %}
-<p class="text-muted small">Sorted by how many sellers bred it; leave hardware alone.</p>
+<p class="text-muted">Most lots first; the buttons act at once.</p>
 
 <div class="table-responsive">
   <table class="table table-sm align-middle">
@@ -19,28 +15,37 @@
       <tr>
         <th>Lot name</th>
         <th class="text-end">Lots</th>
-        <th class="text-end">Bred by seller</th>
-        <th>Last time the matcher looked</th>
         <th></th>
       </tr>
     </thead>
     <tbody>
       {% for gap in gaps %}
       <tr>
-        <td>{{ gap.lot_name }}</td>
-        <td class="text-end">{{ gap.lots }}</td>
-        <td class="text-end">{% if gap.bred %}<span class="badge bg-success">{{ gap.bred }}</span>{% else %}&mdash;{% endif %}</td>
-        <td class="small text-muted">
-          {{ gap.verdict }}{% if gap.verdict_detail %} &middot; {{ gap.verdict_detail }}{% endif %}
+        <td>
+          {{ gap.lot_name }}
+          {% if gap.bred %}<span class="badge bg-success">{{ gap.bred }} bred</span>{% endif %}
+          <div class="small text-muted">{{ gap.verdict }}{% if gap.verdict_detail %} &middot; {{ gap.verdict_detail }}{% endif %}</div>
         </td>
-        <td class="text-end text-nowrap">
-          {% comment %}Naming first: most of these rows are a species the list already holds under a name nobody in the hobby types, and adding a second copy of it is what fills the duplicate table below.{% endcomment %}
-          <a class="btn btn-sm btn-primary" href="{% url 'species_name_create' %}?lot_name={{ gap.lot_name|urlencode }}">Add a name</a>
-          <a class="btn btn-sm btn-primary" href="{% url 'species_create' %}?lot_name={{ gap.lot_name|urlencode }}">New species</a>
+        <td class="text-end">{{ gap.lots }}</td>
+        <td class="text-end">
+          <a class="btn btn-sm btn-primary" href="{% url 'species_create' %}?lot_name={{ gap.lot_name|urlencode }}">Add a species</a>
+          {% for guess in gap.guesses %}
+          <form method="post" action="{% url 'species_gap_assign' %}" class="d-inline">
+            {% csrf_token %}
+            <input type="hidden" name="lot_name" value="{{ gap.lot_name }}">
+            <input type="hidden" name="species" value="{{ guess.pk }}">
+            <button type="submit" class="btn btn-sm btn-success">{% if forloop.first %}Assign to best guess{% else %}Assign to 2nd guess{% endif %} <i>{{ guess.full_scientific_name }}</i></button>
+          </form>
+          {% endfor %}
+          <form method="post" action="{% url 'species_gap_not_a_species' %}" class="d-inline">
+            {% csrf_token %}
+            <input type="hidden" name="lot_name" value="{{ gap.lot_name }}">
+            <button type="submit" class="btn btn-sm btn-outline-secondary">Not a species</button>
+          </form>
         </td>
       </tr>
       {% empty %}
-      <tr><td colspan="5" class="text-muted">Nothing to do.</td></tr>
+      <tr><td colspan="3" class="text-muted">Nothing needs a person.</td></tr>
       {% endfor %}
     </tbody>
   </table>

@@ -1,0 +1,22 @@
+{% load webpush_notifications %}{% comment %}webpush.js is vendor and assumes a browser with service workers and push: without them, or before its service worker has registered, a click reads getSubscription of undefined. So it is only put on the page where the browser can do push, and the button is hidden (``html.no-webpush`` in auction_site.css) where it can't.{% endcomment %}
+<template id="webpush-header-template">{% webpush_header %}</template>
+<script>
+(function () {
+    var capable = 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window && window.isSecureContext !== false;
+    var holder = document.getElementById('webpush-header-template');
+    if (capable && holder) {
+        document.head.appendChild(holder.content.cloneNode(true));
+        // Until webpush.js has registered the worker there is nothing to subscribe with.
+        document.addEventListener('click', function (event) {
+            var button = event.target.closest ? event.target.closest('#webpush-subscribe-button') : null;
+            if (button && !(window.registration && window.registration.pushManager)) {
+                event.stopImmediatePropagation();
+                event.preventDefault();
+            }
+        }, true);
+    } else {
+        // A class on <html>, hidden by auction_site.css: the button may be added to the page after this runs.
+        document.documentElement.classList.add('no-webpush');
+    }
+})();
+</script>

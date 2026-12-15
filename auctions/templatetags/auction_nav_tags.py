@@ -51,4 +51,5 @@ def club_auction_banner(context, club):
         and services.can_start_club_auction(user, club)
         and services.club_needs_an_auction(club)
     )
-    return {"show": show, "club": club}
+    copies = services.club_auctions_to_copy(user, club) if show else {}
+    return {"show": show, "club": club, "copy_online": copies.get("online"), "copy_in_person": copies.get("in_person")}

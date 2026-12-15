@@ -85,7 +85,6 @@ from .email_routing import (
     admin_routing_email,
     build_routed_sender_address,
     email_routing_domain,
-    email_routing_enabled,
     sender_with_display_name,
 )
 from .friction_models import AbandonedBid, Blocker, FormFailure  # noqa: F401
@@ -1105,19 +1104,8 @@ class Club(CloudflareImageMixin, models.Model):
         verbose_name="Enable donation tracking",
         help_text="Track which vendors you've asked for donations, and what they said.",
     )
-    DONATION_EMAIL_MODE_ROUTED = "routed"
-    DONATION_EMAIL_MODE_COPY = "copy"
-    DONATION_EMAIL_MODE_CHOICES = (
-        (DONATION_EMAIL_MODE_ROUTED, "Send mail from this site"),
-        (DONATION_EMAIL_MODE_COPY, "Copy/paste to my email"),
-    )
-    donation_email_mode = models.CharField(
-        max_length=20,
-        choices=DONATION_EMAIL_MODE_CHOICES,
-        default=DONATION_EMAIL_MODE_ROUTED,
-        verbose_name="How to send donation emails",
-        help_text="From this site, replies are recorded for you; with copy/paste, you record them yourself.",
-    )
+    # Unused since 2026-12-14 (the site sends no donation mail). Kept so no migration drops a foreign key:
+    # MariaDB here can't drop the mangled constraint names (CLAUDE.md, "Never rebuild a foreign key").
     donation_email_member = models.ForeignKey(
         "ClubMember",
         on_delete=models.SET_NULL,
@@ -1131,7 +1119,7 @@ class Club(CloudflareImageMixin, models.Model):
         blank=True,
         default="",
         verbose_name="Club information for donation emails",
-        help_text="Used in every donation email we write, e.g. “120 members; the spring auction pays for speakers.”",
+        help_text="Told to your assistant when it writes donation emails, e.g. “120 members; the spring auction pays for speakers.”",
     )
     mailing_address = models.TextField(
         blank=True,
@@ -1139,8 +1127,21 @@ class Club(CloudflareImageMixin, models.Model):
         verbose_name="Mailing address",
         help_text=(
             "Required before the club can send email from this site: the law wants a postal address on "
-            "it. Also where vendors send physical donations."
+            "it. Also where vendors send physical donations, and put in your first donation email."
         ),
+    )
+    donation_unsubscribe_link = models.BooleanField(
+        default=True,
+        verbose_name="Add an unsubscribe link to donation emails",
+        help_text=(
+            "Your assistant ends each donation email with it. "
+            "A vendor who uses it is never contacted again, by any club on this site."
+        ),
+    )
+    donation_sponsors_embed = models.BooleanField(
+        default=False,
+        verbose_name="Thank donors on the club website",
+        help_text="Turns on the donors and sponsors embed. Only vendors with Show on site ticked appear in it.",
     )
     # The dossier: the answers every vendor's donation-request form asks for, kept once instead of
     # being hunted down per form. Text only -- no uploads, so no determination letter lives here.
@@ -1415,28 +1416,6 @@ class Club(CloudflareImageMixin, models.Model):
         return None
 
     @property
-    def donation_email_recipient(self):
-        """The member donation replies are forwarded to, or None to keep them on the site. No fallback: with
-        nobody named, replies aren't forwarded to an inbox we can't see.
-        """
-        member = self.donation_email_member
-        if (
-            member
-            and member.club_id == self.pk
-            and member.routing_email
-            and not member.is_deleted
-            and (member.permission_admin or member.permission_manage_donations)
-        ):
-            return member
-        return None
-
-    @property
-    def donation_routing_email(self):
-        """Where to forward donation replies, or None."""
-        recipient = self.donation_email_recipient
-        return recipient.routing_email if recipient else None
-
-    @property
     def auction_sender_email(self):
         return build_routed_sender_address(f"{self.slug}-auctions")
 
@@ -1497,15 +1476,6 @@ class Club(CloudflareImageMixin, models.Model):
     def can_send_email(self):
         """False until the club has a mailing address: every email the club sends from this site carries it."""
         return bool(self.mailing_address.strip())
-
-    @property
-    def sends_donation_email(self):
-        """True when donation emails go out from this site (routing must actually be enabled, or Send can only fail)."""
-        return (
-            self.enable_donation_tracking
-            and self.donation_email_mode == self.DONATION_EMAIL_MODE_ROUTED
-            and email_routing_enabled()
-        )
 
     @property
     def effective_paypal_seller(self):
@@ -1790,7 +1760,7 @@ class ClubMember(CachedPropertiesMixin, ContactRecord):
     permission_manage_bap = models.BooleanField(default=False, help_text="Manage BAP/HAP points.")
     permission_manage_donations = models.BooleanField(
         default=False,
-        help_text="Add and email donation vendors.  Separate from member management: it sends mail in the club's name.",
+        help_text="Add donation vendors and record emails to them.  Separate from member management: it acts in the club's name.",
     )
     permission_edit_website = models.BooleanField(
         default=False, help_text="Edit the club's own website: its pages, menu, board and forms."
@@ -2759,13 +2729,7 @@ class ClubHistory(models.Model):
 
 
 def _default_donation_routing_key():
-    """Random 10-digit key in ``<club-slug>-donations-<key>@<domain>``. Digits only, globally unique, so a
-    reply stays tied to one vendor if the slug changes.
-    """
-    for _attempt in range(20):
-        key = str(secrets.randbelow(9_000_000_000) + 1_000_000_000)
-        if not DonationVendor.objects.filter(routing_key=key).exists():
-            return key
+    """Kept only because migration 0380 names it as a field default; the field is gone."""
     return str(secrets.randbelow(9_000_000_000) + 1_000_000_000)
 
 
@@ -2875,14 +2839,6 @@ class DonationVendor(models.Model):
         default="",
         help_text="What this vendor does, any history of donations, and anything else worth telling the model.",
     )
-    routing_key = models.CharField(
-        max_length=10,
-        unique=True,
-        db_index=True,
-        default=_default_donation_routing_key,
-        editable=False,
-        help_text="Identifies this vendor in the reply-to address so their replies land on their row.",
-    )
     uuid = models.UUIDField(default=uuid_module.uuid4, unique=True, editable=False, db_index=True)
     unsubscribed = models.BooleanField(
         default=False,
@@ -2986,11 +2942,6 @@ class DonationVendor(models.Model):
         return ""
 
     @property
-    def reply_to_address(self):
-        """The per-vendor reply address, or None when routing is off."""
-        return build_routed_sender_address(f"{self.club.slug}-donations-{self.routing_key}")
-
-    @property
     def unsubscribe_url(self):
         return reverse("donation_unsubscribe", kwargs={"uuid": self.uuid})
 
@@ -3006,10 +2957,11 @@ class DonationVendor(models.Model):
 
 
 class DonationEmail(models.Model):
-    """One contact with a donation vendor: a record, not a mail client. Outgoing rows on send, on copy, or
-    when somebody reports submitting the vendor's own form; incoming from the inbound webhook. Plain
-    text, images stripped. ``CHANNEL_OWN_EMAIL`` rows, either way, are what an AI assistant read in the
-    admin's own mailbox and filed here (``donations.record_own_email``).
+    """One contact with a donation vendor: a record, not a mail client. ``CHANNEL_OWN_EMAIL`` rows, either
+    way, are what an AI assistant read or sent in the user's own mailbox and filed here
+    (``donations.record_own_email``); the other channels are a request somebody reports making on the
+    vendor's own form, by phone or in person. ``CHANNEL_EMAIL`` rows are mail this site used to send and
+    receive for donations; no new ones are written. Plain text, images stripped.
 
     Still named for email because email is what most ``channel`` values are, and the table holds every
     foreign key in the thread.
@@ -3041,9 +2993,7 @@ class DonationEmail(models.Model):
         choices=CHANNEL_CHOICES,
         default=CHANNEL_EMAIL,
         db_index=True,
-        help_text=(
-            "How this contact happened. Only email this site sent or wrote counts against the daily email allowance."
-        ),
+        help_text="How this contact happened.",
     )
     sender = models.CharField(max_length=255, blank=True, default="")
     recipients = models.CharField(max_length=1000, blank=True, default="")
@@ -3053,7 +3003,7 @@ class DonationEmail(models.Model):
         max_length=200,
         blank=True,
         default="",
-        help_text="One-line summary, written by the language model for incoming mail.",
+        help_text="One-line summary of an incoming message, as the assistant that filed it read it.",
     )
     date = models.DateTimeField(default=timezone.now, db_index=True)
     message_id = models.CharField(
@@ -3946,6 +3896,11 @@ class UserAPIKey(HashedAPIKey):
         default=False,
         help_text="Lets this key add and change lots, check-ins, invoices and members.",
     )
+    for_admin = models.BooleanField(
+        default=False,
+        help_text="A superuser's read-only key for /mcp/admin/. It opens nothing else, and stops working "
+        "if its owner stops being a superuser.",
+    )
     expires_at = models.DateTimeField(
         null=True,
         blank=True,
@@ -4006,6 +3961,10 @@ CARES_CLASSIFICATIONS = (
     ("CCR", "Critically Endangered"),
     ("CEW", "Extinct in the Wild"),
 )
+
+
+#: How long after a rename the old scientific name is shown as "formerly ...".
+FORMERLY_SHOWN_YEARS = 2
 
 
 class Species(models.Model):
@@ -4220,6 +4179,22 @@ class Species(models.Model):
                 approved=self.approved,
             )
             moved["common_names"] += 1
+        # Old scientific names follow, and so does the losing row's own name: lots typed with it keep matching.
+        carried = set(self.synonyms.values_list("name_normalized", flat=True))
+        for synonym in duplicate.synonyms.all():
+            if synonym.name_normalized not in carried and synonym.name_normalized != normalize_species_name(
+                self.scientific_name
+            ):
+                synonym.species = self
+                synonym.save()
+                carried.add(synonym.name_normalized)
+        lost_name = normalize_species_name(duplicate.scientific_name)
+        if (
+            lost_name
+            and not duplicate.variety
+            and lost_name not in carried | {normalize_species_name(self.scientific_name)}
+        ):
+            SpeciesSynonym.objects.create(species=self, name=duplicate.scientific_name, source="admin")
         # Cache rows follow the species, minus collisions (search_text is unique).
         kept_texts = set(SpeciesSearchCache.objects.filter(species=self).values_list("search_text", flat=True))
         SpeciesSearchCache.objects.filter(species=duplicate, search_text__in=kept_texts).delete()
@@ -4365,6 +4340,30 @@ class Species(models.Model):
         return self.full_scientific_name or self.common_name
 
     @property
+    def formerly_names(self):
+        """Scientific names science renamed this species from in the last :data:`FORMERLY_SHOWN_YEARS` years,
+        newest first. A strain answers with its nominal species'. Older and unrecorded dates are still kept for
+        matching, just not shown.
+        """
+        owner = self.parent if self.parent_id else self
+        since = timezone.now().date() - datetime.timedelta(days=365 * FORMERLY_SHOWN_YEARS)
+        return list(
+            owner.synonyms.filter(renamed_on__gte=since).order_by("-renamed_on", "name").values_list("name", flat=True)
+        )
+
+    @property
+    def formerly_line(self):
+        """``"formerly Old name"`` while a rename is recent, else ""."""
+        names = self.formerly_names
+        return f"formerly {', '.join(names)}" if names else ""
+
+    @property
+    def label_with_formerly(self):
+        """:attr:`label` plus the recent old name, for pickers."""
+        line = self.formerly_line
+        return f"{self.label} ({line})" if line else self.label
+
+    @property
     def label_with_common_name(self):
         """Scientific name with the common name in brackets, for the language model, which matches against it."""
         name = self.full_scientific_name
@@ -4444,6 +4443,41 @@ class SpeciesCommonName(models.Model):
             models.Index(fields=["name", "is_preferred"]),
             models.Index(fields=["name_normalized", "is_preferred"]),
         ]
+
+
+class SpeciesSynonym(models.Model):
+    """A scientific name a species used to go by, kept for matching forever and shown as "formerly" for a while.
+
+    Written by the FishBase import (its synonyms table, and any species it renames in place), by the curated
+    CSV's ``formerly`` column, and by a site admin. :attr:`renamed_on` is when *this site* learned of the
+    rename; it is blank for a synonym that was always only a synonym, and such a name is never displayed.
+    """
+
+    SOURCE_CHOICES = (("fishbase", "FishBase"), ("curated", "Curated list"), ("admin", "Added on the site"))
+
+    species = models.ForeignKey(Species, on_delete=models.CASCADE, related_name="synonyms")
+    name = models.CharField(max_length=255)
+    name.help_text = "The old scientific name as written, e.g. Pelvicachromis taeniatus."
+    name_normalized = models.CharField(max_length=120, db_index=True)
+    name_normalized.help_text = "What lookups match on, by normalize_species_name.  Rebuilt on save."
+    source = models.CharField(max_length=20, choices=SOURCE_CHOICES, default="admin")
+    renamed_on = models.DateField(null=True, blank=True)
+    renamed_on.help_text = (
+        "When the site found the rename.  The old name is shown as 'formerly' for FORMERLY_SHOWN_YEARS "
+        "after this; blank means never shown."
+    )
+    created = models.DateTimeField(auto_now_add=True)
+
+    def save(self, *args, **kwargs):
+        self.name_normalized = normalize_species_name(self.name)
+        super().save(*args, **kwargs)
+
+    def __str__(self):
+        return f"{self.name} -> {self.species}"
+
+    class Meta:
+        ordering = ["name"]
+        unique_together = ("species", "name_normalized")
 
 
 class SpeciesSearchCache(models.Model):
@@ -8796,6 +8830,11 @@ class Lot(CachedPropertiesMixin, models.Model):
     species.help_text = (
         "Start typing a lot name and pick from the list.  Leave as No species for hardware and other non-living lots."
     )
+    species_reviewed_on = models.DateTimeField(null=True, blank=True)
+    species_reviewed_on.help_text = (
+        "When a person last decided this lot's species, or that it has none.  The species review "
+        "(auctions/species_admin.py) leaves such a lot alone unless someone flags its species as wrong."
+    )
     species_category = models.ForeignKey(
         Category,
         null=True,
@@ -8920,6 +8959,11 @@ class Lot(CachedPropertiesMixin, models.Model):
     feedback_text = models.CharField(max_length=500, blank=True, null=True)
     winner_feedback_rating = models.IntegerField(default=0, validators=[MinValueValidator(-1), MaxValueValidator(1)])
     winner_feedback_text = models.CharField(max_length=500, blank=True, null=True)
+    # Private: set and cleared only by the assistant action ``set_gift_card_code`` and read only by
+    # ``tasks.send_gift_card_codes``. editable=False keeps it out of every ModelForm and the admin form.
+    gift_card_code = models.CharField(max_length=200, blank=True, default="", editable=False)
+    gift_card_code_sent_on = models.DateTimeField(null=True, blank=True, editable=False)
+    gift_card_code_sent_to = models.EmailField(blank=True, default="", editable=False)
     date_of_last_user_edit = models.DateTimeField(auto_now_add=True, blank=True)
     is_chat_allowed = models.BooleanField(default=True)
     is_chat_allowed.help_text = (
@@ -9107,8 +9151,25 @@ class Lot(CachedPropertiesMixin, models.Model):
         self.refund_issued_to = None
         return cleared
 
+    def _unstamp_species_review_if_renamed(self, kwargs):
+        """A reviewed lot renamed is a new question: the stamp said somebody decided about the old name."""
+        if self._state.adding or not self.pk or not self.species_reviewed_on:
+            return
+        deferred = self.get_deferred_fields()
+        if "lot_name" in deferred or "species_reviewed_on" in deferred:
+            return
+        update_fields = kwargs.get("update_fields")
+        if update_fields is not None and "lot_name" not in update_fields:
+            return
+        before = Lot.objects.filter(pk=self.pk).values_list("lot_name", flat=True).first()
+        if before is not None and before != self.lot_name:
+            self.species_reviewed_on = None
+            if update_fields is not None:
+                kwargs["update_fields"] = {*update_fields, "species_reviewed_on"}
+
     def _do_save(self, *args, **kwargs):
         """Internal method to complete the save operation"""
+        self._unstamp_species_review_if_renamed(kwargs)
         # Seller-dash auctions: bidder_number-lot_number.
         if not self.custom_lot_number and self.auction and self.auction.use_seller_dash_lot_numbering:
             if self.auctiontos_seller:
@@ -9530,6 +9591,11 @@ class Lot(CachedPropertiesMixin, models.Model):
         if self.paypal_refund_possible:
             return "PayPal"
         return None
+
+    @property
+    def is_gift_card(self):
+        """Whether this lot is a digital gift card. The code itself is never read outside the email task."""
+        return bool(self.gift_card_code)
 
     @cached_property
     def winner_invoice(self):
@@ -12167,6 +12233,30 @@ class Invoice(CachedPropertiesMixin, models.Model):
         # accounting from current settings.
         if previous_status != self.status or previous_status is None:
             self.sync_club_money()
+        if entering_paid:
+            self.schedule_gift_card_codes()
+
+    def schedule_gift_card_codes(self, countdown=None):
+        """An hour from now (``countdown`` seconds if given), email the winner the codes of any gift card
+        lots on this invoice. Nothing is queued when there are none.
+        """
+        tos = self.auctiontos_user
+        if not tos:
+            return
+        winner = Q(auctiontos_winner_id=tos.pk)
+        if tos.user_id:
+            winner |= Q(winner_id=tos.user_id)
+        if (
+            not Lot.objects.filter(winner, auction_id=self.auction_id, is_deleted=False)
+            .exclude(gift_card_code="")
+            .exists()
+        ):
+            return
+        from auctions.tasks import GIFT_CARD_DELAY_SECONDS, send_gift_card_codes
+
+        delay = GIFT_CARD_DELAY_SECONDS if countdown is None else countdown
+        pk = self.pk
+        transaction.on_commit(lambda: send_gift_card_codes.apply_async(args=[pk], countdown=max(0, delay)))
 
     def _absorb_duplicate_ledger(self, duplicate):
         """Re-point another invoice's ClubMoney rows at this invoice and append an exact reversal, so rows
@@ -16436,3 +16526,24 @@ class BlockedEmailAddress(models.Model):
     def blocks(cls, email: str) -> bool:
         email = (email or "").strip()
         return bool(email) and cls.objects.filter(email__iexact=email).exists()
+
+
+class ContactMessage(models.Model):
+    """A message from the contact form typed by somebody who is not signed in.
+
+    Kept here instead of emailed, so a stranger's text never lands in an inbox: the site owner's routine
+    reads the unhandled ones on ``/mcp/admin/`` (``read_contact_queue``), fenced. ``handled`` is set in the
+    Django admin; a read never changes it. Signed-in senders are still emailed, not queued.
+    """
+
+    name = models.CharField(max_length=100)
+    email = models.EmailField(max_length=254)
+    message = models.TextField(max_length=5000)
+    createdon = models.DateTimeField(auto_now_add=True, db_index=True)
+    handled = models.BooleanField(default=False, db_index=True)
+
+    class Meta:
+        ordering = ["createdon", "pk"]
+
+    def __str__(self):
+        return f"{self.name} ({self.createdon:%Y-%m-%d})"

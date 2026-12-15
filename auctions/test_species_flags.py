@@ -25,7 +25,7 @@ from auctions.models import (
 )
 from auctions.test_mcp_admin import AdminEndpointCase
 from auctions.test_species import make_species
-from auctions.tests import StandardTestCase
+from auctions.tests import StandardTestCase, give_contact_info
 
 
 class SpeciesFlagTests(StandardTestCase):
@@ -304,6 +304,59 @@ class ClubAuctionBannerTests(StandardTestCase):
             self.client.get(reverse("club_detail", kwargs={"slug": self.club.slug})).content.decode(),
         )
 
+    def _page(self):
+        self.client.force_login(self.user)
+        return self.client.get(reverse("club_detail", kwargs={"slug": self.club.slug})).content.decode()
+
+    def test_the_banner_says_this_club_not_its_name(self):
+        page = self._page()
+        self.assertIn("This club has no upcoming auction.", page)
+        self.assertNotIn("Harbor Aquarium Society has no upcoming", page)
+
+    def test_recent_club_auctions_are_offered_to_copy_one_button_each_kind(self):
+        # Both are old enough to have ended, so the club still needs an auction.
+        Auction.objects.filter(pk__in=[self.online_auction.pk, self.in_person_auction.pk]).update(club=self.club)
+        page = self._page()
+        self.assertIn(f"?copy={self.online_auction.slug}", page)
+        self.assertIn("New online auction from This auction is online", page)
+        self.assertIn(f"?copy={self.in_person_auction.slug}", page)
+        self.assertIn("New in person auction from This auction is in-person", page)
+        self.assertNotIn("Create a new club auction", page)
+
+    def test_only_the_kind_the_club_has_made_is_offered(self):
+        Auction.objects.filter(pk=self.online_auction.pk).update(club=self.club)
+        page = self._page()
+        self.assertIn("New online auction from", page)
+        self.assertNotIn("New in person auction from", page)
+
+    def test_an_old_auction_is_not_offered(self):
+        old = timezone.now() - datetime.timedelta(days=600)
+        Auction.objects.filter(pk=self.online_auction.pk).update(club=self.club, date_posted=old)
+        page = self._page()
+        self.assertNotIn("New online auction from", page)
+        self.assertIn("Create a new club auction", page)
+
+    def test_the_new_auction_form_with_copy_offers_only_the_copy(self):
+        give_contact_info(self.user)
+        self.client.force_login(self.user)
+        url = reverse("create_auction")
+        plain = self.client.get(url).content.decode()
+        self.assertIn("Create online auction", plain)
+        copying = self.client.get(url, {"copy": self.online_auction.slug}).content.decode()
+        self.assertNotIn("Create online auction", copying)
+        self.assertNotIn("Create in-person auction", copying)
+        self.assertIn("auction-copy", copying)
+        self.assertIn(f"Copy {self.online_auction}", copying)
+
+    def test_the_auction_list_shows_the_clubs_icon_beside_the_name(self):
+        Club.objects.filter(pk=self.club.pk).update(icon="club_icons/icon.png")
+        Auction.objects.filter(pk=self.online_auction.pk).update(club=self.club)
+        Auction.objects.filter(pk=self.in_person_auction.pk).update(club=None)
+        self.client.force_login(self.user)
+        page = self.client.get(reverse("auctions"), {"query": ""}).content.decode()
+        self.assertEqual(page.count("rounded-1 flex-shrink-0 me-1"), 1)
+        self.assertIn("width='18' height='18' class='rounded-1", page)
+
     def test_a_slug_naming_online_or_clone_doesnt_change_the_auction_type(self):
         from django.test import RequestFactory as Factory
 
@@ -369,3 +422,99 @@ class MakeClubAdminUsernameWithAtTests(MakeClubAdminByEmailTests):
         self.assertEqual(self.approve().status, AgentProposal.STATUS_APPLIED)
         self.assertTrue(ClubMember.objects.get(club=club, user=odd).permission_admin)
         self.assertFalse(ClubMember.objects.filter(club=club, user__isnull=True).exists())
+
+
+class SpeciesSecondChoiceTests(StandardTestCase):
+    """The seller's "Not this?" link when the matcher could not tell two close species apart."""
+
+    @classmethod
+    def setUpTestData(cls):
+        super().setUpTestData()
+        cls.first = make_species("Cyrtocara", "moorii", "Blue dolphin")
+        cls.second = make_species("Pseudotropheus", "delphinus", "Blue dolphin")
+        cls.cherry = make_species("Neocaridina", "davidi", "Cherry shrimp")
+        cls.reader = User.objects.create_user(username="reader3", password="testpassword", email="r3@example.com")
+
+    def make_lot(self, name="Blue dolphin", species=None):
+        Auction.objects.filter(pk=self.online_auction.pk).update(
+            lot_submission_end_date=timezone.now() + datetime.timedelta(days=1)
+        )
+        lot = Lot.objects.create(
+            lot_name=name,
+            auction=self.online_auction,
+            user=self.userB,
+            auctiontos_seller=self.tosB,
+            quantity=1,
+            reserve_price=5,
+            date_end=timezone.now() + datetime.timedelta(days=2),
+        )
+        Lot.objects.filter(pk=lot.pk).update(species=species or self.first)
+        lot.refresh_from_db()
+        return lot
+
+    def post(self, user, lot):
+        self.client.force_login(user)
+        return self.client.post(reverse("lot_species_flag", kwargs={"pk": lot.pk}), {"do": "second"})
+
+    def page(self, user, lot):
+        self.client.force_login(user)
+        return self.client.get(lot.lot_link).content.decode()
+
+    def other_of(self, lot):
+        return self.second if lot.species_id == self.first.pk else self.first
+
+    def test_the_seller_switches_to_the_other_candidate_and_a_vote_is_recorded(self):
+        from auctions.models import SpeciesNameVote
+
+        lot = self.make_lot()
+        other = self.other_of(lot)
+        self.assertIn("Not this?", self.page(self.userB, lot))
+        self.post(self.userB, lot)
+        lot.refresh_from_db()
+        self.assertEqual(lot.species, other)
+        vote = SpeciesNameVote.objects.get(lot=lot)
+        self.assertEqual(vote.chosen_id, other.pk)
+        # Offered once.
+        self.assertNotIn("Not this?", self.page(self.userB, lot))
+
+    def test_buyers_and_other_sellers_never_see_it_and_cannot_use_it(self):
+        lot = self.make_lot()
+        before = lot.species
+        self.assertNotIn("Not this?", self.page(self.reader, lot))
+        self.post(self.reader, lot)
+        lot.refresh_from_db()
+        self.assertEqual(lot.species, before)
+
+    def test_a_confident_match_has_no_link(self):
+        lot = self.make_lot("Cherry shrimp", self.cherry)
+        self.assertIsNone(species_flags.second_choice(lot))
+        self.assertNotIn("Not this?", self.page(self.userB, lot))
+
+    def test_after_submission_closes_only_while_a_flag_is_open(self):
+        lot = self.make_lot()
+        Auction.objects.filter(pk=lot.auction_id).update(
+            lot_submission_end_date=timezone.now() - datetime.timedelta(hours=1)
+        )
+        lot = Lot.objects.get(pk=lot.pk)
+        self.assertNotIn("Not this?", self.page(self.userB, lot))
+        before = lot.species
+        self.post(self.userB, lot)
+        lot.refresh_from_db()
+        self.assertEqual(lot.species, before)
+        SpeciesFlag.objects.create(lot=lot, user=self.reader, species=lot.species)
+        self.post(self.userB, lot)
+        lot.refresh_from_db()
+        self.assertNotEqual(lot.species, before)
+
+    def test_never_once_bid_on_or_sold_except_by_an_auction_admin(self):
+        lot = self.make_lot()
+        before = lot.species
+        Lot.objects.filter(pk=lot.pk).update(winner=self.reader)
+        lot.refresh_from_db()
+        self.assertNotIn("Not this?", self.page(self.userB, lot))
+        self.post(self.userB, lot)
+        lot.refresh_from_db()
+        self.assertEqual(lot.species, before)
+        self.post(self.user, lot)  # the auction's creator
+        lot.refresh_from_db()
+        self.assertNotEqual(lot.species, before)

@@ -1,0 +1,17 @@
+{% extends "auctions/embeds/base.html" %}
+{% comment %}The businesses a club thanks for donating, with their logos. Who is listed is the club's own call: a donation vendor marked as received within the last year and ticked to be thanked on the website.{% endcomment %}
+{% block embed_title %}{{ club_name }} sponsors{% endblock %}
+{% block embed_body %}
+    {% if sponsors %}
+    <ul class="ew-list">
+      {% for sponsor in sponsors %}
+      <li>
+        {% if sponsor.logo %}{% if sponsor.website %}<a href="{{ sponsor.website }}" target="_blank" rel="noopener"><img src="{{ sponsor.logo }}" alt="{{ sponsor.name }}" style="max-height:64px;max-width:200px;display:block;margin-bottom:.25rem"></a>{% else %}<img src="{{ sponsor.logo }}" alt="{{ sponsor.name }}" style="max-height:64px;max-width:200px;display:block;margin-bottom:.25rem">{% endif %}{% endif %}
+        {% if sponsor.website %}<a class="ew-title" href="{{ sponsor.website }}" target="_blank" rel="noopener">{{ sponsor.name }}</a>{% else %}<span class="ew-title">{{ sponsor.name }}</span>{% endif %}
+      </li>
+      {% endfor %}
+    </ul>
+    {% else %}
+    <p class="ew-empty">No sponsors to thank right now.</p>
+    {% endif %}
+{% endblock %}

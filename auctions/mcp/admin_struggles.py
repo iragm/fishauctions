@@ -182,6 +182,66 @@ BUYER_SIGNALS: dict[str, tuple[str, str]] = {
 }
 
 
+NEXT_ACTION_WINDOW = timedelta(minutes=30)
+
+#: Cancels whose half-hour windows one query ORs together.
+WINDOWS_PER_QUERY = 100
+
+
+def _next_actions(rows: list[tuple]) -> dict[str, int]:
+    """What each cancelled bid confirmation was followed by, within ``NEXT_ACTION_WINDOW``, as counts.
+
+    ``rows`` are ``(lot_id, auction_id, user_id, stage, when)``. Read off the person's own rows after the
+    cancel: a bid, joining the auction, another page view; no row is the person leaving. The first thing
+    they did counts. Cancels too recent for the window to have closed are left out. Signed-in people only,
+    because the beacon is, so signing in is never the next step.
+    """
+    from auctions.models import AuctionTOS, Bid, PageView
+
+    now = timezone.now()
+    rows = [row for row in rows if row[4] + NEXT_ACTION_WINDOW <= now]
+    events: dict[Any, list[tuple]] = defaultdict(list)
+
+    def windows(field: str, chunk: list[tuple]) -> Q:
+        # Only each cancel's own half hour, not everything its person did since their earliest cancel.
+        found = Q(pk__in=[])
+        for _lot, _auction, user_id, _stage, when in chunk:
+            found |= Q(**{"user_id": user_id, f"{field}__gt": when, f"{field}__lte": when + NEXT_ACTION_WINDOW})
+        return found
+
+    for start in range(0, len(rows), WINDOWS_PER_QUERY):
+        chunk = rows[start : start + WINDOWS_PER_QUERY]
+        for user_id, lot_id, auction_id, when in Bid.objects.filter(windows("last_bid_time", chunk)).values_list(
+            "user_id", "lot_number_id", "lot_number__auction_id", "last_bid_time"
+        ):
+            events[user_id].append((when, "bid", lot_id, auction_id))
+        for user_id, auction_id, when in AuctionTOS.objects.filter(windows("createdon", chunk)).values_list(
+            "user_id", "auction_id", "createdon"
+        ):
+            events[user_id].append((when, "join", None, auction_id))
+        for user_id, lot_id, when in PageView.objects.filter(windows("date_start", chunk)).values_list(
+            "user_id", "lot_number_id", "date_start"
+        ):
+            events[user_id].append((when, "page", lot_id, None))
+    counts: Counter = Counter()
+    for lot_id, auction_id, user_id, _stage, when in rows:
+        later = sorted((e for e in events[user_id] if when < e[0] <= when + NEXT_ACTION_WINDOW), key=lambda e: e[0])
+        # A bid or join in another auction isn't this cancel's follow-up; a page view of this lot is a reload.
+        for _when, kind, event_lot, event_auction in later:
+            if kind in ("join", "bid") and event_auction != auction_id:
+                continue
+            if kind == "bid":
+                counts["bid on this lot" if event_lot == lot_id else "bid on another lot"] += 1
+            elif kind == "join":
+                counts["joined the auction"] += 1
+            else:
+                counts["reloaded this lot" if event_lot == lot_id else "viewed another page"] += 1
+            break
+        else:
+            counts["nothing, left"] += 1
+    return dict(counts)
+
+
 def _days(params: dict[str, Any]) -> int:
     from .admin_reports import _days as days
 
@@ -528,6 +588,7 @@ def buyer_struggles(request, params: dict[str, Any]) -> dict[str, Any]:
                 {a for _l, a, *_r in stage_rows},
                 {_person(u) for _l, _a, u, *_r in stage_rows},
                 bid_later=came_back if stage_rows else None,
+                next_action=_next_actions(stage_rows) if name == "bid_confirm_cancelled" else None,
                 unit="lots",
             )
         )
