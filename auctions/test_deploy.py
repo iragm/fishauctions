@@ -269,6 +269,24 @@ class UpdateScriptNginxImageTests(SimpleTestCase):
         self.assertIn("NGINX_TAG is not set", result.stdout)
         self.assertNotIn("restore .", calls)
 
+    def test_a_stale_tag_on_swag_is_flagged_but_not_fatal(self):
+        result, calls = self.deploy_with_env("NGINX_IMAGE='lscr.io/linuxserver/swag'\nNGINX_TAG='5.10.0'\n")
+        self.assertIn("overrides the swag release pinned", result.stdout)
+        self.assertIn("pull --ff-only origin staging", calls)
+
+    def test_a_tag_inside_the_image_name_is_refused_before_git(self):
+        for image in ("lscr.io/linuxserver/swag:5.10.0", "nginx@sha256:abc"):
+            with self.subTest(image=image):
+                result, calls = self.deploy_with_env(f"NGINX_IMAGE='{image}'\nNGINX_TAG='1'\n")
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("carries its own tag", result.stdout)
+                self.assertNotIn("restore .", calls)
+
+    def test_a_registry_port_is_not_a_tag(self):
+        result, calls = self.deploy_with_env("NGINX_IMAGE='registry.local:5000/linuxserver/swag'\n")
+        self.assertNotIn("carries its own tag", result.stdout)
+        self.assertIn("pull --ff-only origin staging", calls)
+
     def test_another_image_with_a_tag_goes_ahead(self):
         result, calls = self.deploy_with_env("NGINX_IMAGE='nginx'\nNGINX_TAG='1.30'\n")
         self.assertNotIn("NGINX_TAG is not set", result.stdout)

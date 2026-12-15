@@ -286,7 +286,27 @@ if [ -f "$ENV_FILE" ]; then
     nginx_image="$(get_env_value "NGINX_IMAGE")"
     nginx_tag="$(get_env_value "NGINX_TAG")"
     case "$nginx_image" in
-        ""|lscr.io/linuxserver/swag|linuxserver/swag|ghcr.io/linuxserver/swag) ;;
+        *@*|*:*)
+            # A tag or digest written into the image name gets the pinned tag appended too.
+            case "${nginx_image##*/}" in
+                *@*|*:*)
+                    echo "Update failed: NGINX_IMAGE='$nginx_image' carries its own tag or digest."
+                    echo "Put the image name alone in NGINX_IMAGE (and a version, if any, in NGINX_TAG)."
+                    echo "Nothing was changed."
+                    exit 1
+                    ;;
+            esac
+            ;;
+    esac
+    case "$nginx_image" in
+        "") ;;
+        linuxserver/swag|*/linuxserver/swag)
+            if [ -n "$nginx_tag" ]; then
+                echo "NOTE: NGINX_TAG='$nginx_tag' in .env overrides the swag release pinned in"
+                echo "docker-compose.yaml, so this host misses every pin bump (and the nginx security"
+                echo "fixes they carry). Remove NGINX_TAG from .env unless you are holding back on purpose."
+            fi
+            ;;
         *)
             if [ -z "$nginx_tag" ]; then
                 echo "Update failed: NGINX_IMAGE is set to '$nginx_image' but NGINX_TAG is not set."
@@ -407,7 +427,7 @@ backup_certs
 # From here on git has advanced, so every failure below says so: the old containers are still
 # serving the previous build, and re-running ./update.sh after fixing the error is the recovery.
 if ! docker compose pull --ignore-buildable; then
-    echo "Update failed during 'docker compose pull' (registry error or bad image tag in .env)."
+    echo "Update failed during 'docker compose pull' (registry error, or a bad image tag in docker-compose.yaml or .env)."
     echo "Code was already updated by git, but containers were NOT restarted -- the site is"
     echo "still running the previous build. Fix the error above and re-run ./update.sh."
     exit 1

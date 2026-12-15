@@ -10,12 +10,21 @@ description: The weekly upgrade of every pinned package, in this repository (lan
 1. Branch `claude/deps-<date>` from `origin/staging`. In a cloud session, wait for `logs/.stack-ready`.
 2. `./.github/scripts/update-packages.sh --upgrade`, then `./download_vendor_resources.sh`. Never edit
    `requirements.txt` by hand.
-3. If nothing changed, delete the branch and stop.
-4. Land it exactly as the `staging-flow` skill says. When an upgrade breaks something, fix the code
+3. The swag pin in `docker-compose.yaml` (the `${NGINX_TAG:-x.y.z}` after `NGINX_IMAGE:+`): a
+   swag version tag gets weekly rebuilds with Alpine's nginx fixes only until swag's next release,
+   so move it to the newest `x.y.z` swag has released (list `ghcr.io/v2/linuxserver/swag/tags`,
+   anonymous token). Pull that tag, check `nginx -v`, and run `nginx -t` in it on the rendered
+   `nginx.prod.conf.template` (`sed s@__SITE_DOMAIN__@example.com@g`, mounted at
+   `/config/nginx/site-confs/default.conf`, with `nginx_fishauctions.conf` at
+   `/etc/nginx/nginx_fishauctions.conf`, on the stack's network; strip the `listen [::]` lines
+   in a cloud session, which has no IPv6). A failing `nginx -t` holds the pin back; say why.
+   The mariadb and redis series pins don't move here: MariaDB can never go back down.
+4. If nothing changed, delete the branch and stop.
+5. Land it exactly as the `staging-flow` skill says. When an upgrade breaks something, fix the code
    for the new version if the fix is small and clear. Otherwise hold that one package back in
    `requirements.in` (`pkg<N`, with a comment saying why and what would lift it), recompile, and say
    so at the end.
-5. End with the notable upgrades (majors, anything security-related) and anything held back.
+6. End with the notable upgrades (majors, anything security-related) and anything held back.
 
 ## The app repository (iragm/fishauctions-app)
 
