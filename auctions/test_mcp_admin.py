@@ -866,6 +866,44 @@ class AdminJobProposalTests(AdminEndpointCase):
         self.assertIn("already blocked", proposal.results[0]["said"])
         self.assertEqual(BlockedEmailDomain.objects.filter(domain="spam-leads.example").count(), 1)
 
+    def test_a_user_agent_is_blocked_only_once_approved_and_unblocked_the_same_way(self):
+        from auctions.models import BlockedUserAgent
+
+        agent = "Mozilla/5.0 (X11; Linux x86_64) Scraper/1.0"
+        result = self.propose("block_user_agent", {"user_agent": f"  {agent} ", "where": "Club_Sites"})
+        self.assertFalse(result["isError"], result)
+        self.assertEqual(BlockedUserAgent.blocked(), {})
+        proposal = self.approve()
+        self.assertEqual(proposal.status, AgentProposal.STATUS_APPLIED, proposal.results)
+        self.assertEqual(BlockedUserAgent.blocked(), {agent: True})
+        # The same string everywhere moves the block rather than refusing it.
+        self.assertFalse(self.propose("block_user_agent", {"user_agent": agent})["isError"])
+        self.assertEqual(self.approve().status, AgentProposal.STATUS_APPLIED)
+        self.assertEqual(BlockedUserAgent.blocked(), {agent: False})
+        self.assertFalse(self.propose("unblock_user_agent", {"user_agent": agent})["isError"])
+        proposal = self.approve()
+        self.assertEqual(proposal.status, AgentProposal.STATUS_APPLIED, proposal.results)
+        self.assertEqual(BlockedUserAgent.blocked(), {})
+
+    def test_a_bad_or_redundant_user_agent_step_is_refused_when_proposed(self):
+        from auctions.models import BlockedUserAgent
+
+        BlockedUserAgent.objects.create(user_agent="curl/8.0")
+        for tool, arguments, expected in (
+            ("block_user_agent", {}, "Say which"),
+            ("block_user_agent", {"user_agent": "   "}, "Say which"),
+            ("block_user_agent", {"user_agent": "x" * 501}, "500 characters"),
+            ("block_user_agent", {"user_agent": "a\nb"}, "one line"),
+            ("block_user_agent", {"user_agent": "curl/9", "where": "mars"}, "where is"),
+            ("block_user_agent", {"user_agent": "curl/8.0"}, "already blocked"),
+            ("unblock_user_agent", {"user_agent": "curl/9"}, "isn't blocked"),
+        ):
+            with self.subTest(tool=tool, arguments=arguments):
+                result = self.propose(tool, arguments)
+                self.assertTrue(result["isError"])
+                self.assertIn(expected, result["content"][0]["text"])
+        self.assertFalse(AgentProposal.objects.exists())
+
     def test_a_club_already_on_the_site_is_refused_when_proposed(self):
         Club.objects.create(name="Harbor Aquarium Society", homepage="https://www.harboraquarium.example.org/")
         for arguments in (

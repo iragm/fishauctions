@@ -456,6 +456,17 @@ class AbandonedBidBeacon(APIView):
         return HttpResponse(status=204)
 
 
+def another_clubs_auction_on_club_host(request, auction) -> bool:
+    """A view, on one club's website, of an auction some other club (or nobody's club) runs.
+
+    A club's site only links to its own auctions (``club_sites.share_origin``), so arriving at another
+    club's lot under its ``/a/`` is a crawler walking the whole site through it: the December 2026
+    residential-proxy scraper did exactly that, on a current Chrome no other check could tell apart.
+    """
+    site = getattr(request, "club_site", None)
+    return bool(site and auction and auction.club_id != site.club_id)
+
+
 def beacon_subject(model, pk, **extra):
     """The lot or auction a page view names, or None. Empty or junk pks mean not given, not a 500."""
     if not pk:
@@ -519,7 +530,11 @@ class PageViewCreate(APIView):
                         campaign.result = "JOINED"
                         campaign.save()
             # A scraper's view is not counted, but a person caught by mistake still gets the rest.
-            if user or not (is_automated_browser(request.META.get("HTTP_USER_AGENT", "")) or is_scraper_network(ip)):
+            if user or not (
+                is_automated_browser(request.META.get("HTTP_USER_AGENT", ""))
+                or is_scraper_network(ip)
+                or another_clubs_auction_on_club_host(request, auction)
+            ):
                 PageView.objects.create(
                     lot_number=lot_number,
                     url=url,

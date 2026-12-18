@@ -53,6 +53,7 @@ from django.db.models import (
 from django.db.models.expressions import RawSQL
 from django.db.models.functions import Cast, Coalesce
 from django.db.models.query import QuerySet
+from django.db.models.signals import post_delete, post_save
 from django.urls import NoReverseMatch, reverse
 from django.utils import html, timezone
 from django.utils.crypto import constant_time_compare
@@ -16526,6 +16527,51 @@ class BlockedEmailAddress(models.Model):
     def blocks(cls, email: str) -> bool:
         email = (email or "").strip()
         return bool(email) and cls.objects.filter(email__iexact=email).exists()
+
+
+class BlockedUserAgent(models.Model):
+    """One exact User-Agent string answered 403 when nobody is signed in (``middleware.BlockedUserAgentMiddleware``).
+
+    Exact, because today's scraper copies a real browser's string: a pattern would catch the people
+    using that browser too. ``club_sites_only`` keeps the block to club websites' hosts, where a
+    scraper walking other clubs' lots under ``/a/`` was the reason for this. Added and removed by the
+    owner's ``block_user_agent`` / ``unblock_user_agent`` proposals, or in the admin.
+    """
+
+    CACHE_KEY = "blocked_user_agents"
+
+    user_agent = models.CharField(max_length=500, unique=True)
+    club_sites_only = models.BooleanField(default=False)
+    club_sites_only.help_text = "Only on club websites' hosts; the main site still answers it."
+    createdon = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["user_agent"]
+
+    def __str__(self):
+        return self.user_agent
+
+    def save(self, *args, **kwargs):
+        self.user_agent = (self.user_agent or "").strip()
+        super().save(*args, **kwargs)
+
+    @classmethod
+    def blocked(cls) -> dict[str, bool]:
+        """Every blocked string, with whether it is blocked on club hosts only. Cached; every save and
+        delete clears it (``forget``), and it expires anyway so a missed clear can't last."""
+        found = cache.get(cls.CACHE_KEY)
+        if found is None:
+            found = dict(cls.objects.values_list("user_agent", "club_sites_only"))
+            cache.set(cls.CACHE_KEY, found, 300)
+        return found
+
+    @classmethod
+    def forget(cls, **kwargs):
+        cache.delete(cls.CACHE_KEY)
+
+
+post_save.connect(BlockedUserAgent.forget, sender=BlockedUserAgent)
+post_delete.connect(BlockedUserAgent.forget, sender=BlockedUserAgent)
 
 
 class ContactMessage(models.Model):

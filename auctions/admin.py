@@ -29,6 +29,7 @@ from .models import (
     Bid,
     BlockedEmailAddress,
     BlockedEmailDomain,
+    BlockedUserAgent,
     Category,
     ChunkedJobState,
     Club,
@@ -1631,6 +1632,14 @@ class BlockedEmailDomainAdmin(admin.ModelAdmin):
 
     list_display = ("domain", "createdon")
     search_fields = ("domain",)
+
+
+@admin.register(BlockedUserAgent)
+class BlockedUserAgentAdmin(admin.ModelAdmin):
+    """Exact User-Agent strings answered 403 when nobody is signed in."""
+
+    list_display = ("user_agent", "club_sites_only", "createdon")
+    search_fields = ("user_agent",)
 
 
 @admin.register(BlockedEmailAddress)

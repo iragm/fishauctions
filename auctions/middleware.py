@@ -6,7 +6,7 @@ import logging
 import time
 
 from django.conf import settings
-from django.http import HttpResponsePermanentRedirect
+from django.http import HttpResponseForbidden, HttpResponsePermanentRedirect
 from django.utils.cache import add_never_cache_headers
 
 from auctions.crawlers import is_crawler
@@ -91,6 +91,44 @@ class CrawlerSessionMiddleware:
         if session is not None and session.modified and is_crawler(request):
             session.modified = False
         return response
+
+
+class BlockedUserAgentMiddleware:
+    """Answer 403 to a ``BlockedUserAgent`` string when nobody is signed in.
+
+    After ``AuthenticationMiddleware``, because a member is never turned away by a string someone
+    else's scraper copied, and the sign-in pages stay open so a person caught by it can get past.
+    Before ``BlockerMiddleware``, so a scraper's 403s are not a member's blockers.
+    """
+
+    #: The main site's sign-in, sign-up and password pages (allauth's, at the root). A club host signs
+    #: in on the main site, so it needs none.
+    SIGN_IN_PREFIXES = ("/login/", "/signup/", "/password/", "/confirm-email/", "/google/", "/apple/", "/facebook/")
+
+    def __init__(self, get_response):
+        self.get_response = get_response
+
+    def __call__(self, request):
+        if self.blocks(request):
+            return HttpResponseForbidden("Forbidden", content_type="text/plain")
+        return self.get_response(request)
+
+    def blocks(self, request) -> bool:
+        from auctions.models import BlockedUserAgent
+
+        agent = request.META.get("HTTP_USER_AGENT", "").strip()
+        if not agent:
+            return False
+        club_sites_only = BlockedUserAgent.blocked().get(agent)
+        if club_sites_only is None:
+            return False
+        club_host = getattr(request, "club_site", None) is not None
+        if club_sites_only and not club_host:
+            return False
+        if not club_host and request.path.startswith(self.SIGN_IN_PREFIXES):
+            return False
+        user = getattr(request, "user", None)
+        return not (user and user.is_authenticated)
 
 
 class PrivatePageMiddleware:
