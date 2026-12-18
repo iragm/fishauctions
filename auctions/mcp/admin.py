@@ -3036,6 +3036,84 @@ def block_email_domain(request, params: dict[str, Any]) -> dict[str, Any]:
     return _ok("Blocked that domain: the contact form now ignores signed-out senders from it.")
 
 
+def _blocked_agent(params: dict[str, Any]) -> tuple[str, str]:
+    """The exact User-Agent a block or unblock step names, and why it can't be used (or ``""``)."""
+    agent = _str(params, "user_agent").strip()
+    if not agent:
+        return "", "Say which User-Agent string to block, exactly as the requests send it."
+    if len(agent) > 500:
+        return "", "That is longer than a User-Agent this can block (500 characters)."
+    if any(ord(c) < 32 for c in agent):
+        return "", "A User-Agent is one line of text."
+    return agent, ""
+
+
+def _where(params: dict[str, Any]) -> tuple[bool, str]:
+    """Whether a block is for club websites only, from ``where``; and why ``where`` can't be read."""
+    where = _str(params, "where").strip().lower() or "everywhere"
+    if where not in ("everywhere", "club_sites"):
+        return False, "where is everywhere or club_sites."
+    return where == "club_sites", ""
+
+
+def _block_agent_problem(params: dict[str, Any]) -> str:
+    """Refuse, when proposed, a string that isn't usable, or a block that is already exactly in place."""
+    from auctions.models import BlockedUserAgent
+
+    agent, problem = _blocked_agent(params)
+    club_sites_only, where_problem = _where(params)
+    if problem or where_problem:
+        return problem or where_problem
+    if BlockedUserAgent.objects.filter(user_agent=agent, club_sites_only=club_sites_only).exists():
+        return "That User-Agent is already blocked there."
+    return ""
+
+
+def block_user_agent(request, params: dict[str, Any]) -> dict[str, Any]:
+    """Answer one exact User-Agent 403 when nobody is signed in (:class:`auctions.models.BlockedUserAgent`),
+    everywhere or on club websites only. Blocking one already blocked elsewhere moves its block."""
+    from auctions.models import BlockedUserAgent
+
+    if not request.user.is_superuser:
+        raise PermissionDenied
+    agent, problem = _blocked_agent(params)
+    club_sites_only, where_problem = _where(params)
+    if problem or where_problem:
+        return _error(problem or where_problem)
+    where = "on club websites" if club_sites_only else "everywhere"
+    row, created = BlockedUserAgent.objects.get_or_create(
+        user_agent=agent, defaults={"club_sites_only": club_sites_only}
+    )
+    if not created:
+        if row.club_sites_only == club_sites_only:
+            return _ok(f"That User-Agent was already blocked {where}.")
+        row.club_sites_only = club_sites_only
+        row.save()
+    return _ok(f"Blocked that User-Agent {where} for anyone not signed in.")
+
+
+def _unblock_agent_problem(params: dict[str, Any]) -> str:
+    from auctions.models import BlockedUserAgent
+
+    agent, problem = _blocked_agent(params)
+    if problem:
+        return problem
+    return "" if BlockedUserAgent.objects.filter(user_agent=agent).exists() else "That User-Agent isn't blocked."
+
+
+def unblock_user_agent(request, params: dict[str, Any]) -> dict[str, Any]:
+    """Lift a :class:`auctions.models.BlockedUserAgent` block."""
+    from auctions.models import BlockedUserAgent
+
+    if not request.user.is_superuser:
+        raise PermissionDenied
+    agent, problem = _blocked_agent(params)
+    if problem:
+        return _error(problem)
+    deleted, _ = BlockedUserAgent.objects.filter(user_agent=agent).delete()
+    return _ok("Unblocked that User-Agent." if deleted else "That User-Agent wasn't blocked.")
+
+
 #: Changes a proposal may name that no assistant can make directly: they exist so that a person
 #: approving a proposal is the one making them. Never registered, so neither /mcp/ nor the palette
 #: can reach them.
@@ -3392,6 +3470,33 @@ APPROVAL_ONLY: dict[str, Action] = {
             confirm_template="Block a contact form domain",
             resolver=block_email_domain,
         ),
+        Action(
+            name="block_user_agent",
+            description=(
+                "Answer one exact User-Agent string with 403 for anyone not signed in: everywhere, or only on "
+                "club websites' hosts. Only page fetches without a token; signed-in members, sign-in pages, "
+                "webhooks, API and MCP clients are never blocked. Exact match, so copy the string from the "
+                "traffic, whole; a current browser's stock string blocks every signed-out visitor on it, so "
+                "prefer club_sites for those."
+            ),
+            params={
+                "user_agent": "string, required. The whole User-Agent string, exactly as sent.",
+                "where": "string, optional. everywhere (the default) or club_sites.",
+            },
+            danger=DANGER_CONFIRM,
+            idempotent=True,
+            confirm_template="Block a User-Agent",
+            resolver=block_user_agent,
+        ),
+        Action(
+            name="unblock_user_agent",
+            description="Lift a block_user_agent block, wherever it applied.",
+            params={"user_agent": "string, required. The whole User-Agent string, exactly as blocked."},
+            danger=DANGER_CONFIRM,
+            idempotent=True,
+            confirm_template="Unblock a User-Agent",
+            resolver=unblock_user_agent,
+        ),
         # The species gaps page's buttons and the backfill command's answers.
         *admin_species.APPROVAL_ONLY,
     ]
@@ -3418,6 +3523,8 @@ PROPOSAL_CHECKS = {
     "add_palette_shortcut": _shortcut_problem,
     "block_email_address": _block_email_problem,
     "block_email_domain": _block_domain_problem,
+    "block_user_agent": _block_agent_problem,
+    "unblock_user_agent": _unblock_agent_problem,
     "save_transcription": _transcription_problem,
     **admin_species.PROPOSAL_CHECKS,
 }

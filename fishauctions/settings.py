@@ -281,6 +281,8 @@ MIDDLEWARE = [
     "django.middleware.csrf.CsrfViewMiddleware",
     "django.contrib.auth.middleware.AuthenticationMiddleware",
     "auctions.log_context.UserContextMiddleware",  # Adds the user's pk to this request's log lines
+    # After AuthenticationMiddleware: a signed-in member is never turned away by a blocked User-Agent.
+    "auctions.middleware.BlockedUserAgentMiddleware",
     "django.contrib.messages.middleware.MessageMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
     "django_htmx.middleware.HtmxMiddleware",

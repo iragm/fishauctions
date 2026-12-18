@@ -41,7 +41,7 @@ from user_agents import parse
 from webpush import send_user_notification
 from webpush.models import PushInformation
 
-from auctions import blockers
+from auctions import blockers, club_sites
 from auctions.client_ip import client_ip
 from auctions.crawlers import is_automated_browser, is_crawler, is_scraper_network
 from auctions.filters import (
@@ -456,6 +456,22 @@ class AbandonedBidBeacon(APIView):
         return HttpResponse(status=204)
 
 
+def another_clubs_auction_on_club_host(request, auction, referrer: str) -> bool:
+    """A view, on one club's website, of an auction some other club (or nobody's club) runs, that
+    the visitor didn't reach from a page of that same website.
+
+    A club's site links to its own auctions (``club_sites.share_origin``), and the rest of this site
+    under its ``/a/`` is reached by clicking through from one of its pages. Landing straight on another
+    club's lot there is a crawler walking the whole site through it: the December 2026 residential-proxy
+    scraper did exactly that, on a current Chrome no other check could tell apart.
+    """
+    site = getattr(request, "club_site", None)
+    if not (site and auction and auction.club_id != site.club_id):
+        return False
+    came_from = (urlsplit(referrer).hostname or "").lower()
+    return came_from != club_sites.host_of(request)
+
+
 def beacon_subject(model, pk, **extra):
     """The lot or auction a page view names, or None. Empty or junk pks mean not given, not a 500."""
     if not pk:
@@ -519,7 +535,11 @@ class PageViewCreate(APIView):
                         campaign.result = "JOINED"
                         campaign.save()
             # A scraper's view is not counted, but a person caught by mistake still gets the rest.
-            if user or not (is_automated_browser(request.META.get("HTTP_USER_AGENT", "")) or is_scraper_network(ip)):
+            if user or not (
+                is_automated_browser(request.META.get("HTTP_USER_AGENT", ""))
+                or is_scraper_network(ip)
+                or another_clubs_auction_on_club_host(request, auction, data.get("referrer") or "")
+            ):
                 PageView.objects.create(
                     lot_number=lot_number,
                     url=url,
