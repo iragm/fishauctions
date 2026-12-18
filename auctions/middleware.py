@@ -96,36 +96,66 @@ class CrawlerSessionMiddleware:
 class BlockedUserAgentMiddleware:
     """Answer 403 to a ``BlockedUserAgent`` string when nobody is signed in.
 
-    After ``AuthenticationMiddleware``, because a member is never turned away by a string someone
-    else's scraper copied, and the sign-in pages stay open so a person caught by it can get past.
-    Before ``BlockerMiddleware``, so a scraper's 403s are not a member's blockers.
+    Only a page or file being fetched (GET or HEAD) with no ``Authorization`` header: a webhook, a
+    form, an OAuth or API-key client and the MCP endpoints are never refused by it, so the owner's
+    own connector can always lift a block. After ``AuthenticationMiddleware``, because a member is
+    never turned away by a string someone else's scraper copied, and every sign-in page (the main
+    site's, and a club host's hand-off to it) stays open, linked from the 403, so a person caught
+    by it can get past. Before ``BlockerMiddleware``, so a scraper's 403s are not a member's blockers.
     """
 
-    #: The main site's sign-in, sign-up and password pages (allauth's, at the root). A club host signs
-    #: in on the main site, so it needs none.
-    SIGN_IN_PREFIXES = ("/login/", "/signup/", "/password/", "/confirm-email/", "/google/", "/apple/", "/facebook/")
+    #: Sign-in, sign-up and password pages: allauth's at the root and a social sign-up's last step,
+    #: the club-site sign-in hand-off, and a club host's own ``/a/login/`` and ``/sso/``. No trailing
+    #: slash, because the slash is added by ``CommonMiddleware`` only after this has answered.
+    OPEN_PREFIXES = (
+        "/login",
+        "/signup",
+        "/password",
+        "/confirm-email",
+        "/google/",
+        "/apple/",
+        "/facebook/",
+        "/3rdparty/",
+        "/social/",
+        "/club-site/sign-in",
+        "/sso/",
+        "/a/login",
+        "/a/signup",
+        "/a/password",
+        # Token and key clients, which a stolen browser string must not cut off.
+        "/mcp",
+        "/o/",
+        "/.well-known/",
+        "/api/v1/",
+        "/api/mobile/",
+    )
 
     def __init__(self, get_response):
         self.get_response = get_response
 
     def __call__(self, request):
         if self.blocks(request):
-            return HttpResponseForbidden("Forbidden", content_type="text/plain")
+            sign_in = "/a/login/" if getattr(request, "club_site", None) else "/login/"
+            return HttpResponseForbidden(
+                f'<!DOCTYPE html><title>Forbidden</title><p><a href="{sign_in}">Sign in</a></p>',
+                content_type="text/html; charset=utf-8",
+            )
         return self.get_response(request)
 
     def blocks(self, request) -> bool:
         from auctions.models import BlockedUserAgent
 
+        if request.method not in ("GET", "HEAD") or request.META.get("HTTP_AUTHORIZATION"):
+            return False
         agent = request.META.get("HTTP_USER_AGENT", "").strip()
         if not agent:
             return False
         club_sites_only = BlockedUserAgent.blocked().get(agent)
         if club_sites_only is None:
             return False
-        club_host = getattr(request, "club_site", None) is not None
-        if club_sites_only and not club_host:
+        if club_sites_only and getattr(request, "club_site", None) is None:
             return False
-        if not club_host and request.path.startswith(self.SIGN_IN_PREFIXES):
+        if request.path.startswith(self.OPEN_PREFIXES):
             return False
         user = getattr(request, "user", None)
         return not (user and user.is_authenticated)

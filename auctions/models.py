@@ -20,6 +20,7 @@ import uuid as uuid_module
 from datetime import time
 from decimal import ROUND_HALF_UP, Decimal
 from random import randint
+from time import monotonic
 from urllib.parse import quote_plus
 
 import channels.layers
@@ -16557,18 +16558,44 @@ class BlockedUserAgent(models.Model):
 
     @classmethod
     def blocked(cls) -> dict[str, bool]:
-        """Every blocked string, with whether it is blocked on club hosts only. Cached; every save and
-        delete clears it (``forget``), and it expires anyway so a missed clear can't last."""
-        found = cache.get(cls.CACHE_KEY)
+        """Every blocked string, with whether it is blocked on club hosts only.
+
+        Asked on every request, so it is kept in this process for a minute and in Redis for five;
+        every save and delete clears both (``forget``), so the process that made the change sees it
+        at once and the others within a minute. Redis or the database being down blocks nobody
+        rather than failing the request.
+        """
+        now = monotonic()
+        if _BLOCKED_AGENTS["until"] > now:
+            return _BLOCKED_AGENTS["found"]
+        try:
+            found = cache.get(cls.CACHE_KEY)
+        except Exception:
+            found = None
         if found is None:
-            found = dict(cls.objects.values_list("user_agent", "club_sites_only"))
-            cache.set(cls.CACHE_KEY, found, 300)
+            try:
+                found = dict(cls.objects.values_list("user_agent", "club_sites_only"))
+            except Exception:
+                logger.exception("Could not read the blocked User-Agents; blocking none")
+                return {}
+            try:
+                cache.set(cls.CACHE_KEY, found, 300)
+            except Exception:
+                pass
+        _BLOCKED_AGENTS.update(found=found, until=now + 60)
         return found
 
     @classmethod
     def forget(cls, **kwargs):
-        cache.delete(cls.CACHE_KEY)
+        _BLOCKED_AGENTS.update(found={}, until=0.0)
+        try:
+            cache.delete(cls.CACHE_KEY)
+        except Exception:
+            logger.exception("Could not clear the cached blocked User-Agents")
 
+
+#: ``BlockedUserAgent.blocked`` in this process.
+_BLOCKED_AGENTS: dict = {"found": {}, "until": 0.0}
 
 post_save.connect(BlockedUserAgent.forget, sender=BlockedUserAgent)
 post_delete.connect(BlockedUserAgent.forget, sender=BlockedUserAgent)

@@ -3474,8 +3474,10 @@ APPROVAL_ONLY: dict[str, Action] = {
             name="block_user_agent",
             description=(
                 "Answer one exact User-Agent string with 403 for anyone not signed in: everywhere, or only on "
-                "club websites' hosts. Signed-in members and the main site's sign-in pages are never blocked. "
-                "Exact match only, so copy the string from the traffic, whole."
+                "club websites' hosts. Only page fetches without a token; signed-in members, sign-in pages, "
+                "webhooks, API and MCP clients are never blocked. Exact match, so copy the string from the "
+                "traffic, whole; a current browser's stock string blocks every signed-out visitor on it, so "
+                "prefer club_sites for those."
             ),
             params={
                 "user_agent": "string, required. The whole User-Agent string, exactly as sent.",

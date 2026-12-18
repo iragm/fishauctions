@@ -869,7 +869,9 @@ class AdminJobProposalTests(AdminEndpointCase):
     def test_a_user_agent_is_blocked_only_once_approved_and_unblocked_the_same_way(self):
         from auctions.models import BlockedUserAgent
 
-        agent = "Mozilla/5.0 (X11; Linux x86_64) Scraper/1.0"
+        BlockedUserAgent.forget()
+        self.addCleanup(BlockedUserAgent.forget)
+        agent = "Mozilla/5.0 (X11; Linux x86_64) AdminJobProposalTests/1.0"
         result = self.propose("block_user_agent", {"user_agent": f"  {agent} ", "where": "Club_Sites"})
         self.assertFalse(result["isError"], result)
         self.assertEqual(BlockedUserAgent.blocked(), {})
