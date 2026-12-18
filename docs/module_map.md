@@ -232,13 +232,13 @@ this only quotes its opening sentence.
   `FeedbackRefused`, `clean_source`, `record_change`, `set_feedback`
 - **`mailchimp.py`** (656 lines)
   One-way Django -> Mailchimp sync for clubs.
-- **`middleware.py`** (302 lines)
+- **`middleware.py`** (332 lines)
   Custom middleware for the auctions application.
   `ContentSecurityPolicyMiddleware`, `ShortAnonymousSessionMiddleware`, `CrawlerSessionMiddleware`, `BlockedUserAgentMiddleware`, `PrivatePageMiddleware`, `MobileAppMiddleware`, `SlowRequestMiddleware`, `ClubSiteHostMiddleware`
 - **`model_caching.py`** (79 lines)
   ``@cached_property`` on a model, and the invalidation that makes it safe.
   `InvalidatesRelatedCache`, `CachedPropertiesMixin`
-- **`models.py`** (16595 lines)
+- **`models.py`** (16622 lines)
   The database: 80 models, mostly in one file because 29 of them form a single dependency cycle
 - **`moderation_admin.py`** (175 lines)
   The Django admin for the moderation queue: reports, copyright notices, strikes, and library documents.
@@ -430,7 +430,7 @@ this only quotes its opening sentence.
 - **`test_blank_email.py`** (49 lines)
   An account with no email address matches nobody by email.
   `BlankEmailTests`
-- **`test_blocked_user_agents.py`** (81 lines)
+- **`test_blocked_user_agents.py`** (109 lines)
   BlockedUserAgent's 403, and the page view beacon on a club website for another club's auction.
   `BlockedUserAgentTests`, `ClubHostPageViewTests`
 - **`test_blockers.py`** (327 lines)
@@ -641,7 +641,7 @@ this only quotes its opening sentence.
   Gaps left by test_marketing.py and test_celery_tasks.py: the per-member Mailchimp and Brevo sync
 - **`test_mcp.py`** (1730 lines)
   Tests for the MCP tool catalogue.
-- **`test_mcp_admin.py`** (2668 lines)
+- **`test_mcp_admin.py`** (2670 lines)
   The superusers' read-only endpoint, ``/mcp/admin/``, and the proposals that are its only way to change
 - **`test_mcp_admin_reports.py`** (767 lines)
   The growth reports on ``/mcp/admin/`` (:mod:`auctions.mcp.admin_reports`), the 404 page's title they
@@ -1093,7 +1093,7 @@ The library: documents people upload, read into text, and searched from ``/libra
 
 The site's Model Context Protocol server, and the tool catalogue behind it.
 
-- **`admin.py`** (4140 lines)
+- **`admin.py`** (4142 lines)
   ``/mcp/admin/``: the site as its superusers' agents read it, and the changes they may only propose.
 - **`admin_reports.py`** (2202 lines)
   Nineteen reports on ``/mcp/admin/`` that each settle one growth decision, read-only and with nobody named.
@@ -1242,7 +1242,7 @@ Every view on the site, split by the part of it the view belongs to.
 - **`admin_checklist.py`** (1053 lines)
   The admin setup checklist: the one page that says what a new site still needs.
   `AdminSetupChecklistView`
-- **`ajax.py`** (898 lines)
+- **`ajax.py`** (903 lines)
   The small endpoints pages call: POST targets, HTMx fragments and moderation actions.
 - **`auction_admin.py`** (1292 lines)
   Setting an auction up and running the room: pickup locations, users, check-in.

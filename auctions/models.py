@@ -16581,7 +16581,7 @@ class BlockedUserAgent(models.Model):
             try:
                 cache.set(cls.CACHE_KEY, found, 300)
             except Exception:
-                pass
+                logger.warning("Could not cache the blocked User-Agents")
         _BLOCKED_AGENTS.update(found=found, until=now + 60)
         return found
 
