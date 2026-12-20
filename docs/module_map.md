@@ -38,7 +38,7 @@ this only quotes its opening sentence.
 - **`account_nav.py`** (201 lines)
   The **Account setup** menu: which pages are in it, which one you're on, and where /account/setup/ lands.
   `Row`, `Group`, `active_page`, `remember`, `landing_url`, `groups_for`
-- **`admin.py`** (1681 lines)
+- **`admin.py`** (1689 lines)
   The Django admin: staff-only, and the few jobs that only live here.
 - **`admin_paginator.py`** (50 lines)
   Paginate the admin's biggest changelists without counting the whole table.
@@ -238,7 +238,7 @@ this only quotes its opening sentence.
 - **`model_caching.py`** (79 lines)
   ``@cached_property`` on a model, and the invalidation that makes it safe.
   `InvalidatesRelatedCache`, `CachedPropertiesMixin`
-- **`models.py`** (16682 lines)
+- **`models.py`** (16712 lines)
   The database: 80 models, mostly in one file because 29 of them form a single dependency cycle
 - **`moderation_admin.py`** (175 lines)
   The Django admin for the moderation queue: reports, copyright notices, strikes, and library documents.
@@ -321,6 +321,9 @@ this only quotes its opening sentence.
 - **`speaker_duplicates.py`** (220 lines)
   Duplicate speakers in the directory: finding them, and folding one into another.
   `name_key`, `possible_matches`, `duplicate_groups`, `suggested_keep`, `merge_problem`, `merge_speakers`, `link_speaker_to_account`
+- **`speaker_library_emails.py`** (183 lines)
+  Three emails about the speaker directory and the library, each once per person ever.
+  `enabled`, `organizers`, `name_matches`, `send_speaker_library_emails`
 - **`speaker_topics.py`** (200 lines)
   The speaker directory's fixed topic vocabulary.
   `canonical_topic_name`, `topic_needs_review`, `ensure_speaker_topics`
@@ -347,7 +350,7 @@ this only quotes its opening sentence.
   `script_tag`, `club_url`, `auction_summary`, `auction_description`, `auction_event`, `club_events`
 - **`tables.py`** (1832 lines)
   The ``django_tables2`` tables behind every list on the site.
-- **`tasks.py`** (2185 lines)
+- **`tasks.py`** (2193 lines)
   Celery tasks for the auctions app. Many wrap the management command of the same name.
 - **`template_a11y.py`** (93 lines)
   Two accessibility rules a template cannot break twice, checked against template source.
@@ -828,6 +831,9 @@ this only quotes its opening sentence.
 - **`test_source_code.py`** (324 lines)
   The source code reader: what it can serve, and -- much more to the point -- what it cannot.
   `FakeResponse`, `fake_get`, `SourceTestCase`, `RepositorySettingTests`, `TheArchiveIsTheAllowlistTests`, `ReadingTests`, `ContentSearchTests`, `ReadSourceToolTests`
+- **`test_speaker_library_emails.py`** (248 lines)
+  The speaker directory and library emails (``auctions/speaker_library_emails.py``), the admin stamp they
+  `Helpers`, `OffByDefaultTests`, `OrganizerTests`, `NameMatchTests`, `WordingTests`, `SpeakerDuplicateFlagTests`
 - **`test_speaker_public.py`** (839 lines)
   The public speaker directory: adding yourself, "This is me" claims, what search engines see, and
 - **`test_speakers.py`** (1454 lines)
@@ -1102,7 +1108,7 @@ The library: documents people upload, read into text, and searched from ``/libra
 
 The site's Model Context Protocol server, and the tool catalogue behind it.
 
-- **`admin.py`** (4251 lines)
+- **`admin.py`** (4256 lines)
   ``/mcp/admin/``: the site as its superusers' agents read it, and the changes they may only propose.
 - **`admin_reports.py`** (2202 lines)
   Nineteen reports on ``/mcp/admin/`` that each settle one growth decision, read-only and with nobody named.
@@ -1378,7 +1384,7 @@ This will make sure the app is always imported when
   `LogWebsocketExceptions`, `ClubSiteOriginValidator`
 - **`asgi_old.py`** (25 lines)
   ASGI config for fishauctions project.
-- **`celery.py`** (342 lines)
+- **`celery.py`** (347 lines)
   Celery configuration: the app, its beat schedule, and the self-scheduling tasks started at boot.
   `use_django_logging`, `start_auction_stats_task`, `start_bap_recalculation_tasks`, `record_container_start`, `debug_task`
 - **`custom_scheduler.py`** (53 lines)
@@ -1390,7 +1396,7 @@ This will make sure the app is always imported when
 - **`retired_models.py`** (23 lines)
   OpenAI's retired model ids and the replacements it names, so a .env naming an old model keeps working.
   `current_openai_model`
-- **`settings.py`** (1369 lines)
+- **`settings.py`** (1371 lines)
   Django settings for fishauctions. Reads .env; variables are documented in .env.example.
 - **`static_storage.py`** (52 lines)
   Content-hashed names for `/static/`, tolerant of the two things that would break a deploy.

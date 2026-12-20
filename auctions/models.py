@@ -1745,6 +1745,11 @@ class ClubMember(CachedPropertiesMixin, ContactRecord):
     permission_admin = models.BooleanField(
         default=False, help_text="Full admin access — grants all other permissions.  Use only if absolutely necessary."
     )
+    admin_since = models.DateTimeField(null=True, blank=True, editable=False)
+    admin_since.help_text = (
+        "When this member was first made a club admin; set on save.  The speaker and library emails "
+        "(auctions/speaker_library_emails.py) go a few days after."
+    )
     permission_view = models.BooleanField(
         default=False, help_text="View the member list.  Other permissions implicitly grant this."
     )
@@ -2352,6 +2357,10 @@ class ClubMember(CachedPropertiesMixin, ContactRecord):
     def save(self, *args, **kwargs):
         if self.email:
             self.email = normalize_email(self.email)
+        if self.permission_admin and not self.admin_since:
+            self.admin_since = timezone.now()
+            if kwargs.get("update_fields") is not None:
+                kwargs["update_fields"] = {*kwargs["update_fields"], "admin_since"}
         # Repick a colliding random membership_number before INSERT.
         _discord_watched = ("discord_id", "discord_role_override_id", "discord_role_auto_managed")
         _is_new = not self.pk
@@ -15985,6 +15994,15 @@ class Speaker(CachedPropertiesMixin, CloudflareImageMixin, models.Model):
         related_name="merged_from",
         help_text="The record this duplicate was merged into; its old URL redirects there.",
     )
+    possible_duplicate_of = models.ForeignKey(
+        "self",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        editable=False,
+        related_name="possible_duplicates",
+        help_text="An older speaker with the same name, found when this one was added. find_duplicate_speakers lists the pair first.",
+    )
     user = models.ForeignKey(
         User,
         on_delete=models.SET_NULL,
@@ -16045,7 +16063,19 @@ class Speaker(CachedPropertiesMixin, CloudflareImageMixin, models.Model):
             self.link_key = secrets.token_urlsafe(12)
             if kwargs.get("update_fields") is not None:
                 kwargs["update_fields"] = {*kwargs["update_fields"], "link_key"}
+        adding = self._state.adding
         super().save(*args, **kwargs)
+        if adding:
+            self.flag_possible_duplicate()
+
+    def flag_possible_duplicate(self):
+        """Point a new record at the oldest live speaker whose name could be the same person."""
+        from auctions.speaker_duplicates import possible_matches
+
+        match = next(iter(possible_matches(self.name, exclude_pk=self.pk)), None)
+        if match is not None:
+            self.possible_duplicate_of = match
+            Speaker.objects.filter(pk=self.pk).update(possible_duplicate_of=match)
 
     def get_absolute_url(self):
         return reverse("speaker_detail", kwargs={"slug": self.slug})

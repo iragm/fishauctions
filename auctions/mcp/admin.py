@@ -2448,11 +2448,15 @@ def find_duplicate_speakers(request, params: dict[str, Any]) -> dict[str, Any]:
         kept, closed = speaker_duplicates.suggested_keep(first, second)
         problem = speaker_duplicates.merge_problem(closed, kept)
         row = {"keep": _speaker_row(kept), "close": _speaker_row(closed), "why": reasons}
+        if closed.possible_duplicate_of_id == kept.pk or kept.possible_duplicate_of_id == closed.pk:
+            row["flagged_when_added"] = True
         if problem:
             row["cannot_merge"] = problem
         else:
             row["merge_with"] = {"tool": "merge_speakers", "arguments": {"keep": kept.slug, "close": closed.slug}}
         pairs.append(row)
+    # Pairs flagged when the newer one was added come first: they are the new ones to settle.
+    pairs.sort(key=lambda row: not row.get("flagged_when_added"))
     limit, offset = palette_actions._slice(params)
     result = {"claims": claims, "pairs": pairs[offset : offset + limit], "total_pairs": len(pairs)}
     if offset + limit < len(pairs):
@@ -4015,7 +4019,8 @@ ADMIN_TOOLS: dict[str, Action] = {
             description=(
                 'The speaker directory\'s open "This is me" requests, and pairs of speakers that are probably '
                 "one person (same or similar name, email or website), each with the proposal step that "
-                "settles it: merge_speakers, link_speaker_to_account or decline_speaker_claim."
+                "settles it: merge_speakers, link_speaker_to_account or decline_speaker_claim. Pairs "
+                "flagged by name when the newer speaker was added come first (flagged_when_added)."
             ),
             params={
                 "limit": "integer, optional, default 15. Pairs to return.",
