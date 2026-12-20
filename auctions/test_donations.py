@@ -1805,9 +1805,9 @@ class SpreadsheetTests(DonationTestMixin, TestCase):
 
     def test_the_page_says_how_to_connect_an_assistant_when_none_is_connected(self):
         response = self.client.get(self.page)
-        self.assertContains(response, "Connect an AI assistant")
+        self.assertContains(response, "connect this site")
         self.assertContains(response, reverse("user_api_keys"))
-        self.assertNotContains(response, "You don't need this page")
+        self.assertNotContains(response, "connect this site (done)")
 
     def test_the_page_tells_somebody_with_an_assistant_they_can_just_ask_it(self):
         from auctions.models import UserAPIKey
@@ -1815,8 +1815,8 @@ class SpreadsheetTests(DonationTestMixin, TestCase):
         _raw, prefix, key_hash = UserAPIKey.generate()
         UserAPIKey.objects.create(user=self.admin, name="assistant", prefix=prefix, key_hash=key_hash)
         response = self.client.get(self.page)
-        self.assertContains(response, "just ask your assistant")
-        self.assertNotContains(response, "Connect an AI assistant")
+        self.assertContains(response, "connect this site (done)")
+        self.assertNotContains(response, reverse("user_api_keys"))
 
     def test_a_csv_adds_vendors_with_the_model_columns(self):
         csv_text = (
