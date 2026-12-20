@@ -645,7 +645,7 @@ this only quotes its opening sentence.
   The superusers' read-only endpoint, ``/mcp/admin/``, and the proposals that are its only way to change
 - **`test_mcp_admin_reports.py`** (767 lines)
   The growth reports on ``/mcp/admin/`` (:mod:`auctions.mcp.admin_reports`), the 404 page's title they
-- **`test_mcp_admin_usage.py`** (132 lines)
+- **`test_mcp_admin_usage.py`** (193 lines)
   ``usage_stats`` on ``/mcp/admin/`` (:mod:`auctions.mcp.admin_usage`).
   `UsageStatsTests`
 - **`test_mcp_permissions.py`** (724 lines)
@@ -1105,7 +1105,7 @@ The site's Model Context Protocol server, and the tool catalogue behind it.
 - **`admin_struggles.py`** (716 lines)
   Where people struggle, read out of what auctions already record: two reads on ``/mcp/admin/``.
   `organizer_struggles`, `buyer_struggles`
-- **`admin_usage.py`** (608 lines)
+- **`admin_usage.py`** (655 lines)
   ``usage_stats`` on ``/mcp/admin/``: what people actually use, to decide what to make simpler.
   `ai_section`, `commands_section`, `mobile_section`, `auctions_section`, `usage_stats`
 - **`auth.py`** (482 lines)
