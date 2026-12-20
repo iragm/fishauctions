@@ -337,7 +337,7 @@ this only quotes its opening sentence.
   `normalize_category_name`, `CategoryResolver`, `hint_for`, `assign_categories`
 - **`species_flags.py`** (176 lines)
   Readers flagging a lot's scientific name as wrong, and the seller's answer.
-- **`species_images.py`** (181 lines)
+- **`species_images.py`** (183 lines)
   A picture for a lot that has none: another lot's, of the same species.
   `source_image`, `wanted`, `add_to_lot`, `add_to_lot_safely`, `drop_borrowed`, `release_borrowers`, `release_borrowers_of_user`, `step_aside`
 - **`species_matching.py`** (1311 lines)
