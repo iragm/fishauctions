@@ -5143,6 +5143,7 @@ class ClubEmailSettingsForm(forms.ModelForm):
             "auction_email_member",
             "contact_email_member",
             "contact_email",
+            "show_contact_email_publicly",
             "send_welcome_email_to_new_members",
             "send_membership_expiration_reminders_30_days",
             "send_membership_expiration_reminders",
@@ -5184,6 +5185,7 @@ class ClubEmailSettingsForm(forms.ModelForm):
                 Fieldset(
                     "Reply-to address",
                     "contact_email",
+                    "show_contact_email_publicly",
                 )
             )
         # Crispy renders the toggles; the email text and include checkboxes are in the preview
@@ -5199,6 +5201,7 @@ class ClubEmailSettingsForm(forms.ModelForm):
         if show_email_routing:
             # With SES routing, members route via contact_email_member instead.
             self.fields.pop("contact_email", None)
+            self.fields.pop("show_contact_email_publicly", None)
         else:
             # Drop the dropdown routing fields entirely so they are not posted.
             self.fields.pop("auction_email_member", None)
