@@ -1585,6 +1585,17 @@ class DescribeTests(PaletteAssistTestCase):
         result = self._run("describe_club", {"club": club.name}, user=self.member)
         self.assertNotIn("_admin", result["club"])
 
+    def test_describe_club_leaves_out_the_contact_email_until_the_club_shows_it(self):
+        club = Club.objects.create(
+            name="Quiet Aquarium Society", active=True, outreach_stage=Club.LISTED, contact_email="quiet@example.com"
+        )
+        result = self._run("describe_club", {"club": club.name}, user=self.member)
+        self.assertIsNone(result["club"]["contact_email"])
+        self.assertNotIn("quiet@example.com", result["summary"])
+        Club.objects.filter(pk=club.pk).update(show_contact_email_publicly=True)
+        result = self._run("describe_club", {"club": club.name}, user=self.member)
+        self.assertEqual(result["club"]["contact_email"], "quiet@example.com")
+
 
 class SearchLotsTests(PaletteAssistTestCase):
     """'find shrimp in this auction' shows the shrimp."""

@@ -1238,6 +1238,20 @@ class BuyingLotFilter(django_filters.FilterSet):
             return won
         return Q(winning_price__isnull=False) & ~won
 
+    def outbid_q(self, queryset):
+        """The lots of ``queryset`` where someone else is the high bidder. Who is winning is worked out from
+        the bids in Python (Lot.bids), so only lots still open to bids that ``user`` bid on are loaded.
+        """
+        user = self.request.user
+        open_lots = (
+            queryset.filter(bidding=True, winning_price__isnull=True, banned=False)
+            .exclude(Lot.won_by_q(user))
+            .exclude(auction__sealed_bid=True)
+            # In-person lots stay open until sold; online ones until date_end.
+            .filter(Q(auction__is_online=False) | Q(date_end__gt=timezone.now()))
+        )
+        return Q(pk__in=[lot.pk for lot in open_lots if buying_status(lot, user) == "outbid"])
+
     def lot_search(self, queryset, name, value):
         keywords = []
         for keyword in self.KEYWORDS:
@@ -1261,9 +1275,7 @@ class BuyingLotFilter(django_filters.FilterSet):
         statuses = Q()
         for keyword in keywords:
             if keyword == "outbid":
-                # Who is winning is worked out from the bids in Python (Lot.bids), so this one can't be a Q.
-                user = self.request.user
-                statuses |= Q(pk__in=[lot.pk for lot in queryset if buying_status(lot, user) == "outbid"])
+                statuses |= self.outbid_q(queryset)
             else:
                 statuses |= self.keyword_q(keyword)
         return queryset.filter(statuses)

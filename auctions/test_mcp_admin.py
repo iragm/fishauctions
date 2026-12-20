@@ -534,6 +534,39 @@ class ProposalTests(AdminEndpointCase):
         result = self.propose([{"tool": "set_request_status", "arguments": {"request": 1, "status": "done"}}])
         self.assertTrue(result["isError"])
 
+    def test_species_proposals_wait_under_their_own_cap(self):
+        # The weekly species review files about ten proposals; they mustn't use up the scout's 25.
+        species_steps = [{"tool": "remember_not_a_species", "arguments": {"lot_names": ["Sponge filter"]}}]
+        for number in range(admin.MAX_PENDING):
+            AgentProposal.objects.create(summary=f"p{number}", steps=[], proposed_by=self.owner)
+        self.assertFalse(self.propose(species_steps, summary="Not species")["isError"])
+        for number in range(admin.MAX_PENDING_SPECIES - 1):
+            AgentProposal.objects.create(summary=f"s{number}", steps=species_steps, proposed_by=self.owner)
+        refused = self.propose(
+            [{"tool": "remember_not_a_species", "arguments": {"lot_names": ["Air pump"]}}], summary="More"
+        )
+        self.assertTrue(refused["isError"])
+        self.assertIn(f"{admin.MAX_PENDING_SPECIES} species proposals", refused["content"][0]["text"])
+
+    def test_a_species_proposal_holds_a_weeks_batch_of_review_answers(self):
+        three = [
+            {"tool": "remember_not_a_species", "arguments": {"lot_names": [f"net {n}a", f"net {n}b", f"net {n}c"]}}
+            for n in range(admin.MAX_SPECIES_STEPS)
+        ]
+        self.assertFalse(self.propose(three, summary="Not species")["isError"])
+        AgentProposal.objects.all().delete()
+        one_more = three + [{"tool": "remember_not_a_species", "arguments": {"lot_names": ["pump"]}}]
+        self.assertIn("at most", self.propose(one_more, summary="Too many")["content"][0]["text"])
+        mixed = [{"tool": "set_request_status", "arguments": {"request": self.request_row.pk, "status": "done"}}] * (
+            admin.MAX_STEPS + 1
+        )
+        self.assertTrue(self.propose(mixed)["isError"])
+
+    def test_the_step_limits_are_in_the_tool_description(self):
+        steps = admin.ADMIN_TOOLS["propose_change"].params["steps"]
+        self.assertIn(f"At most {admin.MAX_STEPS}", steps)
+        self.assertIn(f"up to {admin.MAX_SPECIES_STEPS} steps", steps)
+
     def test_approving_runs_the_steps_as_the_person_who_pressed_it(self):
         self.propose(
             [
@@ -1388,6 +1421,100 @@ class SpeciesUpkeepTests(AdminEndpointCase):
         self.assertTrue(result["isError"])
         self.assertIn("forget_species_common_name", [a.name for a in admin_species.APPROVAL_ONLY])
         self.assertIn("forget_species_common_name", self.listed()["propose_change"]["description"])
+
+    def test_a_species_is_renamed_by_proposal_and_the_old_names_still_resolve(self):
+        from auctions.models import SpeciesCommonName, SpeciesSearchCache, SpeciesSynonym
+
+        lot = self.lot
+        Lot.objects.filter(pk=lot.pk).update(species=self.tropheus)
+        SpeciesSearchCache.objects.create(search_text="tropheus duboisi", species=self.tropheus, source="llm")
+        SpeciesSearchCache.objects.create(search_text="simochromis duboisi", species=None, source="llm")
+        arguments = {
+            "species": self.tropheus.pk,
+            "scientific_name": "Simochromis duboisi",
+            "common_name": "Dubois cichlid",
+            "other_names": ["Bumblebee Tropheus", "bumblebee tropheus"],
+        }
+        self.assertFalse(self.propose("rename_species", arguments)["isError"])
+        description = admin.describe_step("rename_species", arguments)
+        self.assertIn("Simochromis duboisi", description)
+        self.assertIn("rename_species", [a.name for a in admin_species.APPROVAL_ONLY])
+        self.assertIn("rename_species", self.listed()["propose_change"]["description"])
+        self.tropheus.refresh_from_db()
+        self.assertEqual(self.tropheus.scientific_name, "Tropheus duboisi")
+        self.approve()
+        self.tropheus.refresh_from_db()
+        self.assertEqual(self.tropheus.scientific_name, "Simochromis duboisi")
+        self.assertEqual(self.tropheus.common_name, "Dubois cichlid")
+        self.assertTrue(SpeciesSynonym.objects.filter(species=self.tropheus, name="Tropheus duboisi").exists())
+        names = sorted(SpeciesCommonName.objects.filter(species=self.tropheus).values_list("name", flat=True))
+        self.assertIn("White spotted cichlid", names)
+        self.assertEqual(names.count("Bumblebee Tropheus"), 1)
+        # What was remembered about the old name still points here; the stale "no species" for the new one is gone.
+        self.assertTrue(
+            SpeciesSearchCache.objects.filter(search_text="tropheus duboisi", species=self.tropheus).exists()
+        )
+        self.assertFalse(SpeciesSearchCache.objects.filter(search_text="simochromis duboisi").exists())
+        lot.refresh_from_db()
+        self.assertEqual(lot.species_id, self.tropheus.pk)
+
+    def test_a_rename_onto_another_species_is_refused_with_a_merge_hint(self):
+        result = self.propose("rename_species", {"species": self.tropheus.pk, "scientific_name": "chindongo SAULOSI"})
+        self.assertTrue(result["isError"])
+        self.assertIn("merge_species", json.dumps(result))
+        self.assertFalse(AgentProposal.objects.exists())
+
+    def test_a_rename_onto_an_old_name_of_another_species_or_to_three_words_is_refused(self):
+        from auctions.models import SpeciesSynonym
+
+        SpeciesSynonym.objects.create(species=self.chindongo, name="Simochromis duboisi")
+        for name in ("Simochromis duboisi", "Tropheus duboisi maswa"):
+            with self.subTest(name=name):
+                result = self.propose("rename_species", {"species": self.tropheus.pk, "scientific_name": name})
+                self.assertTrue(result["isError"])
+        self.assertIn(
+            "merge_species",
+            json.dumps(
+                self.propose("rename_species", {"species": self.tropheus.pk, "scientific_name": "Simochromis duboisi"})
+            ),
+        )
+
+    def test_a_rename_clears_answers_that_sent_the_new_name_elsewhere_and_keeps_old_strain_names(self):
+        from auctions.models import SpeciesSearchCache, SpeciesSynonym
+
+        strain = Species.objects.create(
+            genus="Tropheus", species="duboisi", variety="Maswa", parent=self.tropheus, source="admin"
+        )
+        SpeciesSearchCache.objects.create(search_text="simochromis duboisi", species=self.chindongo, source="llm")
+        self.propose("rename_species", {"species": self.tropheus.pk, "scientific_name": "Simochromis duboisi"})
+        self.approve()
+        self.assertFalse(SpeciesSearchCache.objects.filter(search_text="simochromis duboisi").exists())
+        self.assertTrue(SpeciesSynonym.objects.filter(species=strain, name__icontains="Tropheus duboisi").exists())
+
+    def test_a_rename_that_changes_nothing_or_names_nothing_is_refused(self):
+        for arguments in (
+            {"species": self.tropheus.pk},
+            {"species": self.tropheus.pk, "scientific_name": "Tropheus"},
+            {"species": 999999, "common_name": "x"},
+            {"species": self.tropheus.pk, "other_names": 5},
+        ):
+            with self.subTest(arguments=arguments):
+                self.assertTrue(self.propose("rename_species", arguments)["isError"])
+
+    def test_renaming_a_species_moves_its_strains_with_it(self):
+        strain = Species.objects.create(
+            genus="Tropheus", species="duboisi", variety="Maswa", parent=self.tropheus, source="admin"
+        )
+        self.assertFalse(
+            self.propose("rename_species", {"species": self.tropheus.pk, "scientific_name": "Simochromis duboisi"})[
+                "isError"
+            ]
+        )
+        self.approve()
+        strain.refresh_from_db()
+        self.assertEqual(strain.scientific_name, "Simochromis duboisi")
+        self.assertEqual(strain.variety, "Maswa")
+        self.assertTrue(self.propose("rename_species", {"species": strain.pk, "scientific_name": "Betta x"})["isError"])
 
     def test_every_section_reads_without_writing(self):
         for section in admin_species.SECTIONS:
@@ -2268,6 +2395,87 @@ class SiteHealthTests(AdminEndpointCase):
         with mock.patch("auctions.uptime.host_booted", return_value=booted):
             text = self.call("site_health")["content"][0]["text"]
         self.assertNotIn("The server booted", text)
+
+
+class OSPatchesTests(AdminEndpointCase):
+    """site_health's ``os`` section, read from the file deploy/os-patch-state.sh writes on the host."""
+
+    def setUp(self):
+        super().setUp()
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        override = override_settings(LOG_DIR=Path(self.directory.name))
+        override.enable()
+        self.addCleanup(override.disable)
+
+    def write(self, **changes):
+        now = timezone.now()
+        state = {
+            "written_at": now.isoformat(),
+            "running_kernel": "6.8.0-50-generic",
+            "newest_installed_kernel": "6.8.0-50-generic",
+            "reboot_required": False,
+            "reboot_required_since": None,
+            "reboot_required_packages": [],
+            "livepatch": {"state": "applied", "check_state": "checked"},
+            "pending_upgrades": 3,
+            **changes,
+        }
+        (Path(self.directory.name) / admin.OS_PATCHES_FILE).write_text(json.dumps(state))
+
+    def health(self, **params):
+        result = self.call("site_health", params)
+        return result["structuredContent"], result["content"][0]["text"]
+
+    def test_a_missing_file_is_said_plainly_without_alarm(self):
+        facts, text = self.health()
+        self.assertFalse(facts["os"]["reported"])
+        self.assertIn("isn't installed", facts["os"]["note"])
+        self.assertNotIn("OS:", text)
+        self.assertNotIn("os", self.health(brief=True)[0])
+
+    def test_a_healthy_host_raises_nothing(self):
+        self.write()
+        facts, text = self.health()
+        self.assertTrue(facts["os"]["reported"])
+        self.assertEqual(facts["os"]["pending_upgrades"], 3)
+        self.assertFalse(facts["os"]["kernel_behind"])
+        self.assertEqual(facts["os"]["problems"], [])
+        self.assertNotIn("OS:", text)
+
+    def test_a_reboot_pending_over_a_week_is_flagged(self):
+        since = timezone.now() - datetime.timedelta(days=9)
+        self.write(
+            reboot_required=True,
+            reboot_required_since=since.isoformat(),
+            reboot_required_packages=["linux-base"],
+            newest_installed_kernel="6.8.0-51-generic",
+        )
+        facts, text = self.health()
+        self.assertIn("OS: reboot pending 9 days.", text)
+        self.assertTrue(facts["os"]["kernel_behind"])
+        self.assertEqual(facts["os"]["reboot_required_packages"], ["linux-base"])
+        self.assertIn("os", self.health(brief=True)[0])
+
+    def test_a_recent_reboot_need_is_not_flagged(self):
+        self.write(
+            reboot_required=True, reboot_required_since=(timezone.now() - datetime.timedelta(days=2)).isoformat()
+        )
+        self.assertEqual(self.health()[0]["os"]["problems"], [])
+
+    def test_livepatch_not_applied_is_flagged(self):
+        self.write(livepatch={"state": "apply-failed"})
+        self.assertIn("livepatch apply-failed", self.health()[1])
+        self.write(livepatch=None)  # not installed
+        self.assertEqual(self.health()[0]["os"]["problems"], [])
+
+    def test_a_stale_file_is_flagged(self):
+        self.write(written_at=(timezone.now() - datetime.timedelta(days=3)).isoformat())
+        self.assertIn("patch state last written", self.health()[1])
+
+    def test_an_unreadable_file_is_flagged(self):
+        (Path(self.directory.name) / admin.OS_PATCHES_FILE).write_text("{not json")
+        self.assertIn("os_patches.json unreadable", self.health()[1])
 
 
 class QueryShapeTests(SimpleTestCase):

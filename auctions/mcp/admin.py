@@ -1303,10 +1303,67 @@ def _backup_outcome() -> dict[str, Any]:
     return found
 
 
+#: The host's OS patch state, written daily by ``deploy/os-patch-state.sh`` (a systemd timer on the host).
+OS_PATCHES_FILE = "os_patches.json"
+#: A reboot the host has needed this long is a problem.
+REBOOT_WARN_DAYS = 7
+#: A patch-state file older than this means the timer stopped.
+OS_PATCHES_STALE = timedelta(days=2)
+#: Livepatch states that need nothing done.
+LIVEPATCH_OK = {"applied", "nothing-to-apply"}
+
+
+def _iso(stamp: Any) -> datetime | None:
+    try:
+        moment = datetime.fromisoformat(stamp)
+    except (TypeError, ValueError):
+        return None
+    return moment.replace(tzinfo=dt_timezone.utc) if timezone.is_naive(moment) else moment
+
+
+def _os_patches() -> dict[str, Any]:
+    """The file the host's timer writes, and what in it needs doing. The container only reads it."""
+    path = _log_dir() / OS_PATCHES_FILE
+    try:
+        state = json.loads(path.read_text())
+    except FileNotFoundError:
+        return {
+            "reported": False,
+            "note": f"No {OS_PATCHES_FILE}; the host's patch timer isn't installed.",
+            "problems": [],
+        }
+    except (OSError, ValueError) as exc:
+        return {
+            "reported": False,
+            "error": f"{type(exc).__name__}: {exc}",
+            "problems": [f"{OS_PATCHES_FILE} unreadable"],
+        }
+    if not isinstance(state, dict):
+        return {"reported": False, "problems": [f"{OS_PATCHES_FILE} unreadable"]}
+    problems = []
+    now = timezone.now()
+    written = _iso(state.get("written_at"))
+    if written is None or now - written > OS_PATCHES_STALE:
+        problems.append(f"patch state last written {state.get('written_at') or 'never'}")
+    since = _iso(state.get("reboot_required_since"))
+    if since:
+        days = (now - since).total_seconds() / 86400
+        state["reboot_required_days"] = round(days, 1)
+        if days > REBOOT_WARN_DAYS:
+            problems.append(f"reboot pending {int(days)} days")
+    newest, running = state.get("newest_installed_kernel"), state.get("running_kernel")
+    state["kernel_behind"] = bool(newest and running and newest != running)
+    livepatch = state.get("livepatch")
+    if isinstance(livepatch, dict) and livepatch.get("state") not in LIVEPATCH_OK:
+        problems.append(f"livepatch {livepatch.get('state')}")
+    return {"reported": True, **state, "problems": problems}
+
+
 def site_health(request, params: dict[str, Any]) -> dict[str, Any]:
     """What is deployed and whether it is well: commit, migrations, queues, beat and each periodic task,
     errors and warnings in every log, app crashes, counts against a normal day, rows stuck in a state
-    they shouldn't stay in, host, database, slow requests, uptime, and whether now is a quiet time to deploy.
+    they shouldn't stay in, host, OS patches, database, slow requests, uptime, and whether now is a quiet
+    time to deploy.
 
     ``since`` widens or narrows the window (default the last day), ``known`` leaves out kinds already
     dealt with, and ``brief`` returns only what is wrong, so a quiet week costs one line.
@@ -1332,6 +1389,7 @@ def site_health(request, params: dict[str, Any]) -> dict[str, Any]:
     slow = _slow_requests()
     window = _deploy_window()
     queues = _queue_depths()
+    os_state = _os_patches()
     beat = {**_beat(), **site_checks.periodic_tasks()}
     rates = site_checks.rates()
     stuck = site_checks.invariants(since)
@@ -1373,6 +1431,8 @@ def site_health(request, params: dict[str, Any]) -> dict[str, Any]:
         summary += " Unusual: " + "; ".join(rates["unusual"]) + "."
     if stuck.get("problems"):
         summary += " Stuck: " + "; ".join(stuck["problems"]) + "."
+    if os_state["problems"]:
+        summary += " OS: " + "; ".join(os_state["problems"]) + "."
     if short:
         summary += f" These logs don't reach back to the window's start, so it isn't all read: {', '.join(short)}."
     if database.get("longest_seconds", 0) >= SLOW_QUERY_WARN_SECONDS:
@@ -1420,6 +1480,7 @@ def site_health(request, params: dict[str, Any]) -> dict[str, Any]:
         "debug": settings.DEBUG,
         "deploy_window": window,
         "offsite_backups": offsite,
+        "os": os_state,
         "checked_at": timezone.now().isoformat(),
     }
     if brief:
@@ -1440,6 +1501,7 @@ def site_health(request, params: dict[str, Any]) -> dict[str, Any]:
             "longest_without_page_views_24h": silent,
             "deploy_window": window["verdict"] != "quiet",
             "offsite_backups": bool(no_backups or offsite.get("failing")),
+            "os": bool(os_state["problems"]),
         }
         keep = {"branch", "commit", "checked_at"} | {key for key, bad in wrong.items() if bad}
         facts = {key: value for key, value in facts.items() if key in keep}
@@ -2386,11 +2448,15 @@ def find_duplicate_speakers(request, params: dict[str, Any]) -> dict[str, Any]:
         kept, closed = speaker_duplicates.suggested_keep(first, second)
         problem = speaker_duplicates.merge_problem(closed, kept)
         row = {"keep": _speaker_row(kept), "close": _speaker_row(closed), "why": reasons}
+        if closed.possible_duplicate_of_id == kept.pk or kept.possible_duplicate_of_id == closed.pk:
+            row["flagged_when_added"] = True
         if problem:
             row["cannot_merge"] = problem
         else:
             row["merge_with"] = {"tool": "merge_speakers", "arguments": {"keep": kept.slug, "close": closed.slug}}
         pairs.append(row)
+    # Pairs flagged when the newer one was added come first: they are the new ones to settle.
+    pairs.sort(key=lambda row: not row.get("flagged_when_added"))
     limit, offset = palette_actions._slice(params)
     result = {"claims": claims, "pairs": pairs[offset : offset + limit], "total_pairs": len(pairs)}
     if offset + limit < len(pairs):
@@ -3581,13 +3647,31 @@ MAX_TRANSCRIPTION_CHARACTERS = 200_000
 
 #: Proposals one person's agents may have waiting at once.
 MAX_PENDING = 25
+#: ... counted apart from those, proposals made only of the species list's steps: the weekly species
+#: review files about 10,000 names a week, 1,200 to a proposal (``admin_species.MAX_PROPOSAL_ITEMS``),
+#: and must not crowd out the scout's other proposals while the owner gets through them.
+MAX_PENDING_SPECIES = 15
 
 #: Steps one proposal may hold. A batch of species for a page of lots fits; a sweep of the site doesn't.
 MAX_STEPS = 50
 #: ... except one made only of the species list's steps, which the owner approves in batches of about a
-#: thousand names (each list step holds many), and its words.
-MAX_SPECIES_STEPS = 200
+#: thousand names, and its words. A review answer names two or three, so 1,200 names is about 400 steps.
+MAX_SPECIES_STEPS = 400
 MAX_SPECIES_CHARACTERS = 200_000
+
+
+def _species_only(steps: Any) -> bool:
+    """Whether every step is one of the species list's own, which have their own, larger limits."""
+    return (
+        isinstance(steps, list)
+        and bool(steps)
+        and all(
+            isinstance(step, dict)
+            and str(step.get("tool", "")).strip().lower()
+            in admin_species.SPECIES_STEPS | admin_species.SPECIES_LIST_WRITES
+            for step in steps
+        )
+    )
 
 
 def _steps(raw: Any) -> tuple[list[dict[str, Any]], str]:
@@ -3599,11 +3683,7 @@ def _steps(raw: Any) -> tuple[list[dict[str, Any]], str]:
             return [], "steps must be a list of {tool, arguments}."
     if not isinstance(raw, list) or not raw:
         return [], "steps must be a list of at least one {tool, arguments}."
-    species_only = all(
-        isinstance(step, dict)
-        and str(step.get("tool", "")).strip().lower() in admin_species.SPECIES_STEPS | admin_species.SPECIES_LIST_WRITES
-        for step in raw
-    )
+    species_only = _species_only(raw)
     most = MAX_SPECIES_STEPS if species_only else MAX_STEPS
     if len(raw) > most:
         return [], f"One proposal holds at most {most} steps; split it."
@@ -3664,8 +3744,12 @@ def propose_change(request, params: dict[str, Any]) -> dict[str, Any]:
     )
     if proposal is None:
         waiting = AgentProposal.objects.filter(proposed_by=request.user, status=AgentProposal.STATUS_PENDING)
-        if waiting.count() >= MAX_PENDING:
-            return _error(f"{MAX_PENDING} proposals are already waiting. Nothing more until the owner decides those.")
+        species = _species_only(steps)
+        alike = sum(1 for row in waiting.values_list("steps", flat=True) if _species_only(row) == species)
+        most = MAX_PENDING_SPECIES if species else MAX_PENDING
+        if alike >= most:
+            kind = "species proposals" if species else "proposals"
+            return _error(f"{most} {kind} are already waiting. Nothing more until the owner decides those.")
         proposal = AgentProposal.objects.create(
             summary=summary,
             reason=reason,
@@ -3935,7 +4019,8 @@ ADMIN_TOOLS: dict[str, Action] = {
             description=(
                 'The speaker directory\'s open "This is me" requests, and pairs of speakers that are probably '
                 "one person (same or similar name, email or website), each with the proposal step that "
-                "settles it: merge_speakers, link_speaker_to_account or decline_speaker_claim."
+                "settles it: merge_speakers, link_speaker_to_account or decline_speaker_claim. Pairs "
+                "flagged by name when the newer speaker was added come first (flagged_when_added)."
             ),
             params={
                 "limit": "integer, optional, default 15. Pairs to return.",
@@ -3954,8 +4039,9 @@ ADMIN_TOOLS: dict[str, Action] = {
                 "same weekday's usual, online lots past their end still open and mail failed or stuck, "
                 "whether the logs reach back far enough, the server's disk, memory and load, when the "
                 "host, each container, the database and Redis started, the longest stretches with no "
-                "page views, the database's running queries (literals removed), and the last hour's "
-                "slow requests grouped by path."
+                "page views, the database's running queries (literals removed), the last hour's "
+                "slow requests grouped by path, and the host's OS patches (running and newest kernel, "
+                "a pending reboot, livepatch, upgrades waiting)."
             ),
             params={
                 "since": "string, optional, default 24h. The window for errors, warnings, crashes and failed mail: 7d, or an ISO time.",
@@ -4104,14 +4190,17 @@ ADMIN_TOOLS: dict[str, Action] = {
                 + ", ".join(sorted(PROPOSABLE))
                 + " (called exactly as on the public MCP endpoint), or "
                 + _approval_only_list()
-                + ". Nothing else can be proposed."
+                + ". Nothing else can be proposed. At most "
+                + f"{MAX_PENDING} proposals wait at once, and {MAX_PENDING_SPECIES} more of species steps only."
             ),
             params={
                 "summary": "string, required. One line saying what it changes; the approver's title.",
                 "reason": "string, optional. Why, and what you read that says so.",
                 "steps": (
                     f'array of object, required. At most {MAX_STEPS}, each {{"tool": name, '
-                    '"arguments": {...}}, exactly as the tool would be called.'
+                    '"arguments": {...}}, exactly as the tool would be called. A proposal made only of '
+                    f"the species list's steps holds up to {MAX_SPECIES_STEPS} steps naming "
+                    f"{admin_species.MAX_PROPOSAL_ITEMS} lot names and answers in all."
                 ),
             },
             danger=DANGER_CONFIRM,

@@ -1119,7 +1119,7 @@ class AuctionInfo(FormFrictionMixin, FormMixin, DetailView, AuctionViewMixin):
             if email_routing_enabled():
                 context["auction_contact_email"] = self.auction.sender_email
             else:
-                context["auction_contact_email"] = self.auction.club.contact_email or None
+                context["auction_contact_email"] = self.auction.club.contact_email_for(self.request.user)
         else:
             context["auction_contact_email"] = None
         if context.get("joined") and context["leave_problem"]:

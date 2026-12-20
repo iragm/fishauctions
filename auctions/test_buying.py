@@ -15,6 +15,7 @@ from django.urls import reverse
 from django.utils import timezone
 
 from auctions.consumers import BuyingConsumer
+from auctions.filters import buying_status
 from auctions.models import Auction, AuctionTOS, Bid, Invoice, Lot, PickupLocation, Watch
 from auctions.tests import StandardTestCase
 
@@ -178,6 +179,43 @@ class BuyingDashboardTests(StandardTestCase):
         self.assertContains(response, "Losing this one")
         self.assertNotContains(response, "Winning this one")
         self.assertNotContains(response, "A test lot")
+
+    def test_outbid_on_all_auctions_loads_only_open_lots(self):
+        self.online_auction.date_end = timezone.now() + datetime.timedelta(days=1)
+        self.online_auction.save()
+        losing = self._lot("Losing this one", active=True, date_end=timezone.now() + datetime.timedelta(days=1))
+        Bid.objects.create(user=self.userB, lot_number=losing, amount=5)
+        Bid.objects.create(user=self.user_with_no_lots, lot_number=losing, amount=50)
+        closed = self._lot("Closed one", active=False)
+        Lot.objects.filter(pk=closed.pk).update(date_end=timezone.now() - datetime.timedelta(days=1))
+        Bid.objects.create(user=self.userB, lot_number=closed, amount=5)
+        Bid.objects.create(user=self.user_with_no_lots, lot_number=closed, amount=50)
+        with patch("auctions.filters.buying_status", wraps=buying_status) as status:
+            response = self.client.get(reverse("buying"), {"auction": "all", "query": "outbid"}, HTTP_HX_REQUEST="true")
+        self.assertContains(response, "Losing this one")
+        self.assertNotContains(response, "Closed one")
+        self.assertNotContains(response, "A test lot")
+        # Only the open lot was looked at in Python for the search (the table's rows are badged after).
+        searched = [call.args[0].pk for call in status.call_args_list]
+        self.assertNotIn(closed.pk, searched)
+        self.assertNotIn(self.lot.pk, searched)
+
+    def test_all_is_case_insensitive(self):
+        response = self.client.get(reverse("buying"), {"auction": "ALL"})
+        self.assertTrue(response.context["all_auctions"])
+        self.assertContains(response, 'id="id_query"')
+
+    def test_an_auction_that_isnt_found_shows_nothing(self):
+        # The last auction joined has lots of userB's, and must not be shown in its place.
+        response = self.client.get(reverse("buying"), {"auction": "no-such-auction"})
+        self.assertEqual(response.status_code, 200)
+        self.assertIsNone(response.context["auction"])
+        self.assertTrue(response.context["auction_not_found"])
+        self.assertContains(response, "wasn't found")
+        self.assertNotContains(response, "A test lot")
+        self.assertNotContains(response, 'id="id_query"')
+        rows = _csv_rows(self.client.get(reverse("my_won_lot_csv"), {"auction": "no-such-auction"}))
+        self.assertEqual(len(rows), 1)
 
     def test_bid_filters_only_where_there_is_online_bidding(self):
         filters = [key for label, key in self.client.get(self.url).context["possible_filters"]]

@@ -44,7 +44,6 @@ POINTS_CACHE_SECONDS = 300
 STEPS_CACHE_SECONDS = 3600
 RECHECK_DAYS = 6
 NUDGE_AFTER_DAYS = 2
-EMAIL_EVERY_DAYS = 7
 FORGET_DAYS = 30
 
 #: Nameserver pattern, DNS host, and whether it can point a bare domain at a name (flattening, ALIAS or ANAME).
@@ -561,7 +560,7 @@ def admin_addresses(club) -> list[str]:
     return list(unique.values())[:10]
 
 
-def _email(domain, subject: str, lines: list[str]) -> None:
+def _email(domain, subject: str, lines: list[str]) -> bool:
     """One message to each of the club's addresses, so none of them sees the others."""
     from post_office import mail
 
@@ -581,10 +580,26 @@ def _email(domain, subject: str, lines: list[str]) -> None:
     if sent:
         domain.emailed_on = timezone.now()
         domain.save(update_fields=["emailed_on"])
+    return sent
 
 
-def _due_an_email(domain, now) -> bool:
-    return domain.emailed_on is None or now - domain.emailed_on > timedelta(days=EMAIL_EVERY_DAYS)
+def _claim_setup_email(domain) -> bool:
+    """True for exactly one caller, once per club and hostname ever: the unique row is the claim."""
+    from django.db import IntegrityError
+
+    from .models import ClubDomainSetupEmail
+
+    try:
+        _, created = ClubDomainSetupEmail.objects.get_or_create(club=domain.site.club, hostname=domain.hostname.lower())
+    except IntegrityError:
+        return False
+    return created
+
+
+def _release_setup_email(domain) -> None:
+    from .models import ClubDomainSetupEmail
+
+    ClubDomainSetupEmail.objects.filter(club=domain.site.club, hostname=domain.hostname.lower()).delete()
 
 
 def watch(now=None) -> dict:
@@ -673,16 +688,23 @@ def _watch_one(domain, now, counts) -> None:
     elif (
         outcome == "failed"
         and now - domain.created_on > timedelta(days=NUDGE_AFTER_DAYS)
-        and _due_an_email(domain, now)
+        and _claim_setup_email(domain)
     ):
-        found = steps(domain.site, domain.hostname, domain.mail_only)
-        _email(
-            domain,
-            f"{domain.hostname} isn't set up for your club yet",
-            [
-                steps_text(domain.hostname, found, domain.mail_only),
-                "",
-                f"Without it, it's removed after {FORGET_DAYS} days.",
-            ],
-        )
-        counts["nudged"] += 1
+        sent = False
+        try:
+            found = steps(domain.site, domain.hostname, domain.mail_only)
+            sent = _email(
+                domain,
+                f"{domain.hostname} isn't set up for your club yet",
+                [
+                    steps_text(domain.hostname, found, domain.mail_only),
+                    "",
+                    f"Without it, it's removed after {FORGET_DAYS} days.",
+                ],
+            )
+        finally:
+            if not sent:
+                # Nothing went out (it raised, or the club has no address): the next run may try again.
+                _release_setup_email(domain)
+        if sent:
+            counts["nudged"] += 1

@@ -545,6 +545,11 @@ class Club(CloudflareImageMixin, models.Model):
         verbose_name="Membership email address",
         help_text="Replies to membership inquiries will be sent to this email",
     )
+    show_contact_email_publicly = models.BooleanField(
+        default=False,
+        verbose_name="Show email address publicly",
+        help_text="Off: only the club's admins see it. Replies still reach it.",
+    )
     EMAIL = "email"
     WEBFORM = "webform"
     FACEBOOK = "facebook"
@@ -1367,6 +1372,18 @@ class Club(CloudflareImageMixin, models.Model):
         self.description = sanitize_summernote_html(self.description)
         super().save(*args, **kwargs)
 
+    def contact_email_for(self, user=None):
+        """``contact_email`` for ``user``: anyone sees it once the club shows it publicly, otherwise only a
+        superuser or a club admin. None when there is none to show."""
+        if not self.contact_email:
+            return None
+        if self.show_contact_email_publicly:
+            return self.contact_email
+        if user is not None and getattr(user, "is_authenticated", False):
+            if user.is_superuser or self.members.filter(user=user, is_deleted=False, permission_admin=True).exists():
+                return self.contact_email
+        return None
+
     def _first_email_member_by_priority(self, specific_permission):
         """Oldest active member with an email, preferring a non-admin holder of specific_permission over the
         oldest admin, or None.
@@ -1744,6 +1761,11 @@ class ClubMember(CachedPropertiesMixin, ContactRecord):
     )
     permission_admin = models.BooleanField(
         default=False, help_text="Full admin access — grants all other permissions.  Use only if absolutely necessary."
+    )
+    admin_since = models.DateTimeField(null=True, blank=True, editable=False)
+    admin_since.help_text = (
+        "When this member was first made a club admin; set on save.  The speaker and library emails "
+        "(auctions/speaker_library_emails.py) go a few days after."
     )
     permission_view = models.BooleanField(
         default=False, help_text="View the member list.  Other permissions implicitly grant this."
@@ -2352,6 +2374,10 @@ class ClubMember(CachedPropertiesMixin, ContactRecord):
     def save(self, *args, **kwargs):
         if self.email:
             self.email = normalize_email(self.email)
+        if self.permission_admin and not self.admin_since:
+            self.admin_since = timezone.now()
+            if kwargs.get("update_fields") is not None:
+                kwargs["update_fields"] = {*kwargs["update_fields"], "admin_since"}
         # Repick a colliding random membership_number before INSERT.
         _discord_watched = ("discord_id", "discord_role_override_id", "discord_role_auto_managed")
         _is_new = not self.pk
@@ -3505,6 +3531,21 @@ class ClubSiteDomain(models.Model):
     #: and owned once its ``_club-site`` TXT record is there (``owned_on``) rather than by pointing here.
     mail_only = models.BooleanField(default=False)
     owned_on = models.DateTimeField(null=True, blank=True)
+
+    def __str__(self):
+        return self.hostname
+
+
+class ClubDomainSetupEmail(models.Model):
+    """A club's hostname whose "isn't set up for your club yet" email went out, kept by name so that removing
+    and re-adding the domain, or two workers, never send it twice (``club_domains.watch``)."""
+
+    club = models.ForeignKey("Club", on_delete=models.CASCADE, related_name="domain_setup_emails")
+    hostname = models.CharField(max_length=253)
+    sent_on = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        unique_together = ("club", "hostname")
 
     def __str__(self):
         return self.hostname
@@ -9528,6 +9569,7 @@ class Lot(CachedPropertiesMixin, models.Model):
                 lot_number=self,
                 image_source=originalImage.image_source,
                 is_primary=originalImage.is_primary,
+                auto_added=originalImage.auto_added,
                 url=originalImage.url,
             )
             if originalImage.image:
@@ -12084,8 +12126,7 @@ class Invoice(CachedPropertiesMixin, models.Model):
             seller = self.club.effective_paypal_seller or self.club.effective_square_seller
             if seller and seller.user:
                 return seller.user.email
-            if self.club.contact_email:
-                return self.club.contact_email
+            return self.club.contact_email_for()
         return None
 
     @cached_property
@@ -14906,6 +14947,11 @@ class LotImage(InvalidatesRelatedCache, CloudflareImageMixin, models.Model):
     url.help_text = "Or enter a URL to an image instead of uploading one"
     image_source = models.CharField(max_length=20, choices=PIC_CATEGORIES, blank=True)
     is_primary = models.BooleanField(default=False, blank=True)
+    auto_added = models.BooleanField(default=False, blank=True)
+    auto_added.help_text = (
+        "Put here by the site from another lot of the same species (auctions.species_images), not by the "
+        "seller.  It shares that picture's file, is marked representative, and goes when the seller adds their own."
+    )
     createdon = models.DateTimeField(auto_now_add=True)
 
     @property
@@ -15985,6 +16031,15 @@ class Speaker(CachedPropertiesMixin, CloudflareImageMixin, models.Model):
         related_name="merged_from",
         help_text="The record this duplicate was merged into; its old URL redirects there.",
     )
+    possible_duplicate_of = models.ForeignKey(
+        "self",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        editable=False,
+        related_name="possible_duplicates",
+        help_text="An older speaker with the same name, found when this one was added. find_duplicate_speakers lists the pair first.",
+    )
     user = models.ForeignKey(
         User,
         on_delete=models.SET_NULL,
@@ -16045,7 +16100,19 @@ class Speaker(CachedPropertiesMixin, CloudflareImageMixin, models.Model):
             self.link_key = secrets.token_urlsafe(12)
             if kwargs.get("update_fields") is not None:
                 kwargs["update_fields"] = {*kwargs["update_fields"], "link_key"}
+        adding = self._state.adding
         super().save(*args, **kwargs)
+        if adding:
+            self.flag_possible_duplicate()
+
+    def flag_possible_duplicate(self):
+        """Point a new record at the oldest live speaker whose name could be the same person."""
+        from auctions.speaker_duplicates import possible_matches
+
+        match = next(iter(possible_matches(self.name, exclude_pk=self.pk)), None)
+        if match is not None:
+            self.possible_duplicate_of = match
+            Speaker.objects.filter(pk=self.pk).update(possible_duplicate_of=match)
 
     def get_absolute_url(self):
         return reverse("speaker_detail", kwargs={"slug": self.slug})
