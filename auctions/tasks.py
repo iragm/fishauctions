@@ -1407,6 +1407,14 @@ def next_auction_emails(self):
 
 
 @shared_task(bind=True, ignore_result=True)
+def speaker_library_emails(self):
+    """The speaker directory and library emails, off unless SPEAKER_LIBRARY_EMAILS (auctions/speaker_library_emails.py). Daily."""
+    from auctions.speaker_library_emails import send_speaker_library_emails
+
+    _safely("speaker and library emails", send_speaker_library_emails)
+
+
+@shared_task(bind=True, ignore_result=True)
 def feature_emails(self):
     """Today's share of the feature emails (auctions/feature_emails.py). Daily, 10:10am Eastern."""
     from auctions import feature_emails as emails

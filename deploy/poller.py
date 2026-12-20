@@ -34,8 +34,14 @@ Install, once, on the server (as the user that owns the checkout and runs ``upda
     printf 'DEPLOY_SIGNING_KEY=...\\nGITHUB_TOKEN=...\\n' > ~/.config/fishauctions-deploy/env
     chmod 600 ~/.config/fishauctions-deploy/env
     sudo cp deploy/fishauctions-deploy.service deploy/fishauctions-deploy.timer /etc/systemd/system/
+    sudo cp deploy/fishauctions-os-patches.service deploy/fishauctions-os-patches.timer /etc/systemd/system/
     sudoedit /etc/systemd/system/fishauctions-deploy.service   # User=, WorkingDirectory=, EnvironmentFile=
-    sudo systemctl daemon-reload && sudo systemctl enable --now fishauctions-deploy.timer
+    sudoedit /etc/systemd/system/fishauctions-os-patches.service   # User=, WorkingDirectory=
+    sudo systemctl daemon-reload && sudo systemctl enable --now fishauctions-deploy.timer fishauctions-os-patches.timer
+
+The second timer runs ``deploy/os-patch-state.sh`` daily: it reads the kernel, reboot-required,
+livepatch and pending upgrades and writes ``logs/os_patches.json``, which ``site_health`` reports.
+The container only reads that file; it gets no new access to the host.
 
 ``python3 deploy/poller.py sign`` is the workflow's half: it prints the payload to send.
 """

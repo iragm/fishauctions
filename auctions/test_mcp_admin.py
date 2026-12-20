@@ -534,6 +534,39 @@ class ProposalTests(AdminEndpointCase):
         result = self.propose([{"tool": "set_request_status", "arguments": {"request": 1, "status": "done"}}])
         self.assertTrue(result["isError"])
 
+    def test_species_proposals_wait_under_their_own_cap(self):
+        # The weekly species review files about ten proposals; they mustn't use up the scout's 25.
+        species_steps = [{"tool": "remember_not_a_species", "arguments": {"lot_names": ["Sponge filter"]}}]
+        for number in range(admin.MAX_PENDING):
+            AgentProposal.objects.create(summary=f"p{number}", steps=[], proposed_by=self.owner)
+        self.assertFalse(self.propose(species_steps, summary="Not species")["isError"])
+        for number in range(admin.MAX_PENDING_SPECIES - 1):
+            AgentProposal.objects.create(summary=f"s{number}", steps=species_steps, proposed_by=self.owner)
+        refused = self.propose(
+            [{"tool": "remember_not_a_species", "arguments": {"lot_names": ["Air pump"]}}], summary="More"
+        )
+        self.assertTrue(refused["isError"])
+        self.assertIn(f"{admin.MAX_PENDING_SPECIES} species proposals", refused["content"][0]["text"])
+
+    def test_a_species_proposal_holds_a_weeks_batch_of_review_answers(self):
+        three = [
+            {"tool": "remember_not_a_species", "arguments": {"lot_names": [f"net {n}a", f"net {n}b", f"net {n}c"]}}
+            for n in range(admin.MAX_SPECIES_STEPS)
+        ]
+        self.assertFalse(self.propose(three, summary="Not species")["isError"])
+        AgentProposal.objects.all().delete()
+        one_more = three + [{"tool": "remember_not_a_species", "arguments": {"lot_names": ["pump"]}}]
+        self.assertIn("at most", self.propose(one_more, summary="Too many")["content"][0]["text"])
+        mixed = [{"tool": "set_request_status", "arguments": {"request": self.request_row.pk, "status": "done"}}] * (
+            admin.MAX_STEPS + 1
+        )
+        self.assertTrue(self.propose(mixed)["isError"])
+
+    def test_the_step_limits_are_in_the_tool_description(self):
+        steps = admin.ADMIN_TOOLS["propose_change"].params["steps"]
+        self.assertIn(f"At most {admin.MAX_STEPS}", steps)
+        self.assertIn(f"up to {admin.MAX_SPECIES_STEPS} steps", steps)
+
     def test_approving_runs_the_steps_as_the_person_who_pressed_it(self):
         self.propose(
             [
@@ -2335,6 +2368,87 @@ class SiteHealthTests(AdminEndpointCase):
         with mock.patch("auctions.uptime.host_booted", return_value=booted):
             text = self.call("site_health")["content"][0]["text"]
         self.assertNotIn("The server booted", text)
+
+
+class OSPatchesTests(AdminEndpointCase):
+    """site_health's ``os`` section, read from the file deploy/os-patch-state.sh writes on the host."""
+
+    def setUp(self):
+        super().setUp()
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        override = override_settings(LOG_DIR=Path(self.directory.name))
+        override.enable()
+        self.addCleanup(override.disable)
+
+    def write(self, **changes):
+        now = timezone.now()
+        state = {
+            "written_at": now.isoformat(),
+            "running_kernel": "6.8.0-50-generic",
+            "newest_installed_kernel": "6.8.0-50-generic",
+            "reboot_required": False,
+            "reboot_required_since": None,
+            "reboot_required_packages": [],
+            "livepatch": {"state": "applied", "check_state": "checked"},
+            "pending_upgrades": 3,
+            **changes,
+        }
+        (Path(self.directory.name) / admin.OS_PATCHES_FILE).write_text(json.dumps(state))
+
+    def health(self, **params):
+        result = self.call("site_health", params)
+        return result["structuredContent"], result["content"][0]["text"]
+
+    def test_a_missing_file_is_said_plainly_without_alarm(self):
+        facts, text = self.health()
+        self.assertFalse(facts["os"]["reported"])
+        self.assertIn("isn't installed", facts["os"]["note"])
+        self.assertNotIn("OS:", text)
+        self.assertNotIn("os", self.health(brief=True)[0])
+
+    def test_a_healthy_host_raises_nothing(self):
+        self.write()
+        facts, text = self.health()
+        self.assertTrue(facts["os"]["reported"])
+        self.assertEqual(facts["os"]["pending_upgrades"], 3)
+        self.assertFalse(facts["os"]["kernel_behind"])
+        self.assertEqual(facts["os"]["problems"], [])
+        self.assertNotIn("OS:", text)
+
+    def test_a_reboot_pending_over_a_week_is_flagged(self):
+        since = timezone.now() - datetime.timedelta(days=9)
+        self.write(
+            reboot_required=True,
+            reboot_required_since=since.isoformat(),
+            reboot_required_packages=["linux-base"],
+            newest_installed_kernel="6.8.0-51-generic",
+        )
+        facts, text = self.health()
+        self.assertIn("OS: reboot pending 9 days.", text)
+        self.assertTrue(facts["os"]["kernel_behind"])
+        self.assertEqual(facts["os"]["reboot_required_packages"], ["linux-base"])
+        self.assertIn("os", self.health(brief=True)[0])
+
+    def test_a_recent_reboot_need_is_not_flagged(self):
+        self.write(
+            reboot_required=True, reboot_required_since=(timezone.now() - datetime.timedelta(days=2)).isoformat()
+        )
+        self.assertEqual(self.health()[0]["os"]["problems"], [])
+
+    def test_livepatch_not_applied_is_flagged(self):
+        self.write(livepatch={"state": "apply-failed"})
+        self.assertIn("livepatch apply-failed", self.health()[1])
+        self.write(livepatch=None)  # not installed
+        self.assertEqual(self.health()[0]["os"]["problems"], [])
+
+    def test_a_stale_file_is_flagged(self):
+        self.write(written_at=(timezone.now() - datetime.timedelta(days=3)).isoformat())
+        self.assertIn("patch state last written", self.health()[1])
+
+    def test_an_unreadable_file_is_flagged(self):
+        (Path(self.directory.name) / admin.OS_PATCHES_FILE).write_text("{not json")
+        self.assertIn("os_patches.json unreadable", self.health()[1])
 
 
 class QueryShapeTests(SimpleTestCase):

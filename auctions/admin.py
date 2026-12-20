@@ -1588,7 +1588,15 @@ class SpeakerAdmin(admin.ModelAdmin):
     search_fields = ("name", "bio", "programs", "location", "email")
     raw_id_fields = ("created_by", "club")
     filter_horizontal = ("topics",)
-    readonly_fields = ("slug", "source_url", "wordpress_post_id", "merged_into", "createdon", "lastmodified")
+    readonly_fields = (
+        "slug",
+        "source_url",
+        "wordpress_post_id",
+        "merged_into",
+        "possible_duplicate_of",
+        "createdon",
+        "lastmodified",
+    )
     inlines = [SpeakerTagInline, SpeakerCommentInline]
     actions = [export_to_csv, "mark_topics_reviewed"]
 
