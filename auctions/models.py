@@ -13108,6 +13108,18 @@ class UserData(CachedPropertiesMixin, models.Model):
     email_visible = models.BooleanField(default=False)
     email_visible.help_text = "Show your email address on your user page.  This will be visible only to logged in users.  <a href='/privacy/' target='_blank'>Privacy information</a>"
     last_auction_used = models.ForeignKey(Auction, blank=True, null=True, on_delete=models.SET_NULL)
+    pinned_auction = models.ForeignKey(
+        Auction,
+        blank=True,
+        null=True,
+        on_delete=models.SET_NULL,
+        related_name="+",
+        help_text=(
+            "The auction set_my_auction named. Tools use it when no auction is named, whatever was browsed "
+            "or named since, for command_palette.PIN_DAYS after pinned_auction_on."
+        ),
+    )
+    pinned_auction_on = models.DateTimeField(blank=True, null=True)
     last_club_used = models.ForeignKey(
         Club,
         blank=True,
@@ -13570,6 +13582,8 @@ class UserData(CachedPropertiesMixin, models.Model):
             self.location = None
             self.club = None
             self.last_auction_used = None
+            self.pinned_auction = None
+            self.pinned_auction_on = None
             self.last_club_used = None
             self.latitude = 0
             self.longitude = 0
@@ -15165,6 +15179,8 @@ class MCPCall(models.Model):
     EMPTY = "empty"
     UNKNOWN_TOOL = "unknown_tool"
     BAD_REQUEST = "bad_request"
+    #: Said it worked, and what it echoed back isn't what it was asked to set.
+    MISMATCH = "mismatch"
 
     user = models.ForeignKey(User, null=True, blank=True, on_delete=models.SET_NULL)
     createdon = models.DateTimeField(auto_now_add=True)
@@ -15194,6 +15210,51 @@ class MCPCall(models.Model):
 
     def __str__(self):
         return f"{self.client} · {self.tool or self.method} · {self.outcome}"
+
+
+class MCPToolProblem(models.Model):
+    """One way a tool let an agent down, kept across weeks so a fix can be seen to hold.
+
+    Written only by the weekly ``mcp_tool_problems`` task (:mod:`auctions.mcp.problems`) from
+    :class:`MCPCall` rows: an error, an answer that didn't match what was asked, the same tool tried again,
+    another tool used instead, a conversation that stopped on a failure, a write done twice, or an agent's
+    own ``request_feature`` naming a ``broken_tool``. Each week's new and returning problems go on one
+    feature request; when that request is marked built, its problems count as fixed, and one seen again
+    after that is ``came_back``.
+    """
+
+    OPEN = "open"
+    FIXED = "fixed"
+    CAME_BACK = "came_back"
+    DECLINED = "declined"
+
+    tool = models.CharField(max_length=60, db_index=True)
+    kind = models.CharField(max_length=20)
+    signature = models.CharField(max_length=64, unique=True, help_text="Tool, kind and the shape of the detail.")
+    example = models.CharField(max_length=300, blank=True, help_text="One occurrence, contact details removed.")
+    first_seen = models.DateTimeField()
+    last_seen = models.DateTimeField()
+    times = models.PositiveIntegerField(default=0)
+    people = models.PositiveIntegerField(default=0, help_text="People it happened to in the latest week it was seen.")
+    feature_request = models.ForeignKey(
+        "AssistantSkillRequest", null=True, blank=True, on_delete=models.SET_NULL, related_name="tool_problems"
+    )
+    came_back_on = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["-last_seen"]
+
+    def __str__(self):
+        return f"{self.tool} · {self.kind} · {self.status}"
+
+    @property
+    def status(self) -> str:
+        request = self.feature_request
+        if request is None or request.status in (request.STATUS_NEW, request.STATUS_PLANNED):
+            return self.CAME_BACK if self.came_back_on else self.OPEN
+        if request.status == request.STATUS_DECLINED:
+            return self.DECLINED
+        return self.FIXED
 
 
 class ChatSubscription(models.Model):

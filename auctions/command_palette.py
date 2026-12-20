@@ -53,14 +53,45 @@ def _rhyming_name_q(value, name_field="name"):
 
 
 def _last_auction(user):
+    """The auction a bare command means: what ``set_my_auction`` pinned while it holds, else the last one used."""
+    pinned = _pinned_auction(user)
+    if pinned:
+        return pinned
     try:
         return user.userdata.last_auction_used
     except AttributeError:
         return None
 
 
+#: How long ``set_my_auction`` holds. Long enough to settle a finished auction's invoices; short enough
+#: that next season's "add a lot" doesn't land in last season's auction.
+PIN_DAYS = 30
+
+
+def _pinned_auction(user):
+    """The auction ``set_my_auction`` named, for :data:`PIN_DAYS`, over or not.
+
+    It used to give way once ``pretty_much_over``, so "work on December's auction" while January's was
+    running held for exactly one call -- settling a finished auction is most of why anyone sets one.
+    """
+    try:
+        userdata = user.userdata
+    except AttributeError:
+        return None
+    pinned_on = userdata.pinned_auction_on
+    if not userdata.pinned_auction_id or not pinned_on:
+        return None
+    if pinned_on < timezone.now() - timedelta(days=PIN_DAYS):
+        return None
+    return userdata.pinned_auction
+
+
 def _last_auction_active(user):
-    """The user's most recent auction, unless ``pretty_much_over``. The invoice shortcut doesn't use this."""
+    """The user's most recent auction, unless ``pretty_much_over``; a pinned one even then. The invoice
+    shortcut doesn't use this."""
+    pinned = _pinned_auction(user)
+    if pinned:
+        return pinned
     auction = _last_auction(user)
     if auction and auction.pretty_much_over:
         return None

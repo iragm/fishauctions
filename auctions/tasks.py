@@ -1434,6 +1434,14 @@ def suggest_account_merges(self):
 
 
 @shared_task(bind=True, ignore_result=True)
+def mcp_tool_problems(self):
+    """Fold the week's MCP calls into the tool-problem list and file its feature request (auctions/mcp/problems.py)."""
+    from auctions.mcp import problems
+
+    _safely("MCP tool problems", lambda: problems.collect(days=7))
+
+
+@shared_task(bind=True, ignore_result=True)
 def email_unseen_chats(self):
     """Send notifications about unread chat messages."""
     call_command("email_unseen_chats")

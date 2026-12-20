@@ -225,6 +225,11 @@ reads them back with `/ai/`'s own questions and its "not helpful" thumbs: which 
 every way a call went wrong. The site never sees an agent's conversation, so an unknown tool name, a
 refusal, a question back or an empty find is the evidence. The project's weekly review reads it.
 
+`auctions/mcp/problems.py` reads those rows back weekly for the shapes a workaround leaves (an
+error, an echo that doesn't match what was asked, a retry, another tool used instead, a repeated write,
+an agent's own `request_feature` `broken_tool`), keeps each as an `MCPToolProblem`, and files the
+week's new and returning ones on one feature request; `tool_problems` shows whether each fix held.
+
 `palette_shortcut_candidates` on `/mcp/admin/` lists the phrases the assistant has answered the same
 way every single time, and an approved `add_palette_shortcut` proposal turns one into a shortcut. An
 accepted phrase stops reaching the model at all: no call, no wait, and no way for it to come back
@@ -319,7 +324,9 @@ the whole registry as three people who shouldn't reach a tenant's objects.
   with per-row facts (`uses_check_in`, `lot_submission_open`) and `they_were_just_looking_at` from
   `PageView` within `RECENTLY_VIEWED_MINUTES` (20).
 - `set_my_auction`/`set_my_club` let an agent be told up front. `set_my_club` writes two columns:
-  `last_club_used` and `UserData.club`.
+  `last_club_used` and `UserData.club`. `set_my_auction` also writes a pin (`UserData.pinned_auction`)
+  that `command_palette._last_auction`/`_last_auction_active` return for `PIN_DAYS`, over or not:
+  every page view and named call moves `last_auction_used`, so without it "set" lasted one call.
 
 ## Result shape
 

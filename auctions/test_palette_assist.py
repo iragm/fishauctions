@@ -4095,8 +4095,20 @@ class WorkingAuctionTests(RunActionTestCase):
         auction, _problem = palette_actions.resolve_auction(self.user)
         self.assertEqual(auction.pk, self.online_auction.pk)
 
-    def test_once_it_is_over_it_stops_winning(self):
+    def test_once_it_is_over_it_still_wins_while_set(self):
+        """Settling a finished auction while the next one runs is the commonest reason to set one."""
         self._agent("set_my_auction", {"auction": self.in_person_auction.slug})
+        self._wind_down(self.in_person_auction)
+        self._make_it_live(self.online_auction)
+        auction, _problem = palette_actions.resolve_auction(self.user)
+        self.assertEqual(auction.pk, self.in_person_auction.pk)
+
+    def test_once_it_is_over_it_stops_winning_when_the_setting_lapses(self):
+        self._agent("set_my_auction", {"auction": self.in_person_auction.slug})
+        UserData.objects.filter(user=self.user).update(
+            pinned_auction_on=timezone.now() - datetime.timedelta(days=command_palette.PIN_DAYS + 1)
+        )
+        self.user.userdata.refresh_from_db()
         self._wind_down(self.in_person_auction)
         self._make_it_live(self.online_auction)
         auction, _problem = palette_actions.resolve_auction(self.user)
@@ -4134,9 +4146,18 @@ class WorkingAuctionTests(RunActionTestCase):
 
     def test_my_context_says_so_when_it_is_over_instead(self):
         self._agent("set_my_auction", {"auction": self.in_person_auction.slug})
+        UserData.objects.filter(user=self.user).update(pinned_auction=None)
+        self.user.userdata.refresh_from_db()
         self._wind_down(self.in_person_auction)
         note = self._agent("my_context")["last_auction"]["note"]
         self.assertIn("no longer", note)
+
+    def test_my_context_says_a_finished_auction_that_was_set_is_still_set(self):
+        self._agent("set_my_auction", {"auction": self.in_person_auction.slug})
+        self._wind_down(self.in_person_auction)
+        context = self._agent("my_context")["last_auction"]
+        self.assertTrue(context["set_with_set_my_auction"])
+        self.assertNotIn("no longer", context["note"])
 
 
 class AnswerContractTests(PaletteAssistTestCase):
