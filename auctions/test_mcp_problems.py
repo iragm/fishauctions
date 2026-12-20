@@ -57,9 +57,10 @@ class SignalTests(SimpleTestCase):
         rows = [_row("edit_lot", "error", 0), _row("go_to_page", "ok", 30)]
         self.assertIn(("edit_lot", "gave_up"), self.kinds(rows))
 
-    def test_an_agents_own_report_names_the_tool(self):
-        rows = [_row("request_feature", "ok", 0, json.dumps({"broken_tool": "set_my_auction", "reason": "x"}))]
-        self.assertEqual(self.kinds(rows), [("set_my_auction", "reported")])
+    def test_a_write_meant_to_be_repeated_isnt_redone(self):
+        args = '{"auction": "spring"}'
+        rows = [_row("draw_door_prize", "ok", 0, args), _row("draw_door_prize", "ok", 1, args)]
+        self.assertEqual(self.kinds(rows), [])
 
     def test_shapes_ignore_names_and_numbers(self):
         self.assertEqual(
@@ -138,6 +139,21 @@ class CollectTests(TestCase):
         self.assertNotEqual(problem.feature_request_id, None)
         self.assertIn("came back", AssistantSkillRequest.objects.get(pk=result["feature_request"]).reason)
 
+    def test_only_the_problems_on_the_request_are_tied_to_it(self):
+        self.call("edit_lot", "error", 0, detail="One.")
+        self.call("edit_lot", "error", 1, detail="One.")
+        self.call("club_site", "error", 20, detail="Two.")
+        with patch.object(problems, "REQUEST_LIMIT", 1):
+            result = problems.collect()
+        self.assertEqual((result["filed"], result["left_for_next_week"]), (1, 4))
+        self.assertEqual(MCPToolProblem.objects.filter(feature_request__isnull=False).count(), 1)
+        self.assertEqual(MCPToolProblem.objects.get(feature_request__isnull=False).tool, "edit_lot")
+
+    def test_the_example_keeps_no_names(self):
+        self.call("update_person", "error", 0, detail="I couldn't find a person called “Jane Doe”.")
+        problems.collect()
+        self.assertNotIn("jane", " ".join(MCPToolProblem.objects.values_list("example", flat=True)).lower())
+
     def test_declined_stays_declined(self):
         self.call("club_site", "error", 0, detail="Its website isn't turned on.")
         filed = problems.collect()
@@ -169,6 +185,19 @@ class CollectTests(TestCase):
         row = AssistantSkillRequest.objects.get(user=self.user)
         self.assertEqual(row.skill, "Fix update_person")
         self.assertIn("broken_tool: update_person", row.params)
+        # Broken again after the fix: a new report, not "already built".
+        AssistantSkillRequest.objects.filter(pk=row.pk).update(status="done")
+        again = palette_actions.run_action(
+            request, "request_feature", {"broken_tool": "update_person", "reason": "dropped it again"}
+        )
+        self.assertNotIn("already", again["summary"])
+        self.assertEqual(AssistantSkillRequest.objects.filter(user=self.user, status="new").count(), 1)
+        superuser = User.objects.create_superuser(username="owner2", password="x", email="o2@example.com")
+        reader = RequestFactory().get("/mcp/admin/")
+        reader.user = superuser
+        listed = problems.tool_problems(reader, {})["reported_by_agents"]
+        self.assertEqual({row["tool"] for row in listed}, {"update_person"})
+        self.assertNotIn("dropped", str(listed))
 
 
 class UsageFitsTests(SimpleTestCase):

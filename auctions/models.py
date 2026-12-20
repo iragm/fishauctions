@@ -15217,8 +15217,7 @@ class MCPToolProblem(models.Model):
 
     Written only by the weekly ``mcp_tool_problems`` task (:mod:`auctions.mcp.problems`) from
     :class:`MCPCall` rows: an error, an answer that didn't match what was asked, the same tool tried again,
-    another tool used instead, a conversation that stopped on a failure, a write done twice, or an agent's
-    own ``request_feature`` naming a ``broken_tool``. Each week's new and returning problems go on one
+    another tool used instead, a conversation that stopped on a failure, or a setting written twice. Each week's new and returning problems go on one
     feature request; when that request is marked built, its problems count as fixed, and one seen again
     after that is ``came_back``.
     """

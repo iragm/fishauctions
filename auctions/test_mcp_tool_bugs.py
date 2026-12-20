@@ -72,9 +72,21 @@ class FindLotByNumberTests(ToolBugTestCase):
 
     def test_a_number_missing_here_is_looked_for_as_a_number_elsewhere_before_names(self):
         # The live auction is the default; lot 12 isn't in it but a lot named "12 inch pleco" is.
+        self._run("set_my_auction", {"auction": self.live.slug})
         found = self._run("find_lot", {"lot": "12"})
         self.assertEqual([lot["lot_id"] for lot in found["lots"]], [self.wanted.pk], found)
         self.assertEqual(found["matched_by"], "number")
+        self.assertIn(self.live.title, found["summary"])
+
+    def test_a_write_never_lands_in_another_auction_unasked(self):
+        self._run("set_my_auction", {"auction": self.live.slug})
+        result = self._run("edit_lot", {"lot": "12", "quantity": 7})
+        self.assertIn("more_info_needed", result)
+        self.assertEqual(result["options"][0]["params"], {"lot": "12", "auction": self.online_auction.slug})
+        self.wanted.refresh_from_db()
+        self.assertEqual(self.wanted.quantity, 1)
+        done = self._run("edit_lot", {**result["options"][0]["params"], "quantity": 7})
+        self.assertTrue(done.get("ok"), done)
 
     def test_a_name_fallback_says_so(self):
         found = self._run("find_lot", {"lot": "12", "auction": self.live.slug})
@@ -183,7 +195,37 @@ class EventNamedAsAnAuctionTests(ToolBugTestCase):
         from auctions.models import ClubEvent
 
         club = Club.objects.create(name="Event aquarium society", active=True)
+        ClubMember.objects.create(club=club, user=self.user, name="Member", email="member@example.com")
         ClubEvent.objects.create(club=club, title="Conservation of wild bettas", date_start=timezone.now())
         result = self._run("describe_auction", {"auction": "Conservation of Wild Bettas"})
         self.assertIn("error", result)
         self.assertIn("list_club_events", result["error"])
+
+    def test_another_clubs_event_isnt_offered(self):
+        from auctions.models import ClubEvent
+
+        club = Club.objects.create(name="Faraway aquarium society", active=True)
+        ClubEvent.objects.create(club=club, title="Monthly swap meet", date_start=timezone.now())
+        result = self._run("describe_auction", {"auction": "Monthly swap meet"})
+        self.assertNotIn("list_club_events", result["error"])
+
+
+class PinStaysWithTheAssistantTests(ToolBugTestCase):
+    def test_the_palettes_own_shortcuts_follow_browsing(self):
+        from auctions import command_palette
+
+        self._run("set_my_auction", {"auction": self.online_auction.slug})
+        request = self.client.request().wsgi_request
+        request.user = self.user
+        palette_actions.remember_auction(request, self.live)
+        self.user.userdata.refresh_from_db()
+        self.assertEqual(command_palette._last_auction(self.user).pk, self.live.pk)
+        self.assertEqual(command_palette._last_auction(self.user, pinned=True).pk, self.online_auction.pk)
+
+    def test_a_deleted_auction_isnt_pinned(self):
+        from auctions import command_palette
+
+        self._run("set_my_auction", {"auction": self.online_auction.slug})
+        Auction.objects.filter(pk=self.online_auction.pk).update(is_deleted=True)
+        self.user.userdata.refresh_from_db()
+        self.assertIsNone(command_palette._pinned_auction(self.user))

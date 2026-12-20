@@ -52,11 +52,14 @@ def _rhyming_name_q(value, name_field="name"):
     return rhyming_name_q(value, name_field=name_field)
 
 
-def _last_auction(user):
-    """The auction a bare command means: what ``set_my_auction`` pinned while it holds, else the last one used."""
-    pinned = _pinned_auction(user)
-    if pinned:
-        return pinned
+def _last_auction(user, pinned: bool = False):
+    """The last auction used; with *pinned*, what ``set_my_auction`` pinned first, while it holds.
+
+    Only the assistant's resolution passes *pinned*: the palette's own shortcuts follow what was browsed.
+    """
+    held = _pinned_auction(user) if pinned else None
+    if held:
+        return held
     try:
         return user.userdata.last_auction_used
     except AttributeError:
@@ -83,15 +86,16 @@ def _pinned_auction(user):
         return None
     if pinned_on < timezone.now() - timedelta(days=PIN_DAYS):
         return None
-    return userdata.pinned_auction
+    auction = userdata.pinned_auction
+    return None if auction is None or auction.is_deleted else auction
 
 
-def _last_auction_active(user):
+def _last_auction_active(user, pinned: bool = False):
     """The user's most recent auction, unless ``pretty_much_over``; a pinned one even then. The invoice
     shortcut doesn't use this."""
-    pinned = _pinned_auction(user)
-    if pinned:
-        return pinned
+    held = _pinned_auction(user) if pinned else None
+    if held:
+        return held
     auction = _last_auction(user)
     if auction and auction.pretty_much_over:
         return None

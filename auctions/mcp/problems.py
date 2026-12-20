@@ -11,12 +11,16 @@ own calls for the shapes a workaround leaves behind:
 ``retried``     the same tool again straight after a failure, or after two misses (empty, a question) in a row
 ``worked_around`` a different tool straight after a failure: what the agent did instead
 ``gave_up``     the conversation's last call failed
-``redone``      the same write with the same arguments again within the conversation: the first didn't take
-``reported``    the agent said so itself: ``request_feature`` with ``broken_tool``
+``redone``      the same setting write (``idempotent``) with the same arguments again: the first didn't take
 ============== ==========================================================================================
 
+An agent's own report (``request_feature`` with ``broken_tool``) is a feature request of its own, so it
+isn't counted again here; ``tool_problems`` lists those requests beside the rows, by status only.
+
 Each shape is one :class:`~auctions.models.MCPToolProblem` keyed by tool, kind and the detail with its
-names and numbers taken out, so "couldn't find an auction called X" is one problem however many X.
+names and numbers taken out, so "couldn't find an auction called X" is one problem however many X. The
+example kept is that shape too, never the words: those rows outlive the people whose calls they came
+from, and the weekly request is what a build reads on its way to the public repository.
 :func:`collect` runs weekly (``mcp_tool_problems`` in ``tasks.py``): it updates the rows, and puts every
 problem that is new or came back after its fix on one feature request for the week, which the owner
 decides like any other. When that request is marked built, its problems count as fixed; one seen again
@@ -26,7 +30,6 @@ afterwards is ``came_back`` and goes on the next week's list. ``tool_problems`` 
 from __future__ import annotations
 
 import hashlib
-import json
 import re
 from collections import Counter, defaultdict
 from datetime import timedelta
@@ -52,6 +55,9 @@ MAX_CALLS = 20000
 
 #: Problems listed on one week's feature request; the rest are counted.
 REQUEST_LIMIT = 40
+
+#: How ``request_feature`` marks an agent's report of a broken tool in ``AssistantSkillRequest.params``.
+BROKEN_TOOL_PREFIX = "broken_tool: "
 
 #: Who files the weekly request, as ``AssistantSkillRequest.surface`` shows it.
 SURFACE = "auction.fish (weekly tool check)"
@@ -103,6 +109,17 @@ def _signature(tool: str, kind: str, detail: str) -> str:
     return hashlib.sha256(f"{tool}\n{kind}\n{shape(detail)}".encode()).hexdigest()
 
 
+def _sets_rather_than_appends(tool: str) -> bool:
+    """A write where a second identical call should change nothing: a repeat means the first didn't take.
+    Not ``draw_door_prize`` or ``step_queue``, which are meant to be said again."""
+    from auctions import palette_actions
+
+    from . import tools
+
+    action = palette_actions.get_action(tool)
+    return bool(action) and not tools.read_only(action) and bool(tools.idempotent(action))
+
+
 def _is_write(tool: str) -> bool:
     from auctions import palette_actions
 
@@ -110,14 +127,6 @@ def _is_write(tool: str) -> bool:
 
     action = palette_actions.get_action(tool)
     return bool(action) and not tools.read_only(action)
-
-
-def _broken_tool(arguments: str) -> str:
-    try:
-        parsed = json.loads(arguments or "{}")
-    except ValueError:
-        return ""
-    return str(parsed.get("broken_tool") or "").strip()[:60] if isinstance(parsed, dict) else ""
 
 
 def signals(calls: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -141,8 +150,6 @@ def signals(calls: list[dict[str, Any]]) -> list[dict[str, Any]]:
             for index, row in enumerate(run):
                 after = run[index + 1] if index + 1 < len(run) else None
                 outcome, tool, detail = row["outcome"], row["tool"], row["detail"] or ""
-                if tool == "request_feature" and _broken_tool(row["arguments"]):
-                    add(row, _broken_tool(row["arguments"]), "reported", row["arguments"])
                 if outcome in FAILED:
                     add(row, tool, "error" if outcome != "mismatch" else "mismatch", detail or outcome)
                     if after is None:
@@ -159,9 +166,9 @@ def signals(calls: list[dict[str, Any]]) -> list[dict[str, Any]]:
                     and after["tool"] == tool
                     and after["arguments"] == row["arguments"]
                     and row["arguments"]
-                    and _is_write(tool)
+                    and _sets_rather_than_appends(tool)
                 ):
-                    add(row, tool, "redone", row["arguments"])
+                    add(row, tool, "redone", "the same call again")
     return found
 
 
@@ -196,7 +203,7 @@ def collect(days: int = 7, now=None) -> dict[str, Any]:
     with transaction.atomic():
         for key, group in grouped.items():
             problem = MCPToolProblem.objects.select_for_update().filter(signature=key).first()
-            example = redact(str(group["detail"]))[:300]
+            example = redact(shape(str(group["detail"])))[:300]
             if problem is None:
                 problem = MCPToolProblem(
                     signature=key, tool=group["tool"][:60], kind=group["kind"], first_seen=group["first"], times=0
@@ -216,39 +223,42 @@ def collect(days: int = 7, now=None) -> dict[str, Any]:
             problem.people = len(group["people"])
             problem.example = example
             problem.save()
-        request = _file(to_file, days, now) if to_file else None
+        listed = sorted(to_file, key=lambda problem: (-problem.times, problem.tool))[:REQUEST_LIMIT]
+        request = _file(listed, len(to_file) - len(listed), days, now) if listed else None
         if request:
-            MCPToolProblem.objects.filter(pk__in=[problem.pk for problem in to_file]).update(feature_request=request)
+            # Only the ones the request shows: marking it built mustn't call unseen problems fixed.
+            # The rest stay unfiled and come first next week.
+            MCPToolProblem.objects.filter(pk__in=[problem.pk for problem in listed]).update(feature_request=request)
     kinds = Counter(group["kind"] for group in grouped.values())
     return {
         "calls_read": len(calls),
         "problems_seen": len(grouped),
         "by_kind": dict(kinds),
-        "filed": len(to_file),
+        "filed": len(listed) if to_file else 0,
+        "left_for_next_week": len(to_file) - (len(listed) if to_file else 0),
         "feature_request": request.pk if request else None,
     }
 
 
-def _file(problems: list, days: int, now):
+def _file(problems: list, more: int, days: int, now):
     """One feature request listing this week's new and returning problems, most frequent first."""
     from auctions.models import AssistantSkillRequest
 
-    problems = sorted(problems, key=lambda problem: (-problem.times, problem.tool))
     lines = []
-    for problem in problems[:REQUEST_LIMIT]:
+    for problem in problems:
         again = " (came back after its fix)" if problem.came_back_on else ""
         lines.append(
             f"- {problem.tool}: {problem.kind}{again}, {problem.times}x, {problem.people} people. {problem.example}"
         )
-    if len(problems) > REQUEST_LIMIT:
-        lines.append(f"- and {len(problems) - REQUEST_LIMIT} more: tool_problems on /mcp/admin/ lists them all.")
+    if more:
+        lines.append(f"- {more} more go on next week's list (tool_problems on /mcp/admin/ shows them now).")
     week = timezone.localtime(now).strftime("%Y-%m-%d")
     return AssistantSkillRequest.objects.create(
         user=None,
         skill=f"Fix MCP tool problems, week of {week}"[:100],
         reason=(
             f"What the server saw its own tools do wrong in the {days} days to {week}: errors, answers that "
-            "didn't match what was asked, retries, workarounds and agents' own reports. Fix each, or say in "
+            "didn't match what was asked, retries and workarounds. Fix each, or say in "
             "the notes why it's right as it is. Marking this built marks them fixed; any that recur come back "
             "on a later list.\n" + "\n".join(lines)
         ),
@@ -284,6 +294,15 @@ def tool_problems(request, params: dict[str, Any]) -> dict[str, Any]:
         return name if palette_actions.get_action(name) or name in ADMIN_TOOLS else fence(name)
 
     counts = Counter(row.status for row in MCPToolProblem.objects.select_related("feature_request")[:5000])
+    from auctions.models import AssistantSkillRequest
+
+    # Agents' own reports, by tool and status only: the reason is the member's words.
+    reported = [
+        {"request": pk, "tool": tool_name(params.split("\n", 1)[0].removeprefix(BROKEN_TOOL_PREFIX)), "status": status}
+        for pk, params, status in AssistantSkillRequest.objects.filter(params__startswith=BROKEN_TOOL_PREFIX)
+        .order_by("-createdon")
+        .values_list("pk", "params", "status")[:50]
+    ]
     listed = [
         {
             "tool": tool_name(row.tool),
@@ -306,7 +325,7 @@ def tool_problems(request, params: dict[str, Any]) -> dict[str, Any]:
         if counts
         else "No tool problems recorded yet; the weekly check fills this in."
     )
-    return _ok(summary, problems=listed, by_status=dict(counts))
+    return _ok(summary, problems=listed, by_status=dict(counts), reported_by_agents=reported)
 
 
 READS: list[Action] = [
@@ -315,8 +334,9 @@ READS: list[Action] = [
         description=(
             "Where this site's own tools let agents down, collected weekly from every call: errors, answers "
             "that didn't match what was asked, the same tool retried, another tool used instead, conversations "
-            "that ended on a failure, a write done twice, and agents' own reports. Each has its status: open, "
-            "fixed (its weekly feature request was built), came_back (seen again after that) or declined."
+            "that ended on a failure, and a setting written twice. Each has its status: open, fixed (its weekly "
+            "feature request was built), came_back (seen again after that) or declined. Agents' own broken_tool "
+            "reports are their own feature requests, listed beside these by number and status."
         ),
         params={
             "status": "string, optional, default open (includes came_back). open, came_back, fixed, declined or all."
