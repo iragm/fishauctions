@@ -2270,6 +2270,87 @@ class SiteHealthTests(AdminEndpointCase):
         self.assertNotIn("The server booted", text)
 
 
+class OSPatchesTests(AdminEndpointCase):
+    """site_health's ``os`` section, read from the file deploy/os-patch-state.sh writes on the host."""
+
+    def setUp(self):
+        super().setUp()
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        override = override_settings(LOG_DIR=Path(self.directory.name))
+        override.enable()
+        self.addCleanup(override.disable)
+
+    def write(self, **changes):
+        now = timezone.now()
+        state = {
+            "written_at": now.isoformat(),
+            "running_kernel": "6.8.0-50-generic",
+            "newest_installed_kernel": "6.8.0-50-generic",
+            "reboot_required": False,
+            "reboot_required_since": None,
+            "reboot_required_packages": [],
+            "livepatch": {"state": "applied", "check_state": "checked"},
+            "pending_upgrades": 3,
+            **changes,
+        }
+        (Path(self.directory.name) / admin.OS_PATCHES_FILE).write_text(json.dumps(state))
+
+    def health(self, **params):
+        result = self.call("site_health", params)
+        return result["structuredContent"], result["content"][0]["text"]
+
+    def test_a_missing_file_is_said_plainly_without_alarm(self):
+        facts, text = self.health()
+        self.assertFalse(facts["os"]["reported"])
+        self.assertIn("isn't installed", facts["os"]["note"])
+        self.assertNotIn("OS:", text)
+        self.assertNotIn("os", self.health(brief=True)[0])
+
+    def test_a_healthy_host_raises_nothing(self):
+        self.write()
+        facts, text = self.health()
+        self.assertTrue(facts["os"]["reported"])
+        self.assertEqual(facts["os"]["pending_upgrades"], 3)
+        self.assertFalse(facts["os"]["kernel_behind"])
+        self.assertEqual(facts["os"]["problems"], [])
+        self.assertNotIn("OS:", text)
+
+    def test_a_reboot_pending_over_a_week_is_flagged(self):
+        since = timezone.now() - datetime.timedelta(days=9)
+        self.write(
+            reboot_required=True,
+            reboot_required_since=since.isoformat(),
+            reboot_required_packages=["linux-base"],
+            newest_installed_kernel="6.8.0-51-generic",
+        )
+        facts, text = self.health()
+        self.assertIn("OS: reboot pending 9 days.", text)
+        self.assertTrue(facts["os"]["kernel_behind"])
+        self.assertEqual(facts["os"]["reboot_required_packages"], ["linux-base"])
+        self.assertIn("os", self.health(brief=True)[0])
+
+    def test_a_recent_reboot_need_is_not_flagged(self):
+        self.write(
+            reboot_required=True, reboot_required_since=(timezone.now() - datetime.timedelta(days=2)).isoformat()
+        )
+        self.assertEqual(self.health()[0]["os"]["problems"], [])
+
+    def test_livepatch_not_applied_is_flagged(self):
+        self.write(livepatch={"state": "apply-failed"})
+        self.assertIn("livepatch apply-failed", self.health()[1])
+        self.write(livepatch=None)  # not installed
+        self.assertEqual(self.health()[0]["os"]["problems"], [])
+
+    def test_a_stale_file_is_flagged(self):
+        self.write(written_at=(timezone.now() - datetime.timedelta(days=3)).isoformat())
+        self.assertIn("patch state last written", self.health()[1])
+
+    def test_an_unreadable_file_is_flagged(self):
+        (Path(self.directory.name) / admin.OS_PATCHES_FILE).write_text("{not json")
+        self.assertIn("os_patches.json unreadable", self.health()[1])
+
+
 class QueryShapeTests(SimpleTestCase):
     def test_literals_never_leave(self):
         sql = (

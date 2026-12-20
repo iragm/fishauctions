@@ -1,0 +1,13 @@
+# Runs deploy/os-patch-state.sh, which writes logs/os_patches.json for site_health. Read-only.
+# Edit User= and WorkingDirectory= to match the server (the same as fishauctions-deploy.service), then:
+#   sudo systemctl daemon-reload && sudo systemctl enable --now fishauctions-os-patches.timer
+[Unit]
+Description=Record the OS patch state for site_health
+
+[Service]
+Type=oneshot
+User=CHANGE_ME
+WorkingDirectory=/home/CHANGE_ME/fishauctions
+ExecStart=/bin/sh deploy/os-patch-state.sh logs/os_patches.json
+TimeoutStartSec=600
+NoNewPrivileges=true

@@ -1303,10 +1303,67 @@ def _backup_outcome() -> dict[str, Any]:
     return found
 
 
+#: The host's OS patch state, written daily by ``deploy/os-patch-state.sh`` (a systemd timer on the host).
+OS_PATCHES_FILE = "os_patches.json"
+#: A reboot the host has needed this long is a problem.
+REBOOT_WARN_DAYS = 7
+#: A patch-state file older than this means the timer stopped.
+OS_PATCHES_STALE = timedelta(days=2)
+#: Livepatch states that need nothing done.
+LIVEPATCH_OK = {"applied", "nothing-to-apply"}
+
+
+def _iso(stamp: Any) -> datetime | None:
+    try:
+        moment = datetime.fromisoformat(stamp)
+    except (TypeError, ValueError):
+        return None
+    return moment.replace(tzinfo=dt_timezone.utc) if timezone.is_naive(moment) else moment
+
+
+def _os_patches() -> dict[str, Any]:
+    """The file the host's timer writes, and what in it needs doing. The container only reads it."""
+    path = _log_dir() / OS_PATCHES_FILE
+    try:
+        state = json.loads(path.read_text())
+    except FileNotFoundError:
+        return {
+            "reported": False,
+            "note": f"No {OS_PATCHES_FILE}; the host's patch timer isn't installed.",
+            "problems": [],
+        }
+    except (OSError, ValueError) as exc:
+        return {
+            "reported": False,
+            "error": f"{type(exc).__name__}: {exc}",
+            "problems": [f"{OS_PATCHES_FILE} unreadable"],
+        }
+    if not isinstance(state, dict):
+        return {"reported": False, "problems": [f"{OS_PATCHES_FILE} unreadable"]}
+    problems = []
+    now = timezone.now()
+    written = _iso(state.get("written_at"))
+    if written is None or now - written > OS_PATCHES_STALE:
+        problems.append(f"patch state last written {state.get('written_at') or 'never'}")
+    since = _iso(state.get("reboot_required_since"))
+    if since:
+        days = (now - since).total_seconds() / 86400
+        state["reboot_required_days"] = round(days, 1)
+        if days > REBOOT_WARN_DAYS:
+            problems.append(f"reboot pending {int(days)} days")
+    newest, running = state.get("newest_installed_kernel"), state.get("running_kernel")
+    state["kernel_behind"] = bool(newest and running and newest != running)
+    livepatch = state.get("livepatch")
+    if isinstance(livepatch, dict) and livepatch.get("state") not in LIVEPATCH_OK:
+        problems.append(f"livepatch {livepatch.get('state')}")
+    return {"reported": True, **state, "problems": problems}
+
+
 def site_health(request, params: dict[str, Any]) -> dict[str, Any]:
     """What is deployed and whether it is well: commit, migrations, queues, beat and each periodic task,
     errors and warnings in every log, app crashes, counts against a normal day, rows stuck in a state
-    they shouldn't stay in, host, database, slow requests, uptime, and whether now is a quiet time to deploy.
+    they shouldn't stay in, host, OS patches, database, slow requests, uptime, and whether now is a quiet
+    time to deploy.
 
     ``since`` widens or narrows the window (default the last day), ``known`` leaves out kinds already
     dealt with, and ``brief`` returns only what is wrong, so a quiet week costs one line.
@@ -1332,6 +1389,7 @@ def site_health(request, params: dict[str, Any]) -> dict[str, Any]:
     slow = _slow_requests()
     window = _deploy_window()
     queues = _queue_depths()
+    os_state = _os_patches()
     beat = {**_beat(), **site_checks.periodic_tasks()}
     rates = site_checks.rates()
     stuck = site_checks.invariants(since)
@@ -1373,6 +1431,8 @@ def site_health(request, params: dict[str, Any]) -> dict[str, Any]:
         summary += " Unusual: " + "; ".join(rates["unusual"]) + "."
     if stuck.get("problems"):
         summary += " Stuck: " + "; ".join(stuck["problems"]) + "."
+    if os_state["problems"]:
+        summary += " OS: " + "; ".join(os_state["problems"]) + "."
     if short:
         summary += f" These logs don't reach back to the window's start, so it isn't all read: {', '.join(short)}."
     if database.get("longest_seconds", 0) >= SLOW_QUERY_WARN_SECONDS:
@@ -1420,6 +1480,7 @@ def site_health(request, params: dict[str, Any]) -> dict[str, Any]:
         "debug": settings.DEBUG,
         "deploy_window": window,
         "offsite_backups": offsite,
+        "os": os_state,
         "checked_at": timezone.now().isoformat(),
     }
     if brief:
@@ -1440,6 +1501,7 @@ def site_health(request, params: dict[str, Any]) -> dict[str, Any]:
             "longest_without_page_views_24h": silent,
             "deploy_window": window["verdict"] != "quiet",
             "offsite_backups": bool(no_backups or offsite.get("failing")),
+            "os": bool(os_state["problems"]),
         }
         keep = {"branch", "commit", "checked_at"} | {key for key, bad in wrong.items() if bad}
         facts = {key: value for key, value in facts.items() if key in keep}
@@ -3954,8 +4016,9 @@ ADMIN_TOOLS: dict[str, Action] = {
                 "same weekday's usual, online lots past their end still open and mail failed or stuck, "
                 "whether the logs reach back far enough, the server's disk, memory and load, when the "
                 "host, each container, the database and Redis started, the longest stretches with no "
-                "page views, the database's running queries (literals removed), and the last hour's "
-                "slow requests grouped by path."
+                "page views, the database's running queries (literals removed), the last hour's "
+                "slow requests grouped by path, and the host's OS patches (running and newest kernel, "
+                "a pending reboot, livepatch, upgrades waiting)."
             ),
             params={
                 "since": "string, optional, default 24h. The window for errors, warnings, crashes and failed mail: 7d, or an ISO time.",
