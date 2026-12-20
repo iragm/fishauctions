@@ -167,15 +167,17 @@ def release_borrowers_of_user(user):
 
 
 def step_aside(image):
-    """The seller added *image*: remove the picture the site borrowed, and make sure one picture is primary."""
+    """The seller added *image*: remove the picture the site borrowed, and make *image* primary in its place."""
     from auctions.models import LotImage
 
     if image.auto_added:
         return
     own = LotImage.objects.filter(lot_number=image.lot_number_id)
     # Row by row: each delete runs the signals that keep a file or Cloudflare image another lot uses.
-    for borrowed in list(own.filter(auto_added=True)):
+    borrowed_rows = list(own.filter(auto_added=True))
+    for borrowed in borrowed_rows:
         borrowed.delete()
-    if not own.filter(is_primary=True).exists():
+    # Only where the borrowed picture was the primary one; otherwise primary is left as the seller set it.
+    if borrowed_rows and not own.filter(is_primary=True).exists():
         LotImage.objects.filter(pk=image.pk).update(is_primary=True)
         image.is_primary = True
