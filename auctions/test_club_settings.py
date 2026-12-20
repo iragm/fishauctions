@@ -702,3 +702,40 @@ class ClubEmailSettingsFormTests(TestCase):
 
         self.assertTrue(form.fields["send_membership_expiration_reminders_30_days"].disabled)
         self.assertTrue(form.fields["send_membership_expiration_reminders"].disabled)
+
+
+class ClubContactEmailPrivacyTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.club = Club.objects.create(
+            name="Private Email Club", contact_email="club@example.com", outreach_stage=Club.LISTED, active=True
+        )
+        cls.admin = User.objects.create_user("contact_priv_admin", email="a@example.com", password="pw")
+        ClubMember.objects.create(club=cls.club, user=cls.admin, permission_admin=True)
+        cls.other = User.objects.create_user("contact_priv_other", email="o@example.com", password="pw")
+        ClubMember.objects.create(club=cls.club, user=cls.other, permission_add_edit=True)
+        cls.root = User.objects.create_superuser("contact_priv_root", email="r@example.com", password="pw")
+
+    def test_off_by_default_and_only_admins_see_it(self):
+        self.assertFalse(Club._meta.get_field("show_contact_email_publicly").default)
+        self.assertIsNone(self.club.contact_email_for())
+        self.assertIsNone(self.club.contact_email_for(self.other))
+        self.assertEqual(self.club.contact_email_for(self.admin), "club@example.com")
+        self.assertEqual(self.club.contact_email_for(self.root), "club@example.com")
+
+    def test_the_setting_shows_it_to_everyone(self):
+        Club.objects.filter(pk=self.club.pk).update(show_contact_email_publicly=True)
+        self.club.refresh_from_db()
+        self.assertEqual(self.club.contact_email_for(), "club@example.com")
+        self.assertEqual(self.club.contact_email_for(self.other), "club@example.com")
+
+    def test_the_checkbox_is_on_the_form_without_email_routing(self):
+        self.assertIn("show_contact_email_publicly", ClubEmailSettingsForm(instance=self.club).fields)
+
+    @override_settings(SES_ROUTE_EMAILS_ENABLED=False)
+    def test_the_club_page_hides_the_address_from_a_member(self):
+        self.client.force_login(self.other)
+        url = reverse("club_detail", kwargs={"slug": self.club.slug})
+        self.assertNotContains(self.client.get(url), "club@example.com")
+        Club.objects.filter(pk=self.club.pk).update(show_contact_email_publicly=True)
+        self.assertContains(self.client.get(url), "mailto:club@example.com")

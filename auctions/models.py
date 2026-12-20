@@ -545,6 +545,11 @@ class Club(CloudflareImageMixin, models.Model):
         verbose_name="Membership email address",
         help_text="Replies to membership inquiries will be sent to this email",
     )
+    show_contact_email_publicly = models.BooleanField(
+        default=False,
+        verbose_name="Show email address publicly",
+        help_text="Off: only the club's admins see it. Replies still reach it.",
+    )
     EMAIL = "email"
     WEBFORM = "webform"
     FACEBOOK = "facebook"
@@ -1366,6 +1371,18 @@ class Club(CloudflareImageMixin, models.Model):
                 kwargs["update_fields"] = list(update_fields) + ["abbreviation"]
         self.description = sanitize_summernote_html(self.description)
         super().save(*args, **kwargs)
+
+    def contact_email_for(self, user=None):
+        """``contact_email`` for ``user``: anyone sees it once the club shows it publicly, otherwise only a
+        superuser or a club admin. None when there is none to show."""
+        if not self.contact_email:
+            return None
+        if self.show_contact_email_publicly:
+            return self.contact_email
+        if user is not None and getattr(user, "is_authenticated", False):
+            if user.is_superuser or self.members.filter(user=user, is_deleted=False, permission_admin=True).exists():
+                return self.contact_email
+        return None
 
     def _first_email_member_by_priority(self, specific_permission):
         """Oldest active member with an email, preferring a non-admin holder of specific_permission over the
@@ -12095,8 +12112,7 @@ class Invoice(CachedPropertiesMixin, models.Model):
             seller = self.club.effective_paypal_seller or self.club.effective_square_seller
             if seller and seller.user:
                 return seller.user.email
-            if self.club.contact_email:
-                return self.club.contact_email
+            return self.club.contact_email_for()
         return None
 
     @cached_property
