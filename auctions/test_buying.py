@@ -186,7 +186,8 @@ class BuyingDashboardTests(StandardTestCase):
         losing = self._lot("Losing this one", active=True, date_end=timezone.now() + datetime.timedelta(days=1))
         Bid.objects.create(user=self.userB, lot_number=losing, amount=5)
         Bid.objects.create(user=self.user_with_no_lots, lot_number=losing, amount=50)
-        closed = self._lot("Closed one", active=False, date_end=timezone.now() - datetime.timedelta(days=1))
+        closed = self._lot("Closed one", active=False)
+        Lot.objects.filter(pk=closed.pk).update(date_end=timezone.now() - datetime.timedelta(days=1))
         Bid.objects.create(user=self.userB, lot_number=closed, amount=5)
         Bid.objects.create(user=self.user_with_no_lots, lot_number=closed, amount=50)
         with patch("auctions.filters.buying_status", wraps=buying_status) as status:

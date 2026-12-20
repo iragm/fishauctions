@@ -2,6 +2,7 @@
 count from, and the duplicate flag a new speaker gets."""
 
 import datetime
+import html
 from unittest.mock import patch
 
 from django.contrib.auth.models import User
@@ -46,7 +47,7 @@ class Helpers(StandardTestCase):
     def sent(self, send, user):
         return [call.kwargs["context"]["subject"] for call in send.call_args_list if call.args[0] == user.email]
 
-    def run(self, now=None):
+    def send_due(self, now=None):
         with patch(SEND) as send:
             emails.send_speaker_library_emails(now=now)
         return send
@@ -55,7 +56,7 @@ class Helpers(StandardTestCase):
 class OffByDefaultTests(Helpers):
     def test_nothing_goes_or_is_marked_unless_switched_on(self):
         self.auction(self.creator, days_ago=30)
-        send = self.run()
+        send = self.send_due()
         send.assert_not_called()
         self.assertFalse(FeatureEmail.objects.filter(user=self.creator).exists())
 
@@ -69,21 +70,21 @@ class OffByDefaultTests(Helpers):
 class OrganizerTests(Helpers):
     def test_speakers_after_two_days_then_library_after_five(self):
         auction = self.auction(self.creator, days_ago=1)
-        self.assertEqual(self.sent(self.run(), self.creator), [])
+        self.assertEqual(self.sent(self.send_due(), self.creator), [])
         Auction.objects.filter(pk=auction.pk).update(date_posted=_ago(days=2, minutes=1))
-        self.assertEqual(self.sent(self.run(), self.creator), [emails.SPEAKERS.subject])
+        self.assertEqual(self.sent(self.send_due(), self.creator), [emails.SPEAKERS.subject])
         # Five days in, but the speaker email went today: the library one waits for the gap.
         Auction.objects.filter(pk=auction.pk).update(date_posted=_ago(days=6))
-        self.assertEqual(self.sent(self.run(), self.creator), [])
+        self.assertEqual(self.sent(self.send_due(), self.creator), [])
         later = timezone.now() + emails.GAP + datetime.timedelta(minutes=1)
-        self.assertEqual(self.sent(self.run(now=later), self.creator), [emails.LIBRARY.subject])
+        self.assertEqual(self.sent(self.send_due(now=later), self.creator), [emails.LIBRARY.subject])
 
     def test_each_goes_once_ever(self):
         self.auction(self.creator, days_ago=30)
-        self.run()
-        self.run(now=timezone.now() + datetime.timedelta(days=4))
+        self.send_due()
+        self.send_due(now=timezone.now() + datetime.timedelta(days=4))
         for _ in range(2):
-            send = self.run(now=timezone.now() + datetime.timedelta(days=10))
+            send = self.send_due(now=timezone.now() + datetime.timedelta(days=10))
             self.assertEqual(self.sent(send, self.creator), [])
         self.assertEqual(
             sorted(FeatureEmail.objects.filter(user=self.creator).values_list("kind", flat=True)),
@@ -98,15 +99,15 @@ class OrganizerTests(Helpers):
         member.save(update_fields=["permission_admin"])
         member.refresh_from_db()
         self.assertIsNotNone(member.admin_since)
-        self.assertEqual(self.sent(self.run(), admin), [])
-        send = self.run(now=timezone.now() + datetime.timedelta(days=2, minutes=1))
+        self.assertEqual(self.sent(self.send_due(), admin), [])
+        send = self.send_due(now=timezone.now() + datetime.timedelta(days=2, minutes=1))
         self.assertEqual(self.sent(send, admin), [emails.SPEAKERS.subject])
 
     def test_an_admin_made_by_a_queryset_update_is_stamped_by_the_run(self):
         admin = User.objects.create_user("sle_admin2", "sle_admin2@example.com", "pw")
         member = ClubMember.objects.create(club=self.club, user=admin, name="x")
         ClubMember.objects.filter(pk=member.pk).update(permission_admin=True)
-        self.run()
+        self.send_due()
         member.refresh_from_db()
         self.assertIsNotNone(member.admin_since)
 
@@ -120,20 +121,20 @@ class OrganizerTests(Helpers):
         ):
             data.update(has_unsubscribed=False, email_me_about_new_features=True, email_bounced_on=None)
             data.update(**change)
-            self.assertEqual(self.sent(self.run(), self.creator), [], change)
+            self.assertEqual(self.sent(self.send_due(), self.creator), [], change)
         self.assertFalse(FeatureEmail.objects.filter(user=self.creator).exists())
 
     def test_a_pause_stops_everything(self):
         self.auction(self.creator, days_ago=30)
         FeatureEmailPause.objects.create(reason="test")
-        self.run().assert_not_called()
+        self.send_due().assert_not_called()
 
     def test_a_failed_send_is_tried_again(self):
         self.auction(self.creator, days_ago=30)
         with patch(SEND, side_effect=RuntimeError("smtp")):
             emails.send_speaker_library_emails()
         self.assertFalse(FeatureEmail.objects.filter(user=self.creator).exists())
-        self.assertEqual(self.sent(self.run(), self.creator), [emails.SPEAKERS.subject])
+        self.assertEqual(self.sent(self.send_due(), self.creator), [emails.SPEAKERS.subject])
 
     def test_a_run_is_capped(self):
         for number in range(3):
@@ -144,7 +145,7 @@ class OrganizerTests(Helpers):
 
     def test_the_button_counts_its_clicks(self):
         self.auction(self.creator, days_ago=30)
-        send = self.run()
+        send = self.send_due()
         context = next(call.kwargs["context"] for call in send.call_args_list if call.args[0] == self.creator.email)
         self.assertTrue(context["url"].endswith("/speakers/?src=email_organizer_speakers"))
 
@@ -161,31 +162,31 @@ class NameMatchTests(Helpers):
         User.objects.filter(pk=cls.match.pk).update(date_joined=_ago(days=2))
 
     def test_a_matching_name_is_asked_once_to_add_themselves(self):
-        send = self.run()
+        send = self.send_due()
         self.assertEqual(self.sent(send, self.match), [emails.NAME_MATCH.subject])
         context = next(call.kwargs["context"] for call in send.call_args_list if call.args[0] == self.match.email)
         self.assertIn("/speakers/add/me/", context["url"])
         # It never claims the name is already listed.
         self.assertNotIn("already", (context["subject"] + context["sentence"]).lower())
-        self.assertEqual(self.sent(self.run(), self.match), [])
+        self.assertEqual(self.sent(self.send_due(), self.match), [])
 
     def test_not_asked_again_after_the_organizer_email(self):
         self.auction(self.match, days_ago=30)
-        self.assertEqual(self.sent(self.run(), self.match), [emails.SPEAKERS.subject])
+        self.assertEqual(self.sent(self.send_due(), self.match), [emails.SPEAKERS.subject])
 
     def test_a_new_account_waits_a_day(self):
         User.objects.filter(pk=self.match.pk).update(date_joined=_ago(hours=2))
-        self.assertEqual(self.sent(self.run(), self.match), [])
+        self.assertEqual(self.sent(self.send_due(), self.match), [])
 
     def test_no_match_for_another_name_or_a_linked_profile_or_a_claim(self):
         other = User.objects.create_user(
             "sle_other", "sle_other@example.com", "pw", first_name="Morgan", last_name="Lee"
         )
         User.objects.filter(pk=other.pk).update(date_joined=_ago(days=2))
-        self.assertEqual(self.sent(self.run(), other), [])
+        self.assertEqual(self.sent(self.send_due(), other), [])
         FeatureEmail.objects.all().delete()
         SpeakerClaim.objects.create(speaker=Speaker.objects.get(name="Quill, Morgan"), user=self.match)
-        self.assertEqual(self.sent(self.run(), self.match), [])
+        self.assertEqual(self.sent(self.send_due(), self.match), [])
 
     def test_a_speaker_linked_to_an_account_is_not_matched(self):
         Speaker.objects.filter(name="Quill, Morgan").update(user=self.creator)
@@ -209,7 +210,8 @@ class WordingTests(Helpers):
                     "unsubscribe": "u",
                 }
             )
-            text = Template(template.content).render(context)
+            # The plain-text part is escaped like every feature email's (a quote reads &#x27;), so unescape it.
+            text = html.unescape(Template(template.content).render(context))
             self.assertIn("Hey Pat,", text)
             self.assertIn(kind.sentence, text)
             self.assertIn(f"{kind.button}: https://example.com/x", text)

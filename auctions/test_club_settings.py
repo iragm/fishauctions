@@ -730,7 +730,9 @@ class ClubContactEmailPrivacyTests(TestCase):
         self.assertEqual(self.club.contact_email_for(self.other), "club@example.com")
 
     def test_the_checkbox_is_on_the_form_without_email_routing(self):
-        self.assertIn("show_contact_email_publicly", ClubEmailSettingsForm(instance=self.club).fields)
+        form = ClubEmailSettingsForm(instance=self.club, show_email_routing=False)
+        self.assertIn("show_contact_email_publicly", form.fields)
+        self.assertNotIn("show_contact_email_publicly", ClubEmailSettingsForm(instance=self.club).fields)
 
     @override_settings(SES_ROUTE_EMAILS_ENABLED=False)
     def test_the_club_page_hides_the_address_from_a_member(self):

@@ -654,7 +654,11 @@ class HelpStatsTests(StandardTestCase):
             club = Club.objects.create(name=name)
             if members:
                 Auction.objects.create(
-                    created_by=self.user, title=f"{name} managed", club=club, manage_users_through_club="all"
+                    created_by=self.user,
+                    title=f"{name} managed",
+                    club=club,
+                    manage_users_through_club="all",
+                    date_start=timezone.now(),
                 )
                 for number in range(members):
                     ClubMember.objects.create(club=club, name=f"Member {number}")
@@ -667,7 +671,11 @@ class HelpStatsTests(StandardTestCase):
                     date_start=timezone.now() - datetime.timedelta(days=60),
                 )
                 latest = Auction.objects.create(
-                    created_by=self.user, title=f"{name} new", club=club, copy_users_when_copying_this_auction=True
+                    created_by=self.user,
+                    title=f"{name} new",
+                    club=club,
+                    copy_users_when_copying_this_auction=True,
+                    date_start=timezone.now(),
                 )
                 location = PickupLocation.objects.create(name="hall", auction=latest, pickup_time=timezone.now())
                 for number in range(copied):

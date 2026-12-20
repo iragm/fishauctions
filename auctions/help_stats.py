@@ -332,7 +332,7 @@ def _club_reach(min_clubs: int = MIN_CLUBS) -> dict:
             else:
                 continue
             clubs_of.setdefault(person, set()).add(club_id)
-    if len(clubs_of) >= min_clubs:
+    if clubs_of and len(clubs_of) >= min_clubs:
         facts["people_this_year"] = len(clubs_of)
         facts["two_clubs"] = _pct(sum(1 for clubs in clubs_of.values() if len(clubs) > 1), len(clubs_of))
         clubs_per_person = sum(len(clubs) for clubs in clubs_of.values()) / len(clubs_of)
