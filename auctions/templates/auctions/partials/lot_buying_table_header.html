@@ -1,5 +1,7 @@
 {% load webpush_notifications %}
-{% if not auction and not all_auctions %}
+{% if auction_not_found %}
+<div class="help-note"><i class="bi bi-lightbulb-fill"></i><div>That auction wasn't found, <a href="?auction=all">see all your auctions here</a>.</div></div>
+{% elif not auction and not all_auctions %}
 <div class="help-note"><i class="bi bi-lightbulb-fill"></i><div>You haven't joined an auction yet, <a href="{% url 'auctions' %}">find one to join here</a>.</div></div>
 {% elif note == "ended" %}
 <div class="help-note"><i class="bi bi-lightbulb-fill"></i><div>{{ auction }} has ended, <a href="{% url 'auctions' %}">find a new auction to join here</a>.</div></div>
