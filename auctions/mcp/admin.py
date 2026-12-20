@@ -3643,13 +3643,31 @@ MAX_TRANSCRIPTION_CHARACTERS = 200_000
 
 #: Proposals one person's agents may have waiting at once.
 MAX_PENDING = 25
+#: ... counted apart from those, proposals made only of the species list's steps: the weekly species
+#: review files about 10,000 names a week, 1,200 to a proposal (``admin_species.MAX_PROPOSAL_ITEMS``),
+#: and must not crowd out the scout's other proposals while the owner gets through them.
+MAX_PENDING_SPECIES = 15
 
 #: Steps one proposal may hold. A batch of species for a page of lots fits; a sweep of the site doesn't.
 MAX_STEPS = 50
 #: ... except one made only of the species list's steps, which the owner approves in batches of about a
-#: thousand names (each list step holds many), and its words.
-MAX_SPECIES_STEPS = 200
+#: thousand names, and its words. A review answer names two or three, so 1,200 names is about 400 steps.
+MAX_SPECIES_STEPS = 400
 MAX_SPECIES_CHARACTERS = 200_000
+
+
+def _species_only(steps: Any) -> bool:
+    """Whether every step is one of the species list's own, which have their own, larger limits."""
+    return (
+        isinstance(steps, list)
+        and bool(steps)
+        and all(
+            isinstance(step, dict)
+            and str(step.get("tool", "")).strip().lower()
+            in admin_species.SPECIES_STEPS | admin_species.SPECIES_LIST_WRITES
+            for step in steps
+        )
+    )
 
 
 def _steps(raw: Any) -> tuple[list[dict[str, Any]], str]:
@@ -3661,11 +3679,7 @@ def _steps(raw: Any) -> tuple[list[dict[str, Any]], str]:
             return [], "steps must be a list of {tool, arguments}."
     if not isinstance(raw, list) or not raw:
         return [], "steps must be a list of at least one {tool, arguments}."
-    species_only = all(
-        isinstance(step, dict)
-        and str(step.get("tool", "")).strip().lower() in admin_species.SPECIES_STEPS | admin_species.SPECIES_LIST_WRITES
-        for step in raw
-    )
+    species_only = _species_only(raw)
     most = MAX_SPECIES_STEPS if species_only else MAX_STEPS
     if len(raw) > most:
         return [], f"One proposal holds at most {most} steps; split it."
@@ -3726,8 +3740,12 @@ def propose_change(request, params: dict[str, Any]) -> dict[str, Any]:
     )
     if proposal is None:
         waiting = AgentProposal.objects.filter(proposed_by=request.user, status=AgentProposal.STATUS_PENDING)
-        if waiting.count() >= MAX_PENDING:
-            return _error(f"{MAX_PENDING} proposals are already waiting. Nothing more until the owner decides those.")
+        species = _species_only(steps)
+        alike = sum(1 for row in waiting.values_list("steps", flat=True) if _species_only(row) == species)
+        most = MAX_PENDING_SPECIES if species else MAX_PENDING
+        if alike >= most:
+            kind = "species proposals" if species else "proposals"
+            return _error(f"{most} {kind} are already waiting. Nothing more until the owner decides those.")
         proposal = AgentProposal.objects.create(
             summary=summary,
             reason=reason,
@@ -4167,14 +4185,17 @@ ADMIN_TOOLS: dict[str, Action] = {
                 + ", ".join(sorted(PROPOSABLE))
                 + " (called exactly as on the public MCP endpoint), or "
                 + _approval_only_list()
-                + ". Nothing else can be proposed."
+                + ". Nothing else can be proposed. At most "
+                + f"{MAX_PENDING} proposals wait at once, and {MAX_PENDING_SPECIES} more of species steps only."
             ),
             params={
                 "summary": "string, required. One line saying what it changes; the approver's title.",
                 "reason": "string, optional. Why, and what you read that says so.",
                 "steps": (
                     f'array of object, required. At most {MAX_STEPS}, each {{"tool": name, '
-                    '"arguments": {...}}, exactly as the tool would be called.'
+                    '"arguments": {...}}, exactly as the tool would be called. A proposal made only of '
+                    f"the species list's steps holds up to {MAX_SPECIES_STEPS} steps naming "
+                    f"{admin_species.MAX_PROPOSAL_ITEMS} lot names and answers in all."
                 ),
             },
             danger=DANGER_CONFIRM,
