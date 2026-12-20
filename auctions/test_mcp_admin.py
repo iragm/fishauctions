@@ -1389,6 +1389,73 @@ class SpeciesUpkeepTests(AdminEndpointCase):
         self.assertIn("forget_species_common_name", [a.name for a in admin_species.APPROVAL_ONLY])
         self.assertIn("forget_species_common_name", self.listed()["propose_change"]["description"])
 
+    def test_a_species_is_renamed_by_proposal_and_the_old_names_still_resolve(self):
+        from auctions.models import SpeciesCommonName, SpeciesSearchCache, SpeciesSynonym
+
+        lot = self.lot
+        Lot.objects.filter(pk=lot.pk).update(species=self.tropheus)
+        SpeciesSearchCache.objects.create(search_text="tropheus duboisi", species=self.tropheus, source="llm")
+        SpeciesSearchCache.objects.create(search_text="simochromis duboisi", species=None, source="llm")
+        arguments = {
+            "species": self.tropheus.pk,
+            "scientific_name": "Simochromis duboisi",
+            "common_name": "Dubois cichlid",
+            "other_names": ["Bumblebee Tropheus", "bumblebee tropheus"],
+        }
+        self.assertFalse(self.propose("rename_species", arguments)["isError"])
+        description = admin.describe_step("rename_species", arguments)
+        self.assertIn("Simochromis duboisi", description)
+        self.assertIn("rename_species", [a.name for a in admin_species.APPROVAL_ONLY])
+        self.assertIn("rename_species", self.listed()["propose_change"]["description"])
+        self.tropheus.refresh_from_db()
+        self.assertEqual(self.tropheus.scientific_name, "Tropheus duboisi")
+        self.approve()
+        self.tropheus.refresh_from_db()
+        self.assertEqual(self.tropheus.scientific_name, "Simochromis duboisi")
+        self.assertEqual(self.tropheus.common_name, "Dubois cichlid")
+        self.assertTrue(SpeciesSynonym.objects.filter(species=self.tropheus, name="Tropheus duboisi").exists())
+        names = sorted(SpeciesCommonName.objects.filter(species=self.tropheus).values_list("name", flat=True))
+        self.assertIn("White spotted cichlid", names)
+        self.assertEqual(names.count("Bumblebee Tropheus"), 1)
+        # What was remembered about the old name still points here; the stale "no species" for the new one is gone.
+        self.assertTrue(
+            SpeciesSearchCache.objects.filter(search_text="tropheus duboisi", species=self.tropheus).exists()
+        )
+        self.assertFalse(SpeciesSearchCache.objects.filter(search_text="simochromis duboisi").exists())
+        lot.refresh_from_db()
+        self.assertEqual(lot.species_id, self.tropheus.pk)
+
+    def test_a_rename_onto_another_species_is_refused_with_a_merge_hint(self):
+        result = self.propose("rename_species", {"species": self.tropheus.pk, "scientific_name": "chindongo SAULOSI"})
+        self.assertTrue(result["isError"])
+        self.assertIn("merge_species", json.dumps(result))
+        self.assertFalse(AgentProposal.objects.exists())
+
+    def test_a_rename_that_changes_nothing_or_names_nothing_is_refused(self):
+        for arguments in (
+            {"species": self.tropheus.pk},
+            {"species": self.tropheus.pk, "scientific_name": "Tropheus"},
+            {"species": 999999, "common_name": "x"},
+            {"species": self.tropheus.pk, "other_names": 5},
+        ):
+            with self.subTest(arguments=arguments):
+                self.assertTrue(self.propose("rename_species", arguments)["isError"])
+
+    def test_renaming_a_species_moves_its_strains_with_it(self):
+        strain = Species.objects.create(
+            genus="Tropheus", species="duboisi", variety="Maswa", parent=self.tropheus, source="admin"
+        )
+        self.assertFalse(
+            self.propose("rename_species", {"species": self.tropheus.pk, "scientific_name": "Simochromis duboisi"})[
+                "isError"
+            ]
+        )
+        self.approve()
+        strain.refresh_from_db()
+        self.assertEqual(strain.scientific_name, "Simochromis duboisi")
+        self.assertEqual(strain.variety, "Maswa")
+        self.assertTrue(self.propose("rename_species", {"species": strain.pk, "scientific_name": "Betta x"})["isError"])
+
     def test_every_section_reads_without_writing(self):
         for section in admin_species.SECTIONS:
             with self.subTest(section=section):
