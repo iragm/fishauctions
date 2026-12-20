@@ -1942,6 +1942,34 @@ class DomainTests(_DomainCase):
         self.assertEqual(self.cloudflare.deleted, [self.domain])
         self.assertIsNotNone(domain.pk)
 
+    def test_the_unpointed_email_goes_once_per_domain_ever(self):
+        from datetime import timedelta
+
+        from post_office.models import Email
+
+        from auctions import club_domains
+        from auctions.models import ClubDomainSetupEmail
+
+        club_domains.add(self.site, self.domain)
+        now = timezone.now()
+        for day in (3, 4, 12, 20):
+            club_domains.watch(now + timedelta(days=day))
+        self.assertEqual(Email.objects.filter(subject__contains="isn't set up").count(), 1)
+        # Removing and adding the same hostname again doesn't send it again.
+        club_domains.remove(self.site.domains.get())
+        club_domains.add(self.site, self.domain)
+        club_domains.watch(now + timedelta(days=10))
+        club_domains.watch(now + timedelta(days=17))
+        self.assertEqual(Email.objects.filter(subject__contains="isn't set up").count(), 1)
+        self.assertEqual(ClubDomainSetupEmail.objects.filter(hostname=self.domain).count(), 1)
+
+    def test_a_second_worker_cannot_claim_the_same_email(self):
+        from auctions import club_domains
+
+        domain, _ = club_domains.add(self.site, self.domain)
+        self.assertTrue(club_domains._claim_setup_email(domain))
+        self.assertFalse(club_domains._claim_setup_email(domain))
+
     def test_an_agent_adds_checks_and_removes_a_domain(self):
         result = SkillTests.run_skill(self, "add_site_domain", {"domain": self.domain})
         self.assertNotIn("error", result, result)

@@ -44,7 +44,6 @@ POINTS_CACHE_SECONDS = 300
 STEPS_CACHE_SECONDS = 3600
 RECHECK_DAYS = 6
 NUDGE_AFTER_DAYS = 2
-EMAIL_EVERY_DAYS = 7
 FORGET_DAYS = 30
 
 #: Nameserver pattern, DNS host, and whether it can point a bare domain at a name (flattening, ALIAS or ANAME).
@@ -583,8 +582,17 @@ def _email(domain, subject: str, lines: list[str]) -> None:
         domain.save(update_fields=["emailed_on"])
 
 
-def _due_an_email(domain, now) -> bool:
-    return domain.emailed_on is None or now - domain.emailed_on > timedelta(days=EMAIL_EVERY_DAYS)
+def _claim_setup_email(domain) -> bool:
+    """True for exactly one caller, once per hostname ever: the unique row is the claim."""
+    from django.db import IntegrityError
+
+    from .models import ClubDomainSetupEmail
+
+    try:
+        _, created = ClubDomainSetupEmail.objects.get_or_create(hostname=domain.hostname.lower())
+    except IntegrityError:
+        return False
+    return created
 
 
 def watch(now=None) -> dict:
@@ -673,7 +681,7 @@ def _watch_one(domain, now, counts) -> None:
     elif (
         outcome == "failed"
         and now - domain.created_on > timedelta(days=NUDGE_AFTER_DAYS)
-        and _due_an_email(domain, now)
+        and _claim_setup_email(domain)
     ):
         found = steps(domain.site, domain.hostname, domain.mail_only)
         _email(

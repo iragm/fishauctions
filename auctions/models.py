@@ -3510,6 +3510,17 @@ class ClubSiteDomain(models.Model):
         return self.hostname
 
 
+class ClubDomainSetupEmail(models.Model):
+    """A hostname whose "isn't set up for your club yet" email went out, kept by name so that removing and
+    re-adding the domain, or two workers, never send it twice (``club_domains.watch``)."""
+
+    hostname = models.CharField(max_length=253, unique=True)
+    sent_on = models.DateTimeField(auto_now_add=True)
+
+    def __str__(self):
+        return self.hostname
+
+
 class ClubMailRoute(models.Model):
     """One address at a club's domain that goes to a particular member, like president@."""
 
