@@ -272,13 +272,9 @@ class MobileGoogleAuthView(APIView):
             user.save(update_fields=["password"])
         if user is None:
             # Usernames are public; the address's local part would publish half of it.
-            base = "member"
-            username = base
-            suffix = 1
-            while User.objects.filter(username=username).exists():
-                username = f"{base[:27]}_{suffix}"
-                suffix += 1
-            user = User.objects.create_user(username=username, email=email)
+            from auctions.fish_usernames import unique_fish_username
+
+            user = User.objects.create_user(username=unique_fish_username(), email=email)
 
         try:
             addr = EmailAddress.objects.get(user=user, email__iexact=email)

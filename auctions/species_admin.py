@@ -41,9 +41,11 @@ from auctions.models import (
     Category,
     Lot,
     Species,
+    SpeciesCommonName,
     SpeciesFlag,
     SpeciesNameVote,
     SpeciesSearchCache,
+    SpeciesSynonym,
 )
 from auctions.species_matching import (
     base_words,
@@ -53,6 +55,7 @@ from auctions.species_matching import (
     remember,
     search_matches,
     singularize,
+    split_scientific_name,
     suggest_species,
 )
 
@@ -564,6 +567,105 @@ def forget_common_name(species, name, user=None):
         cleared,
     )
     return removed, cleared
+
+
+def rename_clash(species, scientific_name):
+    """The other species already named *scientific_name* at this species' rank, or ``None``."""
+    genus, epithet = split_scientific_name(scientific_name)
+    return (
+        Species.objects.filter(
+            genus__iexact=genus, species__iexact=epithet, variety__iexact=species.variety, is_hybrid=False
+        )
+        .exclude(pk=species.pk)
+        .first()
+    )
+
+
+def rename_problem(species, scientific_name="", common_name="", other_names=()):
+    """Why *species* cannot be renamed like that, or ``""``. A new scientific name already on another
+    species is a merge, not a rename."""
+    if not (scientific_name or common_name or other_names):
+        return "Give at least one of scientific_name, common_name or other_names."
+    if scientific_name:
+        genus, epithet = split_scientific_name(scientific_name)
+        if species.is_hybrid or species.variety:
+            return "A strain or cross has no scientific name of its own; rename its parent species."
+        if not genus or not epithet:
+            return "scientific_name must be a genus and a species, like Betta splendens."
+        clash = rename_clash(species, scientific_name)
+        if clash:
+            return f"{clash.label} is already species {clash.pk}; propose merge_species instead of a rename."
+    return ""
+
+
+def rename(species, scientific_name="", common_name="", other_names=(), user=None):
+    """Rename *species*: ``(summary, "")`` or ``("", why not)``.
+
+    The old scientific name stays as a :class:`SpeciesSynonym`, so lot lookups and remembered answers
+    still resolve; the old common name stays as an alternate name for the same reason. Strains carry
+    their parent's genus and epithet, so they follow. Remembered "no such species" and gap answers for
+    the new name are dropped so it is looked up again; answers that point at this species stay.
+    """
+    problem = rename_problem(species, scientific_name, common_name, other_names)
+    if problem:
+        return "", problem
+    old_scientific, old_common = species.scientific_name, species.common_name
+    changes = []
+    if scientific_name:
+        genus, epithet = split_scientific_name(scientific_name)
+        if (genus, epithet) != (species.genus, species.species):
+            species.genus, species.species = genus, epithet
+            changes.append("scientific name")
+    if common_name and common_name != species.common_name:
+        species.common_name = common_name[:255]
+        changes.append("common name")
+    if changes:
+        species.save()
+    if "scientific name" in changes:
+        if old_scientific:
+            record_synonym(species, old_scientific)
+        SpeciesSynonym.objects.filter(species=species, name_normalized=normalize(species.scientific_name)).delete()
+        for strain in species.varieties.all():
+            strain.genus, strain.species = species.genus, species.species
+            strain.save()
+        SpeciesSearchCache.objects.filter(species__isnull=True).filter(
+            Q(search_text=normalize(species.scientific_name)) | Q(scientific_name__iexact=species.scientific_name)
+        ).delete()
+    added = []
+    wanted = [old_common] if "common name" in changes and old_common else []
+    wanted += [name for name in other_names if name]
+    have = set(species.common_names.values_list("name_normalized", flat=True)) | {species.common_name_normalized}
+    for name in wanted:
+        key = normalize(name)
+        if key and key not in have:
+            SpeciesCommonName.objects.create(
+                species=species, name=name[:255], source="admin", approved=species.approved
+            )
+            have.add(key)
+            added.append(name)
+    logger.info(
+        "Species history: species %s was %r, now %r; changed %s; %s alternate name(s) added; by %s",
+        species.pk,
+        old_scientific,
+        species.scientific_name,
+        ", ".join(changes) or "nothing",
+        len(added),
+        getattr(user, "pk", None),
+    )
+    if not changes and not added:
+        return f"{species.label} already has those names.", ""
+    parts = [f"{species.label} renamed ({', '.join(changes)})" if changes else f"{species.label} updated"]
+    if "scientific name" in changes and old_scientific:
+        parts.append(f"{old_scientific} still finds it")
+    if added:
+        parts.append(f"{len(added)} alternate name(s) added")
+    return "; ".join(parts) + ".", ""
+
+
+def record_synonym(species, name):
+    from auctions import species_synonyms
+
+    return species_synonyms.record(species, name, "admin", renamed_on=timezone.localdate())
 
 
 def dismiss_duplicate(species):

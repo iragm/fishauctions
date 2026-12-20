@@ -23,7 +23,7 @@ this only quotes its opening sentence.
 
 ## `auctions/`
 
-- **`account_adapter.py`** (46 lines)
+- **`account_adapter.py`** (51 lines)
   Site-specific allauth account adapter: which address its rate limits count against, and who its
   `FishAuctionsAccountAdapter`
 - **`account_deletion.py`** (464 lines)
@@ -178,6 +178,9 @@ this only quotes its opening sentence.
   `FieldAdoption`, `model_field_default`, `form_field_names`, `history_edit_counts`, `field_adoption`, `auction_field_adoption`
 - **`filters.py`** (2115 lines)
   The search and filter boxes above every table.
+- **`fish_usernames.py`** (307 lines)
+  The username a new account starts with when nobody chose one: ``adjective-noun-1234``.
+  `fish_username`, `unique_fish_username`
 - **`fishbase.py`** (59 lines)
   Where the species list comes from.
   `parquet_url`, `available_versions`
@@ -223,7 +226,7 @@ this only quotes its opening sentence.
 - **`log_context.py`** (111 lines)
   Who a log line was written for: a short request id and user pk, or the Celery task, on every record.
   `current`, `ContextFilter`, `set_user`, `RequestContextMiddleware`, `UserContextMiddleware`, `connect_celery`
-- **`login_code.py`** (698 lines)
+- **`login_code.py`** (700 lines)
   Sign in with an emailed code: no password, no username, and the code is the verification.
 - **`logistics.py`** (375 lines)
   After an online auction: who comes to which pickup, and how far along the club is.
@@ -238,7 +241,7 @@ this only quotes its opening sentence.
 - **`model_caching.py`** (79 lines)
   ``@cached_property`` on a model, and the invalidation that makes it safe.
   `InvalidatesRelatedCache`, `CachedPropertiesMixin`
-- **`models.py`** (16682 lines)
+- **`models.py`** (16688 lines)
   The database: 80 models, mostly in one file because 29 of them form a single dependency cycle
 - **`moderation_admin.py`** (175 lines)
   The Django admin for the moderation queue: reports, copyright notices, strikes, and library documents.
@@ -294,7 +297,7 @@ this only quotes its opening sentence.
   `SampleResult`, `load_fixture`, `auction_has_lots`, `offer_sample_data`, `scaled_price`, `load_sample_data`
 - **`serializers.py`** (871 lines)
   DRF serializers for the club API.
-- **`services.py`** (2019 lines)
+- **`services.py`** (2020 lines)
   Operations that are the same whoever asks: web page, API, app or assistant.
 - **`session_store.py`** (54 lines)
   ``cached_db`` sessions that fall back to the database on a Redis stall and leave Redis after two weeks idle.
@@ -302,7 +305,7 @@ this only quotes its opening sentence.
 - **`sign_in_forms.py`** (106 lines)
   The sign-in system's fields: what each box is called and what a browser may fill in or remember.
   `email_box`, `password_box`, `SignInLoginForm`, `SignInConfirmCodeForm`, `SignInChangePasswordForm`, `SignInSetPasswordForm`, `SignInResetPasswordKeyForm`, `SignInAddEmailForm`
-- **`signals.py`** (1185 lines)
+- **`signals.py`** (1215 lines)
   Signal handlers for the auctions app.
 - **`site_checks.py`** (259 lines)
   Checks for the site quietly not doing its job, which no error line would show. Read by ``site_health``.
@@ -324,13 +327,16 @@ this only quotes its opening sentence.
 - **`speaker_topics.py`** (200 lines)
   The speaker directory's fixed topic vocabulary.
   `canonical_topic_name`, `topic_needs_review`, `ensure_speaker_topics`
-- **`species_admin.py`** (814 lines)
+- **`species_admin.py`** (916 lines)
   The species list's upkeep: every superuser decision about it, written once.
 - **`species_categories.py`** (421 lines)
   Turn a species' taxonomy into one of the site's :class:`~auctions.models.Category` rows.
   `normalize_category_name`, `CategoryResolver`, `hint_for`, `assign_categories`
 - **`species_flags.py`** (176 lines)
   Readers flagging a lot's scientific name as wrong, and the seller's answer.
+- **`species_images.py`** (117 lines)
+  A picture for a lot that has none: another lot's, of the same species.
+  `source_image`, `wanted`, `add_to_lot`, `add_to_lot_safely`, `step_aside`
 - **`species_matching.py`** (1311 lines)
   Turn a typed lot name into a short list of species to pick from, or nothing.
 - **`species_stats.py`** (322 lines)
@@ -561,6 +567,9 @@ this only quotes its opening sentence.
 - **`test_feature_requests_page.py`** (76 lines)
   /requests/: the web form for bug reports and feature requests, writing the same queue as request_feature.
   `FeatureRequestsPageTests`
+- **`test_fish_usernames.py`** (50 lines)
+  The made-up username a new account starts with: adjective-noun-1234.
+  `FishUsernameTests`
 - **`test_form_filter_fixes.py`** (413 lines)
   Regression tests for a batch of form and filter fixes: edit locks and limits on lot forms, the posted
   `BulkAddFormsetEditLockTests`, `CreateLotFormAuctionMoveTests`, `ManageUsersThroughClubPermissionTests`, `EditLotUsesItsOwnAuctionTests`, `PickupLocationFormAuctionTests`, `NumericLimitTests`, `LotFilterTests`, `NumericLookingSearchTests`, `AuctionTOSKeywordBoundaryTests`, `GetClubsTests`
@@ -606,7 +615,7 @@ this only quotes its opening sentence.
 - **`test_location_check.py`** (174 lines)
   The far-from-pickup location check, its "yes, my location is accurate" box, and the setup box for experienced creators.
   `LocationCheckTests`, `ConfirmBoxTests`, `SetupBoxTests`
-- **`test_login_code.py`** (654 lines)
+- **`test_login_code.py`** (655 lines)
   Sign in with an emailed code (auctions/login_code.py): existing accounts, new ones, club-added people,
   `LoginCodeTests`, `AppLoginCodeTests`, `NameAndReminderTests`
 - **`test_login_required_dispatch.py`** (59 lines)
@@ -641,7 +650,7 @@ this only quotes its opening sentence.
   Gaps left by test_marketing.py and test_celery_tasks.py: the per-member Mailchimp and Brevo sync
 - **`test_mcp.py`** (1730 lines)
   Tests for the MCP tool catalogue.
-- **`test_mcp_admin.py`** (2670 lines)
+- **`test_mcp_admin.py`** (2737 lines)
   The superusers' read-only endpoint, ``/mcp/admin/``, and the proposals that are its only way to change
 - **`test_mcp_admin_reports.py`** (767 lines)
   The growth reports on ``/mcp/admin/`` (:mod:`auctions.mcp.admin_reports`), the 404 page's title they
@@ -836,6 +845,9 @@ this only quotes its opening sentence.
   Tests for scientific names on lots: matching, the picker, labels, and genus BAP points.
 - **`test_species_flags.py`** (520 lines)
   Readers flagging a lot's species (``auctions/species_flags.py``), and the batch of feature requests built
+- **`test_species_images.py`** (153 lines)
+  A lot with no picture borrows another lot's of the same species (:mod:`auctions.species_images`).
+  `SpeciesImageTests`
 - **`test_species_page.py`** (132 lines)
   The public species page and the numbers behind it (``auctions/species_stats.py``).
   `SpeciesPageTests`
@@ -1106,7 +1118,7 @@ The site's Model Context Protocol server, and the tool catalogue behind it.
   ``/mcp/admin/``: the site as its superusers' agents read it, and the changes they may only propose.
 - **`admin_reports.py`** (2202 lines)
   Nineteen reports on ``/mcp/admin/`` that each settle one growth decision, read-only and with nobody named.
-- **`admin_species.py`** (1203 lines)
+- **`admin_species.py`** (1274 lines)
   The species list's upkeep on ``/mcp/admin/``: five reads, and nine changes only a proposal makes.
 - **`admin_struggles.py`** (716 lines)
   Where people struggle, read out of what auctions already record: two reads on ``/mcp/admin/``.
@@ -1174,7 +1186,7 @@ The site's Model Context Protocol server, and the tool catalogue behind it.
 - **`serializers.py`** (568 lines)
   Request and response shapes for the mobile app's API under ``/api/mobile/``.
 - **`urls.py`** (145 lines)
-- **`views.py`** (1656 lines)
+- **`views.py`** (1652 lines)
   Mobile API views: everything under /api/mobile/.
 
 ## `auctions/mobile/services/`

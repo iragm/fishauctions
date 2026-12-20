@@ -21,7 +21,8 @@ stranger's name, sent to someone else. :meth:`render_mail` pins it to nobody unl
 
 A username allauth makes up (code sign-in, a social sign-up with no name) falls back to the
 address's local part, and usernames show on bids, chat and ``/user/<name>``: half of somebody's
-email, published. :meth:`populate_username` falls back to ``member`` instead.
+email, published. :meth:`populate_username` falls back to a made-up fish name instead
+(:mod:`auctions.fish_usernames`).
 """
 
 from allauth.account import app_settings
@@ -29,6 +30,7 @@ from allauth.account.adapter import DefaultAccountAdapter
 from allauth.account.utils import user_field, user_username
 
 from auctions.client_ip import client_ip
+from auctions.fish_usernames import unique_fish_username
 
 
 class FishAuctionsAccountAdapter(DefaultAccountAdapter):
@@ -43,4 +45,7 @@ class FishAuctionsAccountAdapter(DefaultAccountAdapter):
             return
         first_name = user_field(user, "first_name")
         last_name = user_field(user, "last_name")
-        user_username(user, self.generate_unique_username([first_name, last_name, "member"]))
+        if first_name or last_name:
+            user_username(user, self.generate_unique_username([first_name, last_name]))
+        else:
+            user_username(user, unique_fish_username())

@@ -9556,6 +9556,7 @@ class Lot(CachedPropertiesMixin, models.Model):
                 lot_number=self,
                 image_source=originalImage.image_source,
                 is_primary=originalImage.is_primary,
+                auto_added=originalImage.auto_added,
                 url=originalImage.url,
             )
             if originalImage.image:
@@ -14933,6 +14934,11 @@ class LotImage(InvalidatesRelatedCache, CloudflareImageMixin, models.Model):
     url.help_text = "Or enter a URL to an image instead of uploading one"
     image_source = models.CharField(max_length=20, choices=PIC_CATEGORIES, blank=True)
     is_primary = models.BooleanField(default=False, blank=True)
+    auto_added = models.BooleanField(default=False, blank=True)
+    auto_added.help_text = (
+        "Put here by the site from another lot of the same species (auctions.species_images), not by the "
+        "seller.  It shares that picture's file, is marked representative, and goes when the seller adds their own."
+    )
     createdon = models.DateTimeField(auto_now_add=True)
 
     @property

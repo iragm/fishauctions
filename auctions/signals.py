@@ -9,7 +9,7 @@ from django.contrib.auth.models import User
 from django.contrib.auth.signals import user_logged_in
 from django.contrib.sites.models import Site
 from django.db import models, transaction
-from django.db.models.signals import post_delete, post_save, pre_delete, pre_save
+from django.db.models.signals import post_delete, post_init, post_save, pre_delete, pre_save
 from django.dispatch import receiver
 from django.utils import timezone
 from django_ses.signals import bounce_received, complaint_received
@@ -709,6 +709,36 @@ def update_lot_info(sender, instance, **kwargs):
 
     if instance.auction and (not instance.reserve_price or instance.reserve_price < instance.auction.minimum_bid):
         instance.reserve_price = instance.auction.minimum_bid
+
+
+@receiver(post_init, sender="auctions.Lot")
+def remember_loaded_species(sender, instance, **kwargs):
+    """What species the lot had when it was read, so a save can tell that it just gained one."""
+    # A deferred field would cost a query here for every Lot ever instantiated.
+    instance._loaded_species_id = instance.__dict__.get("species_id")
+
+
+@receiver(post_save, sender="auctions.Lot")
+def add_species_image_to_lot(sender, instance, created, **kwargs):
+    """A lot that gains a species (or is created with one) and has no picture borrows another lot's of the
+    same species. Only a change of species costs anything: the check is the lot's own field."""
+    species_id = instance.__dict__.get("species_id")
+    previous = getattr(instance, "_loaded_species_id", None)
+    instance._loaded_species_id = species_id
+    if not species_id or (not created and previous == species_id):
+        return
+    from auctions import species_images
+
+    transaction.on_commit(lambda pk=instance.pk: species_images.add_to_lot_safely(pk))
+
+
+@receiver(post_save, sender="auctions.LotImage")
+def seller_image_replaces_borrowed_one(sender, instance, created, **kwargs):
+    """The seller's own picture steps in front of the one the site borrowed (:mod:`auctions.species_images`)."""
+    if created and not instance.auto_added:
+        from auctions import species_images
+
+        species_images.step_aside(instance)
 
 
 def link_unattached_rows_for_user(user):
