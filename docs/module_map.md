@@ -134,7 +134,7 @@ this only quotes its opening sentence.
   The URLconf a club website's host is answered with (``ClubSiteHostMiddleware`` picks it).
 - **`club_sites.py`** (1702 lines)
   Club websites: a club's own site, served by this app on the club's domain.
-- **`command_palette.py`** (1695 lines)
+- **`command_palette.py`** (1700 lines)
   Shared logic for the command palette, behind the JSON views.
   `resolve_page`, `app_destinations_for_prompt`, `app_deep_link_by_name`, `page_verb_items`, `default_items`, `search`, `with_ask_ai`, `log_search`
 - **`consumers.py`** (510 lines)
@@ -258,7 +258,7 @@ this only quotes its opening sentence.
 - **`notifications.py`** (317 lines)
   Email to mobile-push routing.
   `push_configured`, `user_prefers_push`, `user_has_app_push`, `notify_user`, `notify_running_total`, `send_fcm_message`, `send_fcm_data_message`
-- **`palette_actions.py`** (19047 lines)
+- **`palette_actions.py`** (19076 lines)
   The things the command palette's assist, and ``/mcp/``, are allowed to do.
 - **`palette_assist.py`** (2319 lines)
   Natural-language orchestration for the command palette.
@@ -660,9 +660,9 @@ this only quotes its opening sentence.
 - **`test_mcp_resources.py`** (351 lines)
   The addressable reads and the recipes: ``resources/templates/list``, ``prompts/*``, completions.
   `ResourceCatalogueTests`, `ResourceEndpointTests`, `PromptTests`, `PromptEndpointTests`
-- **`test_mcp_tool_bugs.py`** (178 lines)
+- **`test_mcp_tool_bugs.py`** (189 lines)
   Tools that said they did one thing and did another, each one found in an agent's workaround notes.
-  `ToolBugTestCase`, `FindLotByNumberTests`, `EditLotAuctionTests`, `SetMyAuctionHoldsTests`, `UpdatePersonBidderNumberTests`
+  `ToolBugTestCase`, `FindLotByNumberTests`, `EditLotAuctionTests`, `SetMyAuctionHoldsTests`, `UpdatePersonBidderNumberTests`, `EventNamedAsAnAuctionTests`
 - **`test_mcp_usage.py`** (264 lines)
   What agents ask ``/mcp/`` for (:mod:`auctions.mcp.usage`), ``mcp_usage`` on ``/mcp/admin/``, and the
   `RecordingTests`, `ChatGPTTextTests`, `UsageReportTests`
@@ -729,7 +729,7 @@ this only quotes its opening sentence.
   `PageViewPathTests`, `MigrationHostListTests`, `PageViewCreateStoresAPathTests`
 - **`test_palette_account.py`** (947 lines)
   The rest of the account, and the auction and club setup pages behind it.
-- **`test_palette_assist.py`** (5594 lines)
+- **`test_palette_assist.py`** (5615 lines)
   Tests for the command palette's natural-language assist.
 - **`test_palette_core.py`** (1303 lines)
   The command palette itself, and the mobile surfaces that call into it.
