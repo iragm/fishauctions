@@ -3,7 +3,7 @@ from django.db import migrations, models
 
 class Migration(migrations.Migration):
     dependencies = [
-        ("auctions", "0567_mcp_tool_problems_and_auction_pin"),
+        ("auctions", "0569_club_show_contact_email_publicly"),
     ]
 
     operations = [
