@@ -71,7 +71,7 @@ fence = palette_actions.untrusted_short
 SEARCH_RESULT_TYPES = frozenset({"auction", "lot", "club", "clubmember", "page", "default"})
 
 #: What ``usage.outcome_of`` writes into ``MCPCall.outcome``, a field with no choices.
-OUTCOMES = frozenset({"ok", "error", "needs_info", "empty", "unknown_tool", "bad_request"})
+OUTCOMES = frozenset({"ok", "error", "needs_info", "empty", "unknown_tool", "bad_request", "mismatch"})
 
 
 def _share(part: int, whole: int) -> int:

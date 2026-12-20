@@ -121,6 +121,12 @@ app.conf.beat_schedule = {
         "task": "auctions.tasks.backup_database",
         "schedule": crontab(day_of_week=0, hour=3, minute=30),
     },
+    # Where the MCP tools let agents down this week (auctions/mcp/problems.py), Mondays at 5:30 AM,
+    # before the weekly blocker review reads tool_problems.
+    "mcp_tool_problems": {
+        "task": "auctions.tasks.mcp_tool_problems",
+        "schedule": crontab(day_of_week=1, hour=5, minute=30),
+    },
     # CARES species from aquaristspecies.net (auctions/cares.py), Saturdays at 4:20 AM.
     "sync_cares_species": {
         "task": "auctions.tasks.sync_cares_species",

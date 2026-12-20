@@ -449,7 +449,13 @@ def _needs_more_information(action: palette_actions.Action, result: dict[str, An
     }
     if options:
         payload["choices"] = [
-            {"answer": option.get("value") or option.get("label"), "label": option.get("label")} for option in options
+            {
+                "answer": option.get("value") or option.get("label"),
+                "label": option.get("label"),
+                # The exact parameters that pick this choice, where the answer alone could be read two ways.
+                **({"call_with": option["params"]} if isinstance(option.get("params"), dict) else {}),
+            }
+            for option in options
         ]
     body = _text(payload)
     return _result(body, structured=json.loads(body))

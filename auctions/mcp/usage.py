@@ -30,7 +30,7 @@ MAX_CALLS = 5000
 #: An activity grouping heuristic, not a host conversation identifier.
 CONVERSATION_GAP = timedelta(minutes=15)
 
-FAILURE_OUTCOMES = frozenset({"error", "unknown_tool", "bad_request"})
+FAILURE_OUTCOMES = frozenset({"error", "unknown_tool", "bad_request", "mismatch"})
 
 #: Steps shown from each end of one conversation; the middle becomes one "N more" line.
 CONVERSATION_ENDS = 15
@@ -202,6 +202,14 @@ def record(
         if isinstance(arguments, dict) and tool in SECRET_ARGUMENTS:
             arguments = {k: v for k, v in arguments.items() if k not in SECRET_ARGUMENTS[tool]}
         outcome, detail, size = outcome_of(method, answer)
+        if outcome == MCPCall.OK and tool:
+            from .problems import _is_write, mismatch
+
+            structured = (answer.get("result") or {}).get("structuredContent")
+            differs = mismatch(arguments, structured) if _is_write(tool) else ""
+            if differs:
+                # It said it worked; what it echoes says otherwise. auctions.mcp.problems lists these.
+                outcome, detail = MCPCall.MISMATCH, differs
         # Contact details out before anything is cut, so a cut can't leave half an address behind.
         from .admin import redact
 
