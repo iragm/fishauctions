@@ -324,9 +324,9 @@ this only quotes its opening sentence.
 - **`speaker_duplicates.py`** (220 lines)
   Duplicate speakers in the directory: finding them, and folding one into another.
   `name_key`, `possible_matches`, `duplicate_groups`, `suggested_keep`, `merge_problem`, `merge_speakers`, `link_speaker_to_account`
-- **`speaker_library_emails.py`** (202 lines)
+- **`speaker_library_emails.py`** (216 lines)
   Three emails about the speaker directory and the library, each once per person ever.
-  `enabled`, `organizers`, `name_matches`, `send_speaker_library_emails`
+  `enabled`, `start_date`, `organizers`, `name_matches`, `send_speaker_library_emails`
 - **`speaker_topics.py`** (200 lines)
   The speaker directory's fixed topic vocabulary.
   `canonical_topic_name`, `topic_needs_review`, `ensure_speaker_topics`
@@ -840,9 +840,9 @@ this only quotes its opening sentence.
 - **`test_source_code.py`** (324 lines)
   The source code reader: what it can serve, and -- much more to the point -- what it cannot.
   `FakeResponse`, `fake_get`, `SourceTestCase`, `RepositorySettingTests`, `TheArchiveIsTheAllowlistTests`, `ReadingTests`, `ContentSearchTests`, `ReadSourceToolTests`
-- **`test_speaker_library_emails.py`** (268 lines)
+- **`test_speaker_library_emails.py`** (282 lines)
   The speaker directory and library emails (``auctions/speaker_library_emails.py``), the admin stamp they
-  `Helpers`, `OffByDefaultTests`, `OrganizerTests`, `NameMatchTests`, `WordingTests`, `SpeakerDuplicateFlagTests`
+  `Helpers`, `SwitchTests`, `OrganizerTests`, `NameMatchTests`, `WordingTests`, `SpeakerDuplicateFlagTests`
 - **`test_speaker_public.py`** (839 lines)
   The public speaker directory: adding yourself, "This is me" claims, what search engines see, and
 - **`test_speakers.py`** (1454 lines)
@@ -1408,7 +1408,7 @@ This will make sure the app is always imported when
 - **`retired_models.py`** (23 lines)
   OpenAI's retired model ids and the replacements it names, so a .env naming an old model keeps working.
   `current_openai_model`
-- **`settings.py`** (1371 lines)
+- **`settings.py`** (1372 lines)
   Django settings for fishauctions. Reads .env; variables are documented in .env.example.
 - **`static_storage.py`** (52 lines)
   Content-hashed names for `/static/`, tolerant of the two things that would break a deploy.

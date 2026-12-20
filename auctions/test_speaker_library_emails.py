@@ -26,7 +26,9 @@ from auctions.models import (
 from auctions.tests import StandardTestCase
 
 SEND = "auctions.feature_emails.mail.send"
-ON = override_settings(SPEAKER_LIBRARY_EMAILS=True, FEATURE_EMAILS_START="2020-01-01")
+ON = override_settings(
+    SPEAKER_LIBRARY_EMAILS=True, FEATURE_EMAILS_START="2020-01-01", SPEAKER_LIBRARY_EMAILS_START="2020-01-01"
+)
 
 
 def _ago(**kwargs):
@@ -54,17 +56,29 @@ class Helpers(StandardTestCase):
         return send
 
 
-class OffByDefaultTests(Helpers):
-    def test_nothing_goes_or_is_marked_unless_switched_on(self):
+class SwitchTests(Helpers):
+    @override_settings(
+        SPEAKER_LIBRARY_EMAILS=False, FEATURE_EMAILS_START="2020-01-01", SPEAKER_LIBRARY_EMAILS_START="2020-01-01"
+    )
+    def test_nothing_goes_or_is_marked_when_switched_off(self):
         self.auction(self.creator, days_ago=30)
         send = self.send_due()
         send.assert_not_called()
         self.assertFalse(FeatureEmail.objects.filter(user=self.creator).exists())
 
-    def test_the_setting_defaults_off(self):
+    def test_switched_on_they_wait_for_both_start_dates(self):
         from django.conf import settings
 
-        self.assertFalse(settings.SPEAKER_LIBRARY_EMAILS)
+        self.assertEqual(settings.SPEAKER_LIBRARY_EMAILS_START, "2027-02-01")
+        self.auction(self.creator, days_ago=30)
+        for starts in (
+            {"FEATURE_EMAILS_START": "2999-01-01", "SPEAKER_LIBRARY_EMAILS_START": "2020-01-01"},
+            {"FEATURE_EMAILS_START": "2020-01-01", "SPEAKER_LIBRARY_EMAILS_START": "2999-01-01"},
+            {"FEATURE_EMAILS_START": "2020-01-01", "SPEAKER_LIBRARY_EMAILS_START": ""},
+        ):
+            with self.subTest(**starts), override_settings(SPEAKER_LIBRARY_EMAILS=True, **starts):
+                self.send_due().assert_not_called()
+                self.assertFalse(FeatureEmail.objects.filter(user=self.creator).exists())
 
 
 @ON

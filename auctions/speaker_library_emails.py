@@ -1,6 +1,6 @@
 """Three emails about the speaker directory and the library, each once per person ever.
 
-**Off until ``SPEAKER_LIBRARY_EMAILS`` is set**: the owner approves the wording first.
+On unless ``SPEAKER_LIBRARY_EMAILS`` is false (wording approved 2026-12-20); none goes before ``SPEAKER_LIBRARY_EMAILS_START`` (February 2027) or ``FEATURE_EMAILS_START``.
 
 * ``organizer_speakers``: :data:`SPEAKERS_AFTER` after someone first creates an auction or is made a
   club admin (``ClubMember.admin_since``): add yourself to the speaker directory, or find a speaker.
@@ -47,7 +47,18 @@ RUN_SECONDS = 200
 
 
 def enabled() -> bool:
-    return bool(getattr(settings, "SPEAKER_LIBRARY_EMAILS", False))
+    return bool(getattr(settings, "SPEAKER_LIBRARY_EMAILS", True))
+
+
+def start_date() -> datetime.date | None:
+    """``SPEAKER_LIBRARY_EMAILS_START``: none of these go before it (the owner, 2026-12-20: February).
+    Blank or not a date keeps them off."""
+    text = (getattr(settings, "SPEAKER_LIBRARY_EMAILS_START", "") or "").strip()
+    try:
+        return datetime.date.fromisoformat(text) if text else None
+    except ValueError:
+        logger.error("SPEAKER_LIBRARY_EMAILS_START %r isn't a date; these emails are off", text)
+        return None
 
 
 def _users(ids):
@@ -157,6 +168,9 @@ def send_speaker_library_emails(now=None) -> int:
     if not enabled() or feature_emails.paused():
         return 0
     now = now or timezone.now()
+    start = start_date()
+    if start is None or timezone.localdate(now) < start:
+        return 0
     # The feature emails' own safeguards: nothing before FEATURE_EMAILS_START (the daily cap is 0), a
     # complaint pause, and the shared daily cap, of which this backfill takes at most half so that the
     # regular feature emails are never starved by it.
