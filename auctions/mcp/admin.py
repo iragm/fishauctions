@@ -57,7 +57,7 @@ from auctions import club_onboarding, palette_actions, palette_routes
 from auctions.helper_functions import scrub_emails
 from auctions.palette_actions import DANGER_CONFIRM, DANGER_SAFE, Action, _error, _int, _need, _ok, _str
 
-from . import admin_reports, admin_species, admin_struggles, tools
+from . import admin_reports, admin_species, admin_struggles, admin_usage, tools
 
 logger = logging.getLogger(__name__)
 
@@ -66,7 +66,7 @@ INSTRUCTIONS = (
     "the public MCP endpoint offers, with a superuser's reach, plus read_admin_page for any admin "
     "dashboard, species_dashboard, species_backfill, lots_by_species and species_flags for the species list's upkeep, "
     "list_feature_requests, list_proposals, read_logs, list_app_crashes, site_health, "
-    "palette_shortcut_candidates, mcp_usage, list_clubs, square_reconnects, untrusted_auction_creators, nineteen growth "
+    "palette_shortcut_candidates, mcp_usage, usage_stats (what people use: AI, commands, the app, auction features), list_clubs, square_reconnects, untrusted_auction_creators, nineteen growth "
     "reports (signup_funnel, entry_page_outcomes, club_retention, unclaimed_people, dead_ends, "
     "help_search_misses, referrers_without_club, seller_reach, feature_adoption_by_club, "
     "auction_setup_time, read_feedback, club_first_touch, outreach_outcomes, tools_vs_retention, club_funnel, outreach_queue, feature_email_results, user_blockers, new_accounts), read_contact_queue (what signed-out visitors wrote to the contact form, with the address to reply to), and organizer_struggles and buyer_struggles, which read auction histories for "
@@ -3962,6 +3962,7 @@ ADMIN_TOOLS: dict[str, Action] = {
         *admin_species.READS,
         *admin_reports.READS,
         *admin_struggles.READS,
+        *admin_usage.READS,
         Action(
             name="palette_shortcut_candidates",
             description=(

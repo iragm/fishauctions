@@ -645,6 +645,9 @@ this only quotes its opening sentence.
   The superusers' read-only endpoint, ``/mcp/admin/``, and the proposals that are its only way to change
 - **`test_mcp_admin_reports.py`** (767 lines)
   The growth reports on ``/mcp/admin/`` (:mod:`auctions.mcp.admin_reports`), the 404 page's title they
+- **`test_mcp_admin_usage.py`** (132 lines)
+  ``usage_stats`` on ``/mcp/admin/`` (:mod:`auctions.mcp.admin_usage`).
+  `UsageStatsTests`
 - **`test_mcp_permissions.py`** (724 lines)
   Every tool on ``/mcp/``, run against somebody else's club and auction.
   `secrets`, `CrossTenantTestCase`, `NobodyElsesDataTests`, `NobodyElsesRowsTests`, `NothingCrashesInsteadOfRefusingTests`, `PrintLabelsByPrimaryKeyTests`, `AuctionSetupBelongsToTheAuctionTests`, `ClubSetupBelongsToTheClubTests`
@@ -1093,7 +1096,7 @@ The library: documents people upload, read into text, and searched from ``/libra
 
 The site's Model Context Protocol server, and the tool catalogue behind it.
 
-- **`admin.py`** (4142 lines)
+- **`admin.py`** (4143 lines)
   ``/mcp/admin/``: the site as its superusers' agents read it, and the changes they may only propose.
 - **`admin_reports.py`** (2202 lines)
   Nineteen reports on ``/mcp/admin/`` that each settle one growth decision, read-only and with nobody named.
@@ -1102,6 +1105,9 @@ The site's Model Context Protocol server, and the tool catalogue behind it.
 - **`admin_struggles.py`** (716 lines)
   Where people struggle, read out of what auctions already record: two reads on ``/mcp/admin/``.
   `organizer_struggles`, `buyer_struggles`
+- **`admin_usage.py`** (608 lines)
+  ``usage_stats`` on ``/mcp/admin/``: what people actually use, to decide what to make simpler.
+  `ai_section`, `commands_section`, `mobile_section`, `auctions_section`, `usage_stats`
 - **`auth.py`** (482 lines)
   Who is calling ``/mcp/``, and what they may do.
 - **`cimd.py`** (75 lines)
