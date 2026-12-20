@@ -280,8 +280,11 @@ def _club_reach(min_clubs: int = MIN_CLUBS) -> dict:
     named like a test (``club_health.is_test_auction``), ``clubs_this_year`` the ones that did in the last
     year, and ``club_share`` the first as a percent of the directory. ``people_this_year``: different
     people who bought or sold a lot at such an auction in the last year, one per account, else per email.
-    ``people_ever``: accounts with a verified email, plus emails clubs typed into their auctions that have
-    no account.
+    ``two_clubs``: the percent of those people who did so at more than one club's auctions.
+    ``club_size``: see :func:`_club_size`. ``club_people``: the directory's clubs times that size, over the
+    clubs each of last year's people went to, to the nearest hundred. ``people_ever``: accounts with a
+    verified email, plus emails clubs typed into their auctions that have no account, and ``people_share``
+    that as a percent of ``club_people``. ``lots_sold_ever``: every lot ever sold here.
     """
     from auctions.club_health import is_test_auction
     from auctions.models import Auction, AuctionTOS, Club, Lot, User
@@ -317,15 +320,29 @@ def _club_reach(min_clubs: int = MIN_CLUBS) -> dict:
         facts["club_share"] = _pct(len(here), len(directory))
 
     this_year = sold_lots.filter(auction_id__in=[auction.pk for auction in real if auction.date_start >= year_ago])
-    people = set()
+    clubs_of: dict = {}
     for side in ("auctiontos_winner", "auctiontos_seller"):
-        for user_id, email in this_year.values_list(f"{side}__user_id", f"{side}__email").order_by():
+        for user_id, email, club_id in this_year.values_list(
+            f"{side}__user_id", f"{side}__email", "auction__club_id"
+        ).order_by():
             if user_id:
-                people.add(("user", user_id))
+                person = ("user", user_id)
             elif email and email.strip():
-                people.add(("email", email.strip().lower()))
-    if len(people) >= min_clubs:
-        facts["people_this_year"] = len(people)
+                person = ("email", email.strip().lower())
+            else:
+                continue
+            clubs_of.setdefault(person, set()).add(club_id)
+    if len(clubs_of) >= min_clubs:
+        facts["people_this_year"] = len(clubs_of)
+        facts["two_clubs"] = _pct(sum(1 for clubs in clubs_of.values() if len(clubs) > 1), len(clubs_of))
+        clubs_per_person = sum(len(clubs) for clubs in clubs_of.values()) / len(clubs_of)
+        size = _club_size({auction.club_id for auction in real})
+        if size and "club_directory" in facts:
+            facts["club_size"] = size
+            facts["club_people"] = round(facts["club_directory"] * size / clubs_per_person, -2)
+    facts["lots_sold_ever"] = Lot.objects.filter(
+        is_deleted=False, banned=False, winning_price__isnull=False, auction__is_deleted=False
+    ).count()
 
     accounts = User.objects.filter(is_active=True, emailaddress__verified=True).distinct().count()
     typed = {
@@ -339,7 +356,51 @@ def _club_reach(min_clubs: int = MIN_CLUBS) -> dict:
     ever = accounts + len(typed)
     if ever >= min_clubs:
         facts["people_ever"] = ever
+        if facts.get("club_people"):
+            facts["people_share"] = _pct(ever, facts["club_people"])
     return facts
+
+
+MIN_SIZED_CLUBS = 3
+
+
+def _club_size(club_ids) -> int | None:
+    """The average number of people a club knows, from the clubs whose list is on this site: its member
+    list where an auction of its was run from that list, else the people in its latest auction that
+    copied its people from the one before. None below :data:`MIN_SIZED_CLUBS` such clubs.
+    """
+    from auctions.models import Auction, AuctionTOS, ClubMember
+
+    clubs = Auction.objects.filter(club_id__in=club_ids, is_deleted=False)
+    managed = set(clubs.exclude(manage_users_through_club="").values_list("club_id", flat=True).order_by())
+    sizes = [
+        row["n"]
+        for row in ClubMember.objects.filter(club_id__in=managed, is_deleted=False)
+        .values("club_id")
+        .annotate(n=Count("pk"))
+        .order_by()
+    ]
+    copied = (
+        clubs.filter(copy_users_when_copying_this_auction=True)
+        .exclude(club_id__in=managed)
+        .order_by("club_id", "-date_start")
+        .values_list("club_id", "pk")
+    )
+    latest: dict = {}
+    for club_id, pk in copied:
+        latest.setdefault(club_id, pk)
+    if latest:
+        sizes += [
+            row["n"]
+            for row in AuctionTOS.objects.filter(auction_id__in=latest.values())
+            .values("auction_id")
+            .annotate(n=Count("pk"))
+            .order_by()
+        ]
+    sizes = [n for n in sizes if n]
+    if len(sizes) < MIN_SIZED_CLUBS:
+        return None
+    return round(sum(sizes) / len(sizes))
 
 
 def _recent_auctions():
