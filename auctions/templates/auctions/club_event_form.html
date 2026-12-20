@@ -19,6 +19,10 @@ admin hunting for a date field that was never going to be here.{% endcomment %}
 </div></div>
 {% endif %}
 
+{% if not is_edit %}
+<p class="text-muted small"><i class="bi bi-info-circle"></i> Promoted auctions add themselves.</p>
+{% endif %}
+
 <div class="card mb-3">
   <div class="card-body">
     {% crispy form %}

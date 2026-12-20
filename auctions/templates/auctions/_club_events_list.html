@@ -52,12 +52,6 @@ members' event list was an admin control on a page most of its readers can do no
   </a>
   {% endif %}
 </div>
-{% if can_manage_auctions %}
-<p class="text-muted small">
-  <i class="bi bi-info-circle"></i> Promoted auctions add themselves.
-</p>
-{% endif %}
-
 {% if upcoming_events %}
 <ul class="list-group mb-3">
   {% for event in upcoming_events %}
@@ -132,11 +126,6 @@ members' event list was an admin control on a page most of its readers can do no
   </li>
   {% endfor %}
 </ul>
-{% else %}
-<p class="text-muted">
-  No events coming up.
-  {% if can_manage_auctions %}Add one so your members know what's next.{% endif %}
-</p>
 {% endif %}
 
 {% if past_events %}
