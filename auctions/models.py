@@ -3537,11 +3537,15 @@ class ClubSiteDomain(models.Model):
 
 
 class ClubDomainSetupEmail(models.Model):
-    """A hostname whose "isn't set up for your club yet" email went out, kept by name so that removing and
-    re-adding the domain, or two workers, never send it twice (``club_domains.watch``)."""
+    """A club's hostname whose "isn't set up for your club yet" email went out, kept by name so that removing
+    and re-adding the domain, or two workers, never send it twice (``club_domains.watch``)."""
 
-    hostname = models.CharField(max_length=253, unique=True)
+    club = models.ForeignKey("Club", on_delete=models.CASCADE, related_name="domain_setup_emails")
+    hostname = models.CharField(max_length=253)
     sent_on = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        unique_together = ("club", "hostname")
 
     def __str__(self):
         return self.hostname

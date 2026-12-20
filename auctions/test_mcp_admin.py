@@ -1464,6 +1464,33 @@ class SpeciesUpkeepTests(AdminEndpointCase):
         self.assertIn("merge_species", json.dumps(result))
         self.assertFalse(AgentProposal.objects.exists())
 
+    def test_a_rename_onto_an_old_name_of_another_species_or_to_three_words_is_refused(self):
+        from auctions.models import SpeciesSynonym
+
+        SpeciesSynonym.objects.create(species=self.chindongo, name="Simochromis duboisi")
+        for name in ("Simochromis duboisi", "Tropheus duboisi maswa"):
+            with self.subTest(name=name):
+                result = self.propose("rename_species", {"species": self.tropheus.pk, "scientific_name": name})
+                self.assertTrue(result["isError"])
+        self.assertIn(
+            "merge_species",
+            json.dumps(
+                self.propose("rename_species", {"species": self.tropheus.pk, "scientific_name": "Simochromis duboisi"})
+            ),
+        )
+
+    def test_a_rename_clears_answers_that_sent_the_new_name_elsewhere_and_keeps_old_strain_names(self):
+        from auctions.models import SpeciesSearchCache, SpeciesSynonym
+
+        strain = Species.objects.create(
+            genus="Tropheus", species="duboisi", variety="Maswa", parent=self.tropheus, source="admin"
+        )
+        SpeciesSearchCache.objects.create(search_text="simochromis duboisi", species=self.chindongo, source="llm")
+        self.propose("rename_species", {"species": self.tropheus.pk, "scientific_name": "Simochromis duboisi"})
+        self.approve()
+        self.assertFalse(SpeciesSearchCache.objects.filter(search_text="simochromis duboisi").exists())
+        self.assertTrue(SpeciesSynonym.objects.filter(species=strain, name__icontains="Tropheus duboisi").exists())
+
     def test_a_rename_that_changes_nothing_or_names_nothing_is_refused(self):
         for arguments in (
             {"species": self.tropheus.pk},

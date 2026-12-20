@@ -11,7 +11,9 @@
   already there; it may be somebody else. Not to anyone the first email already asked.
 
 Everybody already past those moments is due on the first run, so past auction creators and existing
-admins are the one-time backfill, :data:`MOST_PER_RUN` a day. Each kind is a ``FeatureEmail`` row,
+admins are the one-time backfill, :data:`MOST_PER_RUN` a day and no more than half the feature emails'
+shared daily cap (``feature_emails.daily_cap``, so nothing before ``FEATURE_EMAILS_START``), skipping anyone
+another feature email reached in ``feature_emails.SPACING``, and stopping on ``check_reactions``. Each kind is a ``FeatureEmail`` row,
 claimed by insert before sending (its unique constraint makes it once per person ever), and goes
 through the ``feature_email`` template. Nobody unsubscribed, opted out of feature emails, bounced,
 inactive or without a usable address; nothing while a ``FeatureEmailPause`` row exists.
@@ -31,7 +33,6 @@ from django.urls import reverse
 from django.utils import timezone
 
 from auctions import feature_emails
-from auctions.next_auction import _deliverable
 
 logger = logging.getLogger(__name__)
 
@@ -143,27 +144,45 @@ NAME_MATCH = feature_emails.Kind(
 KINDS = (SPEAKERS, LIBRARY, NAME_MATCH)
 
 
-def _eligible(user) -> bool:
-    data = user.userdata
-    return bool(data.email_me_about_new_features) and _deliverable(user)
+def _eligible(user, now, recently) -> bool:
+    return feature_emails._eligible(user, now, recently)
 
 
 def send_speaker_library_emails(now=None) -> int:
     """Send what's due, up to :data:`MOST_PER_RUN`. Returns how many went; 0 while switched off."""
+    from django.db.models import Q
+
     from auctions.models import ClubMember, FeatureEmail
 
     if not enabled() or feature_emails.paused():
         return 0
     now = now or timezone.now()
+    # The feature emails' own safeguards: nothing before FEATURE_EMAILS_START (the daily cap is 0), a
+    # complaint pause, and the shared daily cap, of which this backfill takes at most half so that the
+    # regular feature emails are never starved by it.
+    cap = feature_emails.daily_cap(timezone.localdate(now))
+    if not cap or feature_emails.check_reactions(now):
+        return 0
+    today = timezone.localtime(now).replace(hour=0, minute=0, second=0, microsecond=0)
+    ours = [kind.key for kind in KINDS]
+    cap = min(MOST_PER_RUN, cap // 2 - FeatureEmail.objects.filter(sent_on__gte=today, kind__in=ours).count())
+    if cap <= 0:
+        return 0
+    # Spacing against everyone else's feature emails; our own follow-ups are spaced by GAP.
+    recently = set(
+        FeatureEmail.objects.filter(sent_on__gte=now - feature_emails.SPACING)
+        .filter(~Q(kind__in=ours))
+        .values_list("user_id", flat=True)
+    )
     # Made admin by a queryset update, which skips ClubMember.save: counts from now.
     ClubMember.objects.filter(permission_admin=True, admin_since__isnull=True).update(admin_since=now)
     sent = 0
     began = time.monotonic()
     for kind in KINDS:
         for user, about, path in kind.recipients(now, {}):
-            if sent >= MOST_PER_RUN or time.monotonic() - began > RUN_SECONDS:
+            if sent >= cap or time.monotonic() - began > RUN_SECONDS:
                 return sent
-            if not _eligible(user):
+            if not _eligible(user, now, recently):
                 continue
             try:
                 with transaction.atomic():

@@ -35,6 +35,7 @@ from collections import defaultdict
 from django.db.models import Count, Exists, Max, OuterRef, Q
 from django.utils import timezone
 
+from auctions import species_images
 from auctions.models import (
     Auction,
     BapAward,
@@ -590,11 +591,22 @@ def rename_problem(species, scientific_name="", common_name="", other_names=()):
         genus, epithet = split_scientific_name(scientific_name)
         if species.is_hybrid or species.variety:
             return "A strain or cross has no scientific name of its own; rename its parent species."
-        if not genus or not epithet:
+        if not genus or not epithet or len(scientific_name.split()) != 2:
             return "scientific_name must be a genus and a species, like Betta splendens."
         clash = rename_clash(species, scientific_name)
         if clash:
             return f"{clash.label} is already species {clash.pk}; propose merge_species instead of a rename."
+        old_name = (
+            SpeciesSynonym.objects.filter(name_normalized=normalize(f"{genus} {epithet}"))
+            .exclude(species=species)
+            .select_related("species")
+            .first()
+        )
+        if old_name:
+            return (
+                f"{scientific_name} is an old name of {old_name.species.label} (species {old_name.species.pk}); "
+                "propose merge_species instead of a rename."
+            )
     return ""
 
 
@@ -626,9 +638,13 @@ def rename(species, scientific_name="", common_name="", other_names=(), user=Non
             record_synonym(species, old_scientific)
         SpeciesSynonym.objects.filter(species=species, name_normalized=normalize(species.scientific_name)).delete()
         for strain in species.varieties.all():
+            old_strain = strain.scientific_name
             strain.genus, strain.species = species.genus, species.species
             strain.save()
-        SpeciesSearchCache.objects.filter(species__isnull=True).filter(
+            if old_strain and old_strain != strain.scientific_name:
+                record_synonym(strain, old_strain)
+        # Answers that put the new name anywhere but here are as stale as the "no such species" ones.
+        SpeciesSearchCache.objects.exclude(species=species).filter(
             Q(search_text=normalize(species.scientific_name)) | Q(scientific_name__iexact=species.scientific_name)
         ).delete()
     added = []
@@ -787,6 +803,8 @@ def apply_species(lots, species, names, *, set_category=False, teach=False, user
     if stamp:
         changes["species_reviewed_on"] = timezone.now()
     Lot.objects.filter(pk__in=pks).update(**changes)
+    # update() skips the lot's save signal: a picture borrowed for another species is worse than none.
+    species_images.drop_borrowed(pks)
     _refile(movable, species)
     if teach:
         for name in names[:MAX_REMEMBERED]:
@@ -858,6 +876,7 @@ def move_lots(lots, from_species, to_species, *, names=(), set_category=False, t
             )
     if pks:
         Lot.objects.filter(pk__in=pks).update(species=to_species, species_reviewed_on=timezone.now())
+        species_images.drop_borrowed(pks)
         if to_species is not None and to_species.category_id:
             _refile(movable, to_species)
     keys = {normalize(lot_name) for _, lot_name in moved} - {""}

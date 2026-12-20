@@ -11,6 +11,7 @@ from django.test import RequestFactory, override_settings
 from django.utils import timezone
 from post_office.models import EmailTemplate
 
+from auctions import feature_emails
 from auctions import speaker_library_emails as emails
 from auctions.models import (
     Auction,
@@ -25,7 +26,7 @@ from auctions.models import (
 from auctions.tests import StandardTestCase
 
 SEND = "auctions.feature_emails.mail.send"
-ON = override_settings(SPEAKER_LIBRARY_EMAILS=True)
+ON = override_settings(SPEAKER_LIBRARY_EMAILS=True, FEATURE_EMAILS_START="2020-01-01")
 
 
 def _ago(**kwargs):
@@ -128,6 +129,23 @@ class OrganizerTests(Helpers):
         self.auction(self.creator, days_ago=30)
         FeatureEmailPause.objects.create(reason="test")
         self.send_due().assert_not_called()
+
+    def test_it_keeps_the_feature_emails_safeguards(self):
+        self.auction(self.creator, days_ago=30)
+        # Not before FEATURE_EMAILS_START.
+        with override_settings(FEATURE_EMAILS_START=""):
+            self.send_due().assert_not_called()
+        # Not to someone another feature email reached inside the spacing.
+        FeatureEmail.objects.create(user=self.creator, kind="dues", sent_on=_ago(days=3))
+        self.send_due().assert_not_called()
+        FeatureEmail.objects.filter(user=self.creator).delete()
+        # Not past half the shared daily cap, which the regular emails keep the rest of.
+        with patch.object(feature_emails, "daily_cap", return_value=1):
+            self.send_due().assert_not_called()
+        # Not once recent recipients complained.
+        with patch.object(feature_emails, "check_reactions", return_value="too many opted out"):
+            self.send_due().assert_not_called()
+        self.assertEqual(self.sent(self.send_due(), self.creator), [emails.SPEAKERS.subject])
 
     def test_a_failed_send_is_tried_again(self):
         self.auction(self.creator, days_ago=30)

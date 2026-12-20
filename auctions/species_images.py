@@ -33,10 +33,20 @@ def source_image(lot):
     """
     from auctions.models import LotImage
 
+    # Only pictures their owner could opt out of sharing, and only where the lot is already public (or the
+    # lot's own auction team's, as ``find_image`` does): never an unlisted or private auction's.
+    visible = Q(lot_number__auction__isnull=True) | Q(
+        lot_number__auction__is_deleted=False, lot_number__auction__promote_this_auction=True
+    )
+    if lot.auction_id:
+        visible |= Q(
+            lot_number__auction__is_deleted=False,
+            lot_number__auction__created_by__pk__in=lot.auction.auction_admins_pks,
+        )
     return (
         LotImage.objects.filter(
-            Q(lot_number__user__userdata__share_lot_images=True) | Q(lot_number__user__isnull=True),
-            Q(lot_number__auction__isnull=True) | Q(lot_number__auction__is_deleted=False),
+            visible,
+            lot_number__user__userdata__share_lot_images=True,
             lot_number__species_id=lot.species_id,
             lot_number__is_deleted=False,
             lot_number__banned=False,
@@ -90,16 +100,70 @@ def add_to_lot(lot):
     return image
 
 
-def add_to_lot_safely(lot_pk):
+def add_to_lot_safely(lot_pk, replace=False):
     """:func:`add_to_lot` for a signal: a lot's save is never the place for this to fail."""
     from auctions.models import Lot
 
     try:
+        if replace:
+            drop_borrowed(lot_pk)
         lot = Lot.objects.select_related("auction", "user__userdata").filter(pk=lot_pk).first()
         if lot is not None:
             add_to_lot(lot)
     except Exception:
         logger.exception("Could not add a species picture to lot %s", lot_pk)
+
+
+def drop_borrowed(lot_pks):
+    """Delete the pictures the site borrowed for a lot (or a list of lots), row by row so each delete runs the signals that keep
+    a file or Cloudflare image another lot still uses."""
+    from auctions.models import LotImage
+
+    if isinstance(lot_pks, int):
+        lot_pks = [lot_pks]
+    lot_pks = list(lot_pks)
+    for start in range(0, len(lot_pks), 1000):
+        for borrowed in list(LotImage.objects.filter(lot_number__in=lot_pks[start : start + 1000], auto_added=True)):
+            borrowed.delete()
+
+
+def _sharing(image):
+    """A filter for the rows that share *image*'s file, Cloudflare image or URL."""
+    shared = Q()
+    if image.image:
+        shared |= Q(image=image.image.name)
+    if image.cloudflare_image_id:
+        shared |= Q(cloudflare_image_id=image.cloudflare_image_id)
+    if image.url:
+        shared |= Q(url=image.url)
+    return shared
+
+
+def release_borrowers(image):
+    """A seller's picture was deleted: delete the borrowed copies of it, or a takedown (and the owner's own
+    delete) would leave it live on every lot that borrowed it. Not while another seller's row still has it."""
+    from auctions.models import LotImage
+
+    if image.auto_added:
+        return
+    shared = _sharing(image)
+    if not shared:
+        return
+    if LotImage.objects.filter(shared, auto_added=False).exists():
+        return
+    for borrowed in list(LotImage.objects.filter(shared, auto_added=True)):
+        borrowed.delete()
+
+
+def release_borrowers_of_user(user):
+    """*user* stopped sharing their pictures: delete the borrowed copies of them."""
+    from auctions.models import LotImage
+
+    for own in LotImage.objects.filter(lot_number__user=user, auto_added=False):
+        release_one = _sharing(own)
+        if release_one:
+            for borrowed in list(LotImage.objects.filter(release_one, auto_added=True).exclude(lot_number__user=user)):
+                borrowed.delete()
 
 
 def step_aside(image):

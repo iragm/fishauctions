@@ -146,6 +146,71 @@ class SpeciesImageTests(WritableMediaRoot, StandardTestCase):
         original.refresh_from_db()
         self.assertTrue(original.image.storage.exists(original.image.name))
 
+    def test_deleting_the_source_picture_takes_the_borrowed_copies_with_it(self):
+        _, original = self.photo()
+        lot = self.make_lot(species=self.guppy)
+        self.assertIsNotNone(self.borrowed(lot))
+        with self.captureOnCommitCallbacks(execute=True):
+            original.delete()
+        self.assertFalse(LotImage.objects.filter(lot_number=lot).exists())
+
+    def test_a_copy_stays_while_another_sellers_row_still_has_the_file(self):
+        _, original = self.photo()
+        lot = self.make_lot(species=self.guppy)
+        LotImage.objects.create(lot_number=self.make_lot(name="Relisted"), image=original.image.name, is_primary=True)
+        with self.captureOnCommitCallbacks(execute=True):
+            original.delete()
+        self.assertIsNotNone(self.borrowed(lot))
+
+    def test_turning_sharing_off_takes_the_borrowed_copies_off(self):
+        self.photo()
+        lot = self.make_lot(species=self.guppy, user=self.user_with_no_lots)
+        self.assertIsNotNone(self.borrowed(lot))
+        userdata = type(self.user.userdata).objects.get(pk=self.user.userdata.pk)
+        userdata.share_lot_images = False
+        with self.captureOnCommitCallbacks(execute=True):
+            userdata.save()
+        self.assertIsNone(self.borrowed(lot))
+
+    def test_private_auctions_and_lots_with_no_owner_are_not_borrowed_from(self):
+        lot, _ = self.photo(auction=self.in_person_auction)
+        newcomer = self.make_lot(species=self.guppy)
+        self.assertIsNotNone(species_images.source_image(newcomer))
+        type(lot.auction).objects.filter(pk=lot.auction_id).update(promote_this_auction=False)
+        self.assertIsNone(species_images.source_image(newcomer))
+        # ...unless the new lot is in that auction's own team's.
+        Lot.objects.filter(pk=newcomer.pk).update(auction=lot.auction)
+        newcomer.refresh_from_db()
+        self.assertIsNotNone(species_images.source_image(newcomer))
+        Lot.objects.filter(pk=lot.pk).update(user=None, auction=None)
+        self.assertIsNone(species_images.source_image(newcomer))
+
+    def test_a_lot_changing_species_loses_the_picture_borrowed_for_the_old_one(self):
+        self.photo()
+        lot = self.make_lot(species=self.guppy)
+        self.assertIsNotNone(self.borrowed(lot))
+        lot.species = self.betta
+        with self.captureOnCommitCallbacks(execute=True):
+            lot.save()
+        self.assertIsNone(self.borrowed(lot))
+        self.photo(species=self.betta, name="betta.jpg", cloudflare="cf-betta")
+        lot.species = self.guppy
+        with self.captureOnCommitCallbacks(execute=True):
+            lot.save()
+        lot.species = self.betta
+        with self.captureOnCommitCallbacks(execute=True):
+            lot.save()
+        self.assertEqual(self.borrowed(lot).cloudflare_image_id, "cf-betta")
+
+    def test_a_bulk_species_move_drops_borrowed_pictures(self):
+        from auctions import species_admin
+
+        self.photo()
+        lot = self.make_lot(species=self.guppy)
+        self.assertIsNotNone(self.borrowed(lot))
+        species_admin.move_lots(Lot.objects.filter(pk=lot.pk), self.guppy, self.betta)
+        self.assertIsNone(self.borrowed(lot))
+
     def test_the_flag_survives_a_relist(self):
         self.photo()
         lot = self.make_lot(species=self.guppy, winner=self.user_with_no_lots, winning_price=5, active=False)

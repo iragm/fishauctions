@@ -1963,6 +1963,35 @@ class DomainTests(_DomainCase):
         self.assertEqual(Email.objects.filter(subject__contains="isn't set up").count(), 1)
         self.assertEqual(ClubDomainSetupEmail.objects.filter(hostname=self.domain).count(), 1)
 
+    def test_a_failed_or_unsent_nudge_is_released_and_tried_again(self):
+        from datetime import timedelta
+        from unittest import mock
+
+        from post_office.models import Email
+
+        from auctions import club_domains
+        from auctions.models import ClubDomainSetupEmail
+
+        club_domains.add(self.site, self.domain)
+        now = timezone.now()
+        with mock.patch.object(club_domains, "steps", side_effect=RuntimeError("boom")):
+            club_domains.watch(now + timedelta(days=3))
+        self.assertFalse(ClubDomainSetupEmail.objects.filter(hostname=self.domain).exists())
+        club_domains.watch(now + timedelta(days=4))
+        self.assertEqual(Email.objects.filter(subject__contains="isn't set up").count(), 1)
+        self.assertTrue(ClubDomainSetupEmail.objects.filter(hostname=self.domain).exists())
+
+    def test_the_claim_is_per_club(self):
+        from auctions import club_domains
+        from auctions.models import Club, ClubSite
+
+        domain, _ = club_domains.add(self.site, self.domain)
+        self.assertTrue(club_domains._claim_setup_email(domain))
+        other = Club.objects.create(name=f"Other {_label()}", site_enabled=True)
+        other_site = ClubSite.objects.create(club=other, subdomain=_label())
+        domain.site = other_site
+        self.assertTrue(club_domains._claim_setup_email(domain))
+
     def test_a_second_worker_cannot_claim_the_same_email(self):
         from auctions import club_domains
 
