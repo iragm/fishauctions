@@ -38,7 +38,8 @@ so in its PR, and the owner deploys the site before releasing the app.
 
 ## Who fixes a red run
 
-CI runs on every push, PR or not, so **whoever pushes owns that commit's runs**:
+CI runs on every push, PR or not, except a push to `staging`: that commit is tested once, by the
+rolling PR's run (its branch still reads `staging`). **Whoever pushes owns that commit's runs**:
 
 - **A PR you opened:** `subscribe_pr_activity` and drive it green.
 - **A push with no PR** (`staging`, a work branch): before ending the turn, read the runs for that
