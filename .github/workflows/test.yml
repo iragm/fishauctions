@@ -1,15 +1,17 @@
 name: Test
 on:
-  # staging is left out of push: the rolling staging->master PR tests the same commit.
   push:
-    branches-ignore: [staging]
   pull_request:
     branches: [master]
 
-# A newer push to the same branch or PR cancels the run it supersedes; master keeps every run.
+# A newer push to the same branch or PR cancels the run it supersedes. Each master run is its own
+# group, so no master commit is ever cancelled or replaced while queued.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
+  group: ${{ github.ref == 'refs/heads/master' && github.run_id || format('{0}-{1}-{2}', github.workflow, github.event_name, github.ref) }}
+  cancel-in-progress: true
+
+# The rolling staging->master PR's head commit is already tested by its push to staging, whose
+# checks show on the PR too, so the PR's own run skips every job.
 
 # One tag for the app image, built once per job with a layer cache and then used by compose
 # without building again -- docker-compose.yaml reads it as APP_IMAGE.
@@ -19,6 +21,7 @@ env:
 jobs:
   lint:
     name: Lint (ruff via pre-commit)
+    if: github.event_name != 'pull_request' || github.head_ref != 'staging' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -27,6 +30,7 @@ jobs:
 
   django-tests:
     name: Django tests
+    if: github.event_name != 'pull_request' || github.head_ref != 'staging' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -83,6 +87,7 @@ jobs:
 
   selenium-tests:
     name: Selenium browser tests
+    if: github.event_name != 'pull_request' || github.head_ref != 'staging' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -129,14 +134,20 @@ jobs:
           echo "Waiting for services to initialize..."
           sleep 10
       - name: Wait for services to be ready
+        # The web container is healthy once its entrypoint has migrated, collected statics and
+        # started serving (its compose healthcheck), which is what the tests need.
         run: |
-          echo "Waiting for services to start..."
-          for i in {1..24}; do
-            if docker exec django python3 manage.py check >/dev/null 2>&1; then
+          for i in {1..60}; do
+            STATUS=$(docker inspect --format='{{.State.Health.Status}}' django 2>/dev/null || echo "not_found")
+            if [ "$STATUS" = "healthy" ]; then
               echo "Django service is ready"
               break
             fi
-            echo "Waiting for Django... ($i/24)"
+            if [ "$i" = 60 ]; then
+              echo "ERROR: Django never became healthy (last status: $STATUS)"
+              exit 1
+            fi
+            echo "Django status: $STATUS ($i/60)"
             sleep 5
           done
           for i in {1..12}; do
