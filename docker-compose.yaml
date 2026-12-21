@@ -229,7 +229,7 @@ services:
     # because a swag release can reorganize the config includes nginx.prod.conf relies on.
     # NGINX_TAG in .env overrides either pin (an escape hatch, e.g. to roll back without a commit).
     # Any other NGINX_IMAGE, even 'nginx' spelled out, needs NGINX_TAG: it would get swag's tag.
-    image: ${NGINX_IMAGE:-nginx:${NGINX_TAG:-1.30}}${NGINX_IMAGE:+:${NGINX_TAG:-5.11.0}}
+    image: ${NGINX_IMAGE:-nginx:${NGINX_TAG:-1.30}}${NGINX_IMAGE:+:${NGINX_TAG:-5.12.1}}
     volumes:
       # the root conf file is set for dev, but for production use:
       # NGINX_CONF='./nginx.prod.conf'
