@@ -402,7 +402,7 @@ this only quotes its opening sentence.
   Tests for AR lot scanning and location mapping.
 - **`test_assistant_context.py`** (624 lines)
   What the assistant does when nobody is looking at a page.
-- **`test_auction_admin_views.py`** (840 lines)
+- **`test_auction_admin_views.py`** (854 lines)
   Regression tests for auction-admin and lot-management views with thin coverage: the add-to-calendar
 - **`test_auction_links.py`** (690 lines)
   Auction join links, the lot list's behaviour, and the Cloudflare image pipeline.
@@ -655,7 +655,7 @@ this only quotes its opening sentence.
   Tests for the MCP tool catalogue.
 - **`test_mcp_admin.py`** (2878 lines)
   The superusers' read-only endpoint, ``/mcp/admin/``, and the proposals that are its only way to change
-- **`test_mcp_admin_reports.py`** (767 lines)
+- **`test_mcp_admin_reports.py`** (778 lines)
   The growth reports on ``/mcp/admin/`` (:mod:`auctions.mcp.admin_reports`), the 404 page's title they
 - **`test_mcp_admin_usage.py`** (193 lines)
   ``usage_stats`` on ``/mcp/admin/`` (:mod:`auctions.mcp.admin_usage`).
@@ -757,7 +757,7 @@ this only quotes its opening sentence.
 - **`test_palette_sweep_fixes.py`** (457 lines)
   Regression tests for one sweep over ``palette_actions``' writes.
   `SweepTestCase`, `ClubSweepTestCase`, `KilometrePreferenceTests`, `AwardPointsTrackTests`, `UndoRestoresBlanksTests`, `HistoryLineTests`, `LocalTimeTests`, `FalseIsFalseTests`, `FencingSpotChecks`
-- **`test_payment_views.py`** (915 lines)
+- **`test_payment_views.py`** (932 lines)
   The PayPal and Square connect/callback views, PayPal checkout (order creation and capture), the
 - **`test_paypal.py`** (1180 lines)
   PayPal: the webhooks, their event handlers, refund idempotency and the CSV export.
@@ -1122,7 +1122,7 @@ The site's Model Context Protocol server, and the tool catalogue behind it.
 
 - **`admin.py`** (4299 lines)
   ``/mcp/admin/``: the site as its superusers' agents read it, and the changes they may only propose.
-- **`admin_reports.py`** (2202 lines)
+- **`admin_reports.py`** (2210 lines)
   Nineteen reports on ``/mcp/admin/`` that each settle one growth decision, read-only and with nobody named.
 - **`admin_species.py`** (1274 lines)
   The species list's upkeep on ``/mcp/admin/``: five reads, and nine changes only a proposal makes.
@@ -1341,7 +1341,7 @@ Every view on the site, split by the part of it the view belongs to.
 - **`logistics.py`** (95 lines)
   Online auctions after bidding: the logistics page, its tap to cross a name off, its scanner, and the admin's
   `AuctionLogistics`, `AuctionLogisticsMark`, `AuctionLogisticsScan`, `AuctionPostEndBanner`
-- **`lot_pages.py`** (1423 lines)
+- **`lot_pages.py`** (1433 lines)
   One lot: its page, its photos, and creating or editing it.
 - **`moderation.py`** (224 lines)
   The copyright policy page, the notice form, and the report button on a lot.
@@ -1354,7 +1354,7 @@ Every view on the site, split by the part of it the view belongs to.
   `paper_for`, `needs_paper_check`, `font_path`, `width_in_ems`, `barcode_svg`, `lay_out`, `PaddleViewMixin`, `AuctionPaddles`, `AuctionPaddlesPDF`
 - **`palette.py`** (649 lines)
   The command palette's views (ask, execute, cancel, report), ``/ai/`` (asking the site's own model,
-- **`payments.py`** (1187 lines)
+- **`payments.py`** (1189 lines)
   Connecting PayPal and Square accounts and taking payments through them.
 - **`printing.py`** (534 lines)
   Labels: what gets drawn on them, and getting them to a printer.

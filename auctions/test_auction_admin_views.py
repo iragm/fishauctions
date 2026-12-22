@@ -596,9 +596,23 @@ class ViewLotTests(StandardTestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.context["object"].pk, self.in_person_lot.pk)
 
-    def test_the_same_lot_number_in_another_auction_is_a_404(self):
+    def test_a_lot_number_its_auction_no_longer_has_lands_on_the_auctions_lots(self):
+        # Removed or renumbered after something linked to it (feature request #119).
         url = reverse("lot_in_auction", kwargs={"slug": self.online_auction.slug, "custom_lot_number": "101-1"})
+        response = self.client.get(url)
+        self.assertRedirects(
+            response,
+            reverse("auction_lot_list", kwargs={"slug": self.online_auction.slug}),
+            fetch_redirect_response=False,
+        )
+
+    def test_a_lot_number_in_an_auction_that_doesnt_exist_is_a_404(self):
+        url = reverse("lot_in_auction", kwargs={"slug": "no-such-auction", "custom_lot_number": "101-1"})
         self.assertEqual(self.client.get(url).status_code, 404)
+
+    def test_the_lot_fragment_stays_empty_for_a_missing_number(self):
+        url = reverse("htmx_lot", kwargs={"slug": self.online_auction.slug, "custom_lot_number": "999"})
+        self.assertNotEqual(self.client.get(url).status_code, 302)
 
     # lot_pages.py: a non-numeric latitude cookie reaches distance_to(), which raises TypeError.
     def test_a_garbage_location_cookie_does_not_break_the_page(self):

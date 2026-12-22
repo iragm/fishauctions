@@ -68,6 +68,7 @@ TOP = 15
 NOT_FOUND_TITLE = "Page not found"
 SIGNUP_PATHS = ("/signup/",)
 LOGIN_PATHS = ("/login/",)
+LOGIN_CODE_PATH = "/login/code/"
 #: First path segments whose next segment is a slug, not a page.
 SLUG_PREFIXES = {"auctions", "clubs", "club", "lots", "users", "speakers", "help", "library", "species", "invoices"}
 #: Referrers that are search engines, social sites or mail, never a club's own site: matched against a
@@ -636,11 +637,18 @@ def dead_ends(request, params: dict[str, Any]) -> dict[str, Any]:
         path = dead_end_path(url)
         paths[fence(path)] += 1
         pairs[(fence(path), referrer_label(referrer, own))] += 1
-    logins, stopped_logins = _capped(_views(since).filter(url__startswith=LOGIN_PATHS[0]), ("referrer",))
+    # The sign-in page itself, not its code steps: "Email the code again", a wrong code and a reload
+    # all show /login/code/... again from /login/code/..., and none of that is being sent to log in.
+    logins, stopped_logins = _capped(
+        _views(since).filter(url__startswith=LOGIN_PATHS[0]).exclude(url__startswith=LOGIN_CODE_PATH),
+        ("referrer",),
+    )
     from_pages: Counter = Counter()
     for (referrer,) in logins:
         label = referrer_label(referrer, own)
-        if label.startswith("(this site)"):
+        # A step of signing in (the code page's "Other ways to sign in", the sign-in page posting to
+        # itself) is part of logging in, not a page that sent somebody there.
+        if label.startswith("(this site)") and not label.startswith(f"(this site) {LOGIN_PATHS[0]}"):
             from_pages[label] += 1
     summary = f"{len(missing):,} not-found pages in {days} days"
     summary += f", most at {paths.most_common(1)[0][0]}." if paths else "."

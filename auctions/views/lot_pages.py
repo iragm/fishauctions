@@ -299,7 +299,17 @@ class ViewLot(DetailView):
     def dispatch(self, request, *args, **kwargs):
         self.auction_slug = kwargs.pop("slug", None)
         self.custom_lot_number = kwargs.pop("custom_lot_number", None)
-        return super().dispatch(request, *args, **kwargs)
+        try:
+            return super().dispatch(request, *args, **kwargs)
+        except Http404:
+            # A lot number in an auction that still exists: the lot was removed or renumbered after a
+            # page or a list linked to it (feature request #119). Its auction's lots, not a dead end.
+            if self.enable_404 and self.auction_slug and request.method in ("GET", "HEAD"):
+                auction = Auction.objects.exclude(is_deleted=True).filter(slug=self.auction_slug).first()
+                if auction:
+                    messages.info(request, f"Lot {self.custom_lot_number} isn't in this auction any more.")
+                    return redirect(reverse("auction_lot_list", kwargs={"slug": auction.slug}))
+            raise
 
     def get_object(self):
         """The lot, fetched once and memoized, so its cached properties aren't recomputed per caller."""
