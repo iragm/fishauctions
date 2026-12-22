@@ -252,7 +252,8 @@ def membership_email_footer(club, member=None, current_site=None):
     return {
         "club_name": club.name,
         "club_address": _address_without_club_name(club),
-        "contact_email": _membership_email_reply_to(club),
+        # Replies still go to the club's address (Reply-To); it is only printed where the club shows it publicly.
+        "contact_email": _membership_email_reply_to(club) if club.show_contact_email_publicly else "",
         "site_name": settings.NAVBAR_BRAND,
         "site_address": mailing_address(),
         "unsubscribe_url": unsubscribe_url,
@@ -270,7 +271,7 @@ def _address_without_club_name(club):
 
 def _membership_footer_text(footer):
     lines = ["--", f"Sent by {footer['club_name']} via {footer['site_name']}", footer["club_address"]]
-    lines.append(footer["contact_email"])
+    lines.append(footer["contact_email"] or "Reply to this email to reach the club.")
     if footer["site_address"]:
         lines.append(f"{footer['site_name']}: {footer['site_address']}")
     lines.append(f"Unsubscribe from {footer['club_name']} emails: {footer['unsubscribe_url']}")
@@ -1407,6 +1408,14 @@ def next_auction_emails(self):
 
 
 @shared_task(bind=True, ignore_result=True)
+def speaker_library_emails(self):
+    """The speaker directory and library emails, off unless SPEAKER_LIBRARY_EMAILS (auctions/speaker_library_emails.py). Daily."""
+    from auctions.speaker_library_emails import send_speaker_library_emails
+
+    _safely("speaker and library emails", send_speaker_library_emails)
+
+
+@shared_task(bind=True, ignore_result=True)
 def feature_emails(self):
     """Today's share of the feature emails (auctions/feature_emails.py). Daily, 10:10am Eastern."""
     from auctions import feature_emails as emails
@@ -1431,6 +1440,14 @@ def suggest_account_merges(self):
         "merge suggestions",
         lambda: duplicate_accounts.send_merge_suggestions(budget=duplicate_accounts.TIME_BUDGET),
     )
+
+
+@shared_task(bind=True, ignore_result=True)
+def mcp_tool_problems(self):
+    """Fold the week's MCP calls into the tool-problem list and file its feature request (auctions/mcp/problems.py)."""
+    from auctions.mcp import problems
+
+    _safely("MCP tool problems", lambda: problems.collect(days=7))
 
 
 @shared_task(bind=True, ignore_result=True)

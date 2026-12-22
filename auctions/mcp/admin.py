@@ -57,7 +57,7 @@ from auctions import club_onboarding, palette_actions, palette_routes
 from auctions.helper_functions import scrub_emails
 from auctions.palette_actions import DANGER_CONFIRM, DANGER_SAFE, Action, _error, _int, _need, _ok, _str
 
-from . import admin_reports, admin_species, admin_struggles, tools
+from . import admin_reports, admin_species, admin_struggles, admin_usage, problems, tools
 
 logger = logging.getLogger(__name__)
 
@@ -66,7 +66,7 @@ INSTRUCTIONS = (
     "the public MCP endpoint offers, with a superuser's reach, plus read_admin_page for any admin "
     "dashboard, species_dashboard, species_backfill, lots_by_species and species_flags for the species list's upkeep, "
     "list_feature_requests, list_proposals, read_logs, list_app_crashes, site_health, "
-    "palette_shortcut_candidates, mcp_usage, list_clubs, square_reconnects, untrusted_auction_creators, nineteen growth "
+    "palette_shortcut_candidates, mcp_usage, tool_problems (where its own tools let agents down, and whether each fix held), usage_stats (what people use: AI, commands, the app, auction features), list_clubs, square_reconnects, untrusted_auction_creators, nineteen growth "
     "reports (signup_funnel, entry_page_outcomes, club_retention, unclaimed_people, dead_ends, "
     "help_search_misses, referrers_without_club, seller_reach, feature_adoption_by_club, "
     "auction_setup_time, read_feedback, club_first_touch, outreach_outcomes, tools_vs_retention, club_funnel, outreach_queue, feature_email_results, user_blockers, new_accounts), read_contact_queue (what signed-out visitors wrote to the contact form, with the address to reply to), and organizer_struggles and buyer_struggles, which read auction histories for "
@@ -1303,10 +1303,67 @@ def _backup_outcome() -> dict[str, Any]:
     return found
 
 
+#: The host's OS patch state, written daily by ``deploy/os-patch-state.sh`` (a systemd timer on the host).
+OS_PATCHES_FILE = "os_patches.json"
+#: A reboot the host has needed this long is a problem.
+REBOOT_WARN_DAYS = 7
+#: A patch-state file older than this means the timer stopped.
+OS_PATCHES_STALE = timedelta(days=2)
+#: Livepatch states that need nothing done.
+LIVEPATCH_OK = {"applied", "nothing-to-apply"}
+
+
+def _iso(stamp: Any) -> datetime | None:
+    try:
+        moment = datetime.fromisoformat(stamp)
+    except (TypeError, ValueError):
+        return None
+    return moment.replace(tzinfo=dt_timezone.utc) if timezone.is_naive(moment) else moment
+
+
+def _os_patches() -> dict[str, Any]:
+    """The file the host's timer writes, and what in it needs doing. The container only reads it."""
+    path = _log_dir() / OS_PATCHES_FILE
+    try:
+        state = json.loads(path.read_text())
+    except FileNotFoundError:
+        return {
+            "reported": False,
+            "note": f"No {OS_PATCHES_FILE}; the host's patch timer isn't installed.",
+            "problems": [],
+        }
+    except (OSError, ValueError) as exc:
+        return {
+            "reported": False,
+            "error": f"{type(exc).__name__}: {exc}",
+            "problems": [f"{OS_PATCHES_FILE} unreadable"],
+        }
+    if not isinstance(state, dict):
+        return {"reported": False, "problems": [f"{OS_PATCHES_FILE} unreadable"]}
+    problems = []
+    now = timezone.now()
+    written = _iso(state.get("written_at"))
+    if written is None or now - written > OS_PATCHES_STALE:
+        problems.append(f"patch state last written {state.get('written_at') or 'never'}")
+    since = _iso(state.get("reboot_required_since"))
+    if since:
+        days = (now - since).total_seconds() / 86400
+        state["reboot_required_days"] = round(days, 1)
+        if days > REBOOT_WARN_DAYS:
+            problems.append(f"reboot pending {int(days)} days")
+    newest, running = state.get("newest_installed_kernel"), state.get("running_kernel")
+    state["kernel_behind"] = bool(newest and running and newest != running)
+    livepatch = state.get("livepatch")
+    if isinstance(livepatch, dict) and livepatch.get("state") not in LIVEPATCH_OK:
+        problems.append(f"livepatch {livepatch.get('state')}")
+    return {"reported": True, **state, "problems": problems}
+
+
 def site_health(request, params: dict[str, Any]) -> dict[str, Any]:
     """What is deployed and whether it is well: commit, migrations, queues, beat and each periodic task,
     errors and warnings in every log, app crashes, counts against a normal day, rows stuck in a state
-    they shouldn't stay in, host, database, slow requests, uptime, and whether now is a quiet time to deploy.
+    they shouldn't stay in, host, OS patches, database, slow requests, uptime, and whether now is a quiet
+    time to deploy.
 
     ``since`` widens or narrows the window (default the last day), ``known`` leaves out kinds already
     dealt with, and ``brief`` returns only what is wrong, so a quiet week costs one line.
@@ -1332,6 +1389,7 @@ def site_health(request, params: dict[str, Any]) -> dict[str, Any]:
     slow = _slow_requests()
     window = _deploy_window()
     queues = _queue_depths()
+    os_state = _os_patches()
     beat = {**_beat(), **site_checks.periodic_tasks()}
     rates = site_checks.rates()
     stuck = site_checks.invariants(since)
@@ -1373,6 +1431,8 @@ def site_health(request, params: dict[str, Any]) -> dict[str, Any]:
         summary += " Unusual: " + "; ".join(rates["unusual"]) + "."
     if stuck.get("problems"):
         summary += " Stuck: " + "; ".join(stuck["problems"]) + "."
+    if os_state["problems"]:
+        summary += " OS: " + "; ".join(os_state["problems"]) + "."
     if short:
         summary += f" These logs don't reach back to the window's start, so it isn't all read: {', '.join(short)}."
     if database.get("longest_seconds", 0) >= SLOW_QUERY_WARN_SECONDS:
@@ -1420,6 +1480,7 @@ def site_health(request, params: dict[str, Any]) -> dict[str, Any]:
         "debug": settings.DEBUG,
         "deploy_window": window,
         "offsite_backups": offsite,
+        "os": os_state,
         "checked_at": timezone.now().isoformat(),
     }
     if brief:
@@ -1440,6 +1501,7 @@ def site_health(request, params: dict[str, Any]) -> dict[str, Any]:
             "longest_without_page_views_24h": silent,
             "deploy_window": window["verdict"] != "quiet",
             "offsite_backups": bool(no_backups or offsite.get("failing")),
+            "os": bool(os_state["problems"]),
         }
         keep = {"branch", "commit", "checked_at"} | {key for key, bad in wrong.items() if bad}
         facts = {key: value for key, value in facts.items() if key in keep}
@@ -1595,7 +1657,30 @@ def mcp_usage(request, params: dict[str, Any]) -> dict[str, Any]:
     found["ai_page"]["marked_not_helpful"] = [fence(query) for query in found["ai_page"]["marked_not_helpful"]]
     found["skills_asked_for"] = [fence(skill) for skill in found["skills_asked_for"]]
     summary = found.pop("summary")
+    _fit_the_answer(found)
     return _ok(summary, **found)
+
+
+#: Characters ``mcp_usage`` leaves for the envelope under ``tools.MAX_RESULT_CHARS``.
+_USAGE_HEADROOM = 2000
+
+
+def _fit_the_answer(found: dict[str, Any]) -> None:
+    """Shorten the longest lists until the report fits one answer, and say what was cut.
+
+    A busy week answered "too big to send" whatever ``conversations`` asked for, so the report the
+    weekly review reads came back empty.
+    """
+    budget = tools.MAX_RESULT_CHARS - _USAGE_HEADROOM
+    cut: dict[str, int] = {}
+    for key in ("recent_searches", "recent_conversations", "by_tool", "what_went_wrong", "recent_conversations"):
+        while len(json.dumps(found, default=str, ensure_ascii=False)) > budget and len(found.get(key) or []) > 1:
+            keep = len(found[key]) // 2
+            cut[key] = cut.get(key, 0) + len(found[key]) - keep
+            # Newest last for the two recent lists, most first for the rest.
+            found[key] = found[key][-keep:] if key.startswith("recent") else found[key][:keep]
+    if cut:
+        found["shortened_to_fit"] = cut
 
 
 def square_reconnects(request, params: dict[str, Any]) -> dict[str, Any]:
@@ -2363,11 +2448,15 @@ def find_duplicate_speakers(request, params: dict[str, Any]) -> dict[str, Any]:
         kept, closed = speaker_duplicates.suggested_keep(first, second)
         problem = speaker_duplicates.merge_problem(closed, kept)
         row = {"keep": _speaker_row(kept), "close": _speaker_row(closed), "why": reasons}
+        if closed.possible_duplicate_of_id == kept.pk or kept.possible_duplicate_of_id == closed.pk:
+            row["flagged_when_added"] = True
         if problem:
             row["cannot_merge"] = problem
         else:
             row["merge_with"] = {"tool": "merge_speakers", "arguments": {"keep": kept.slug, "close": closed.slug}}
         pairs.append(row)
+    # Pairs flagged when the newer one was added come first: they are the new ones to settle.
+    pairs.sort(key=lambda row: not row.get("flagged_when_added"))
     limit, offset = palette_actions._slice(params)
     result = {"claims": claims, "pairs": pairs[offset : offset + limit], "total_pairs": len(pairs)}
     if offset + limit < len(pairs):
@@ -3036,6 +3125,84 @@ def block_email_domain(request, params: dict[str, Any]) -> dict[str, Any]:
     return _ok("Blocked that domain: the contact form now ignores signed-out senders from it.")
 
 
+def _blocked_agent(params: dict[str, Any]) -> tuple[str, str]:
+    """The exact User-Agent a block or unblock step names, and why it can't be used (or ``""``)."""
+    agent = _str(params, "user_agent").strip()
+    if not agent:
+        return "", "Say which User-Agent string to block, exactly as the requests send it."
+    if len(agent) > 500:
+        return "", "That is longer than a User-Agent this can block (500 characters)."
+    if any(ord(c) < 32 for c in agent):
+        return "", "A User-Agent is one line of text."
+    return agent, ""
+
+
+def _where(params: dict[str, Any]) -> tuple[bool, str]:
+    """Whether a block is for club websites only, from ``where``; and why ``where`` can't be read."""
+    where = _str(params, "where").strip().lower() or "everywhere"
+    if where not in ("everywhere", "club_sites"):
+        return False, "where is everywhere or club_sites."
+    return where == "club_sites", ""
+
+
+def _block_agent_problem(params: dict[str, Any]) -> str:
+    """Refuse, when proposed, a string that isn't usable, or a block that is already exactly in place."""
+    from auctions.models import BlockedUserAgent
+
+    agent, problem = _blocked_agent(params)
+    club_sites_only, where_problem = _where(params)
+    if problem or where_problem:
+        return problem or where_problem
+    if BlockedUserAgent.objects.filter(user_agent=agent, club_sites_only=club_sites_only).exists():
+        return "That User-Agent is already blocked there."
+    return ""
+
+
+def block_user_agent(request, params: dict[str, Any]) -> dict[str, Any]:
+    """Answer one exact User-Agent 403 when nobody is signed in (:class:`auctions.models.BlockedUserAgent`),
+    everywhere or on club websites only. Blocking one already blocked elsewhere moves its block."""
+    from auctions.models import BlockedUserAgent
+
+    if not request.user.is_superuser:
+        raise PermissionDenied
+    agent, problem = _blocked_agent(params)
+    club_sites_only, where_problem = _where(params)
+    if problem or where_problem:
+        return _error(problem or where_problem)
+    where = "on club websites" if club_sites_only else "everywhere"
+    row, created = BlockedUserAgent.objects.get_or_create(
+        user_agent=agent, defaults={"club_sites_only": club_sites_only}
+    )
+    if not created:
+        if row.club_sites_only == club_sites_only:
+            return _ok(f"That User-Agent was already blocked {where}.")
+        row.club_sites_only = club_sites_only
+        row.save()
+    return _ok(f"Blocked that User-Agent {where} for anyone not signed in.")
+
+
+def _unblock_agent_problem(params: dict[str, Any]) -> str:
+    from auctions.models import BlockedUserAgent
+
+    agent, problem = _blocked_agent(params)
+    if problem:
+        return problem
+    return "" if BlockedUserAgent.objects.filter(user_agent=agent).exists() else "That User-Agent isn't blocked."
+
+
+def unblock_user_agent(request, params: dict[str, Any]) -> dict[str, Any]:
+    """Lift a :class:`auctions.models.BlockedUserAgent` block."""
+    from auctions.models import BlockedUserAgent
+
+    if not request.user.is_superuser:
+        raise PermissionDenied
+    agent, problem = _blocked_agent(params)
+    if problem:
+        return _error(problem)
+    deleted, _ = BlockedUserAgent.objects.filter(user_agent=agent).delete()
+    return _ok("Unblocked that User-Agent." if deleted else "That User-Agent wasn't blocked.")
+
+
 #: Changes a proposal may name that no assistant can make directly: they exist so that a person
 #: approving a proposal is the one making them. Never registered, so neither /mcp/ nor the palette
 #: can reach them.
@@ -3392,6 +3559,33 @@ APPROVAL_ONLY: dict[str, Action] = {
             confirm_template="Block a contact form domain",
             resolver=block_email_domain,
         ),
+        Action(
+            name="block_user_agent",
+            description=(
+                "Answer one exact User-Agent string with 403 for anyone not signed in: everywhere, or only on "
+                "club websites' hosts. Only page fetches without a token; signed-in members, sign-in pages, "
+                "webhooks, API and MCP clients are never blocked. Exact match, so copy the string from the "
+                "traffic, whole; a current browser's stock string blocks every signed-out visitor on it, so "
+                "prefer club_sites for those."
+            ),
+            params={
+                "user_agent": "string, required. The whole User-Agent string, exactly as sent.",
+                "where": "string, optional. everywhere (the default) or club_sites.",
+            },
+            danger=DANGER_CONFIRM,
+            idempotent=True,
+            confirm_template="Block a User-Agent",
+            resolver=block_user_agent,
+        ),
+        Action(
+            name="unblock_user_agent",
+            description="Lift a block_user_agent block, wherever it applied.",
+            params={"user_agent": "string, required. The whole User-Agent string, exactly as blocked."},
+            danger=DANGER_CONFIRM,
+            idempotent=True,
+            confirm_template="Unblock a User-Agent",
+            resolver=unblock_user_agent,
+        ),
         # The species gaps page's buttons and the backfill command's answers.
         *admin_species.APPROVAL_ONLY,
     ]
@@ -3418,6 +3612,8 @@ PROPOSAL_CHECKS = {
     "add_palette_shortcut": _shortcut_problem,
     "block_email_address": _block_email_problem,
     "block_email_domain": _block_domain_problem,
+    "block_user_agent": _block_agent_problem,
+    "unblock_user_agent": _unblock_agent_problem,
     "save_transcription": _transcription_problem,
     **admin_species.PROPOSAL_CHECKS,
 }
@@ -3451,13 +3647,31 @@ MAX_TRANSCRIPTION_CHARACTERS = 200_000
 
 #: Proposals one person's agents may have waiting at once.
 MAX_PENDING = 25
+#: ... counted apart from those, proposals made only of the species list's steps: the weekly species
+#: review files about 10,000 names a week, 1,200 to a proposal (``admin_species.MAX_PROPOSAL_ITEMS``),
+#: and must not crowd out the scout's other proposals while the owner gets through them.
+MAX_PENDING_SPECIES = 15
 
 #: Steps one proposal may hold. A batch of species for a page of lots fits; a sweep of the site doesn't.
 MAX_STEPS = 50
 #: ... except one made only of the species list's steps, which the owner approves in batches of about a
-#: thousand names (each list step holds many), and its words.
-MAX_SPECIES_STEPS = 200
+#: thousand names, and its words. A review answer names two or three, so 1,200 names is about 400 steps.
+MAX_SPECIES_STEPS = 400
 MAX_SPECIES_CHARACTERS = 200_000
+
+
+def _species_only(steps: Any) -> bool:
+    """Whether every step is one of the species list's own, which have their own, larger limits."""
+    return (
+        isinstance(steps, list)
+        and bool(steps)
+        and all(
+            isinstance(step, dict)
+            and str(step.get("tool", "")).strip().lower()
+            in admin_species.SPECIES_STEPS | admin_species.SPECIES_LIST_WRITES
+            for step in steps
+        )
+    )
 
 
 def _steps(raw: Any) -> tuple[list[dict[str, Any]], str]:
@@ -3469,11 +3683,7 @@ def _steps(raw: Any) -> tuple[list[dict[str, Any]], str]:
             return [], "steps must be a list of {tool, arguments}."
     if not isinstance(raw, list) or not raw:
         return [], "steps must be a list of at least one {tool, arguments}."
-    species_only = all(
-        isinstance(step, dict)
-        and str(step.get("tool", "")).strip().lower() in admin_species.SPECIES_STEPS | admin_species.SPECIES_LIST_WRITES
-        for step in raw
-    )
+    species_only = _species_only(raw)
     most = MAX_SPECIES_STEPS if species_only else MAX_STEPS
     if len(raw) > most:
         return [], f"One proposal holds at most {most} steps; split it."
@@ -3534,8 +3744,12 @@ def propose_change(request, params: dict[str, Any]) -> dict[str, Any]:
     )
     if proposal is None:
         waiting = AgentProposal.objects.filter(proposed_by=request.user, status=AgentProposal.STATUS_PENDING)
-        if waiting.count() >= MAX_PENDING:
-            return _error(f"{MAX_PENDING} proposals are already waiting. Nothing more until the owner decides those.")
+        species = _species_only(steps)
+        alike = sum(1 for row in waiting.values_list("steps", flat=True) if _species_only(row) == species)
+        most = MAX_PENDING_SPECIES if species else MAX_PENDING
+        if alike >= most:
+            kind = "species proposals" if species else "proposals"
+            return _error(f"{most} {kind} are already waiting. Nothing more until the owner decides those.")
         proposal = AgentProposal.objects.create(
             summary=summary,
             reason=reason,
@@ -3805,7 +4019,8 @@ ADMIN_TOOLS: dict[str, Action] = {
             description=(
                 'The speaker directory\'s open "This is me" requests, and pairs of speakers that are probably '
                 "one person (same or similar name, email or website), each with the proposal step that "
-                "settles it: merge_speakers, link_speaker_to_account or decline_speaker_claim."
+                "settles it: merge_speakers, link_speaker_to_account or decline_speaker_claim. Pairs "
+                "flagged by name when the newer speaker was added come first (flagged_when_added)."
             ),
             params={
                 "limit": "integer, optional, default 15. Pairs to return.",
@@ -3824,8 +4039,9 @@ ADMIN_TOOLS: dict[str, Action] = {
                 "same weekday's usual, online lots past their end still open and mail failed or stuck, "
                 "whether the logs reach back far enough, the server's disk, memory and load, when the "
                 "host, each container, the database and Redis started, the longest stretches with no "
-                "page views, the database's running queries (literals removed), and the last hour's "
-                "slow requests grouped by path."
+                "page views, the database's running queries (literals removed), the last hour's "
+                "slow requests grouped by path, and the host's OS patches (running and newest kernel, "
+                "a pending reboot, livepatch, upgrades waiting)."
             ),
             params={
                 "since": "string, optional, default 24h. The window for errors, warnings, crashes and failed mail: 7d, or an ISO time.",
@@ -3855,6 +4071,8 @@ ADMIN_TOOLS: dict[str, Action] = {
         *admin_species.READS,
         *admin_reports.READS,
         *admin_struggles.READS,
+        *admin_usage.READS,
+        *problems.READS,
         Action(
             name="palette_shortcut_candidates",
             description=(
@@ -3972,14 +4190,17 @@ ADMIN_TOOLS: dict[str, Action] = {
                 + ", ".join(sorted(PROPOSABLE))
                 + " (called exactly as on the public MCP endpoint), or "
                 + _approval_only_list()
-                + ". Nothing else can be proposed."
+                + ". Nothing else can be proposed. At most "
+                + f"{MAX_PENDING} proposals wait at once, and {MAX_PENDING_SPECIES} more of species steps only."
             ),
             params={
                 "summary": "string, required. One line saying what it changes; the approver's title.",
                 "reason": "string, optional. Why, and what you read that says so.",
                 "steps": (
                     f'array of object, required. At most {MAX_STEPS}, each {{"tool": name, '
-                    '"arguments": {...}}, exactly as the tool would be called.'
+                    '"arguments": {...}}, exactly as the tool would be called. A proposal made only of '
+                    f"the species list's steps holds up to {MAX_SPECIES_STEPS} steps naming "
+                    f"{admin_species.MAX_PROPOSAL_ITEMS} lot names and answers in all."
                 ),
             },
             danger=DANGER_CONFIRM,

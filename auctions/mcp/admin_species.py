@@ -42,6 +42,9 @@ MAX_BACKFILL_NAMES = 200
 #: Remembered answers one ``forget_species_answer`` step may forget.
 MAX_FORGET = 1000
 
+#: Alternate common names one ``rename_species`` step may add.
+MAX_OTHER_NAMES = 20
+
 #: Names the read runs the matcher over by default, and at most. Commonest first, so a few hundred
 #: names covers most lots; every one is several queries on production.
 DEFAULT_SCAN = 500
@@ -811,6 +814,44 @@ def forget_species_common_name(request, params: dict[str, Any]) -> dict[str, Any
     return _ok(summary, species=_echo(species), removed=len(removed), forgotten_answers=cleared)
 
 
+def _rename_arguments(params: dict[str, Any]):
+    """``(species, scientific_name, common_name, other_names, "")`` or a reason."""
+    species, problem = _species(params)
+    if problem:
+        return None, "", "", [], problem
+    scientific_name = " ".join(_as_typed(params.get("scientific_name") or "").split())
+    common_name = _as_typed(params.get("common_name") or "").strip()
+    raw = params.get("other_names")
+    if raw in (None, "", []):
+        raw = []
+    if isinstance(raw, str):
+        raw = [raw]
+    if not isinstance(raw, list) or not all(isinstance(name, str) for name in raw):
+        return None, "", "", [], "other_names must be a list of names."
+    other_names = list(dict.fromkeys(_as_typed(name).strip() for name in raw if _as_typed(name).strip()))
+    if len(other_names) > MAX_OTHER_NAMES:
+        return None, "", "", [], f"At most {MAX_OTHER_NAMES} other_names in one step."
+    return (
+        species,
+        scientific_name,
+        common_name,
+        other_names,
+        species_admin.rename_problem(species, scientific_name, common_name, other_names),
+    )
+
+
+def rename_species(request, params: dict[str, Any]) -> dict[str, Any]:
+    """Change a species' scientific name, common name or alternate names; the old scientific name stays as an alias."""
+    _superuser(request)
+    species, scientific_name, common_name, other_names, problem = _rename_arguments(params)
+    if problem:
+        return _error(problem)
+    summary, problem = species_admin.rename(species, scientific_name, common_name, other_names, user=request.user)
+    if problem:
+        return _error(problem)
+    return _ok(summary, species=_echo(species))
+
+
 _LOT_NAMES = "array of string, required. Lot names exactly as species_dashboard or species_backfill gave them"
 _AUCTION = "string, optional. Only lots in this auction, by slug. Default: every auction that uses scientific names."
 _SET_CATEGORY = (
@@ -934,6 +975,25 @@ APPROVAL_ONLY: list[Action] = [
         resolver=forget_species_common_name,
     ),
     Action(
+        name="rename_species",
+        description=(
+            "Rename one species: a new scientific name (refused when another species already has it: "
+            "propose merge_species), a new common name, and/or more alternate common names. The old "
+            "scientific name stays as an alias and the old common name as an alternate name, so lot "
+            "lookups and remembered answers still resolve. Find the species with find_species."
+        ),
+        params={
+            "species": "integer, required. The species number.",
+            "scientific_name": "string, optional. The new genus and species, like Betta splendens.",
+            "common_name": "string, optional. The new designated common name.",
+            "other_names": f"array of string, optional. Alternate common names to add, at most {MAX_OTHER_NAMES}.",
+        },
+        danger=DANGER_CONFIRM,
+        idempotent=True,
+        confirm_template="Rename a species",
+        resolver=rename_species,
+    ),
+    Action(
         name="change_lots_species",
         description=(
             "Fix lots matched to the wrong species: every lot carrying species, or only those called one "
@@ -988,6 +1048,7 @@ PROPOSAL_CHECKS = {
     ),
     "remember_not_a_species": lambda arguments: _lot_names(arguments, species_admin.MAX_NOT_A_SPECIES)[1],
     "forget_species_common_name": lambda arguments: _common_name(arguments)[2],
+    "rename_species": lambda arguments: _rename_arguments(arguments)[4],
     "change_lots_species": lambda arguments: _move(arguments)[3],
     "add_species": _already_listed,
 }
@@ -1193,6 +1254,16 @@ def describe_step(tool: str, arguments: dict[str, Any]) -> str | None:
             f"Take the common name {untrusted_short(_str(arguments, 'name'))} off {_species_text(arguments)}; "
             "its scientific name stays."
         )
+    if tool == "rename_species":
+        species, scientific_name, common_name, other_names, _problem = _rename_arguments(arguments)
+        said = []
+        if scientific_name:
+            said.append(f"scientific name to {untrusted_short(scientific_name)} (the old one stays as an alias)")
+        if common_name:
+            said.append(f"common name to {untrusted_short(common_name)}")
+        if other_names:
+            said.append(f"also known as {_names_text(other_names)}")
+        return f"Rename {_species_text(arguments)}: " + (", ".join(said) or "nothing") + "."
     if tool == "change_lots_species":
         to, problem = _to_species(arguments)
         target = "(a species that no longer exists)" if problem else (to.label if to else "no species")

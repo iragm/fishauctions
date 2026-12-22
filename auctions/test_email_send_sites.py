@@ -309,11 +309,25 @@ class SendSiteTests(StandardTestCase):
         for part in (kwargs["html_message"], kwargs["message"]):
             self.assertIn("Sent by Tropical Fish Club via Fish Auctions", part)
             self.assertIn("PO Box 1, Springfield IL 62701", part)
-            self.assertIn(kwargs["headers"]["Reply-to"], part)
+            self.assertIn("Reply to this email to reach the club.", part)
             self.assertIn(ADDRESS, part)
             self.assertIn(f"https://{self.domain}{unsubscribe}", part)
         # The club's own footer, not the site's promotional opt-out.
         self.assertNotIn("Stop promotional emails", kwargs["html_message"])
+
+    def test_the_footer_prints_the_contact_address_only_when_the_club_shows_it_publicly(self):
+        Club.objects.filter(pk=self.club.pk).update(contact_email="club@example.org", show_contact_email_publicly=False)
+        self.club.refresh_from_db()
+        _sent, send = self.send_membership_email()
+        kwargs = send.call_args.kwargs
+        self.assertEqual(kwargs["headers"]["Reply-to"], "club@example.org")
+        self.assertNotIn("club@example.org", kwargs["message"])
+        self.assertNotIn("club@example.org", kwargs["html_message"])
+        Club.objects.filter(pk=self.club.pk).update(show_contact_email_publicly=True)
+        self.club.refresh_from_db()
+        _sent, send = self.send_membership_email()
+        self.assertIn("club@example.org", send.call_args.kwargs["message"])
+        self.assertIn("club@example.org", send.call_args.kwargs["html_message"])
 
     def test_the_unsubscribe_link_works(self):
         self.send_membership_email()

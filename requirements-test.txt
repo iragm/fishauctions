@@ -4,7 +4,7 @@
 #
 #    pip-compile ./requirements-test.in
 #
-asgiref==3.13.0
+asgiref==3.14.0
     # via daphne
 attrs==26.1.0
     # via
@@ -37,7 +37,7 @@ daphne==4.2.3
     # via -r requirements-test.in
 distlib==0.4.5
     # via virtualenv
-filelock==4.5.3
+filelock==4.7.0
     # via
     #   python-discovery
     #   virtualenv
@@ -68,7 +68,7 @@ packaging==26.4
     # via
     #   incremental
     #   virtualenv
-platformdirs==4.14.10
+platformdirs==4.16.0
     # via virtualenv
 pre-commit==4.7.0
     # via -r requirements-test.in
@@ -78,9 +78,9 @@ pyopenssl==26.5.1
     # via twisted
 pysocks==1.7.1
     # via urllib3
-python-discovery==1.9.12
+python-discovery==1.9.15
     # via virtualenv
-pyyaml==6.0.4
+pyyaml==6.0.5
     # via pre-commit
 ruff==0.16.10
     # via -r requirements-test.in
@@ -109,9 +109,9 @@ typing-extensions==4.16.0
     #   twisted
 ujson==6.1.0
     # via autobahn
-urllib3[socks]==2.8.0
+urllib3[socks]==2.8.1
     # via selenium
-virtualenv==21.17.5
+virtualenv==21.19.0
     # via pre-commit
 websocket-client==1.9.2
     # via selenium

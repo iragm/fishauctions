@@ -632,7 +632,8 @@ class BuyingDashboard(HTMxTableView):
     htmx_table_header_template = "auctions/partials/lot_buying_table_header.html"
 
     def dispatch(self, request, *args, **kwargs):
-        self.all_auctions = request.GET.get("auction") == ALL_AUCTIONS
+        self.all_auctions = request.GET.get("auction", "").strip().lower() == ALL_AUCTIONS
+        self.auction_not_found = False
         self.auction = None if self.all_auctions else self.get_auction()
         self.queryset = self.get_lots()
         return super().dispatch(request, *args, **kwargs)
@@ -641,8 +642,10 @@ class BuyingDashboard(HTMxTableView):
         slug = self.request.GET.get("auction")
         if slug:
             auction = Auction.objects.filter(slug=slug, is_deleted=False).first()
-            if auction:
-                return auction
+            if not auction:
+                # A link to an auction that's gone shows nothing, never some other auction's lots.
+                self.auction_not_found = True
+            return auction
         # The auction you joined last, rather than the last one you looked at: that may be one you never
         # joined, with nothing of yours in it.
         recent = _recent_auctions(self.request.user, limit=1)
@@ -702,6 +705,7 @@ class BuyingDashboard(HTMxTableView):
         context = super().get_context_data(**kwargs)
         context["auction"] = self.auction
         context["all_auctions"] = self.all_auctions
+        context["auction_not_found"] = self.auction_not_found
         context["auction_param"] = ALL_AUCTIONS if self.all_auctions else getattr(self.auction, "slug", "")
         if not self.request.htmx:
             if self.auction or self.all_auctions:

@@ -16,7 +16,7 @@ amqp==5.4.2
     # via kombu
 annotated-types==0.8.0
     # via pydantic
-anthropic==2.20.0
+anthropic==2.23.0
     # via -r requirements.in
 anyio==4.16.0
     # via
@@ -24,7 +24,7 @@ anyio==4.16.0
     #   httpx
     #   httpx2
     #   watchfiles
-asgiref==3.13.0
+asgiref==3.14.0
     # via
     #   -r requirements.in
     #   channels
@@ -47,9 +47,9 @@ bleach==6.4.0
     # via
     #   -r requirements.in
     #   django-summernote
-boto3==1.44.23
+boto3==1.45.5
     # via django-ses
-botocore==1.44.23
+botocore==1.45.5
     # via
     #   boto3
     #   s3transfer
@@ -74,7 +74,7 @@ cffi==2.1.1
     #   -r requirements.in
     #   ada-url
     #   cryptography
-    #   pyheif
+    #   heif-image-plugin
     #   weasyprint
 channels==4.3.2
     # via
@@ -159,7 +159,7 @@ django==5.2.20
     #   djangorestframework
     #   djangorestframework-simplejwt
     #   easy-thumbnails
-django-allauth==65.23.1
+django-allauth==65.23.2
     # via -r requirements.in
 django-autocomplete-light==5.0.0
     # via -r requirements.in
@@ -199,7 +199,7 @@ django-qr-code==5.0.0
     # via -r requirements.in
 django-recaptcha==4.1.0
     # via -r requirements.in
-django-ses[events]==4.11.0
+django-ses[events]==4.11.1
     # via -r requirements.in
 django-summernote==0.8.20.0
     # via -r requirements.in
@@ -233,43 +233,43 @@ frozenlist==1.8.0
     # via
     #   aiohttp
     #   aiosignal
-google-api-core[grpc]==2.46.1
+google-api-core[grpc]==2.46.2
     # via
     #   firebase-admin
     #   google-cloud-core
     #   google-cloud-firestore
     #   google-cloud-storage
-google-auth==2.63.5
+google-auth==2.63.7
     # via
     #   -r requirements.in
     #   google-api-core
     #   google-cloud-core
     #   google-cloud-firestore
     #   google-cloud-storage
-google-cloud-core==2.9.1
+google-cloud-core==2.9.2
     # via
     #   google-cloud-firestore
     #   google-cloud-storage
 google-cloud-firestore==2.34.3
     # via firebase-admin
-google-cloud-storage==3.18.1
+google-cloud-storage==3.18.2
     # via firebase-admin
 google-crc32c==1.9.1
     # via
     #   google-cloud-storage
     #   google-resumable-media
-google-resumable-media==2.11.0
+google-resumable-media==2.11.1
     # via google-cloud-storage
 googleapis-common-protos==1.76.0
     # via
     #   google-api-core
     #   grpcio-status
-grpcio==1.86.0
+grpcio==1.86.1
     # via
     #   google-api-core
     #   google-cloud-firestore
     #   grpcio-status
-grpcio-status==1.86.0
+grpcio-status==1.86.1
     # via google-api-core
 gunicorn==27.0.1
     # via -r requirements.in
@@ -280,13 +280,13 @@ h11==0.16.0
     #   uvicorn
 h2==4.4.1
     # via httpx
-heif-image-plugin==0.8.1
+heif-image-plugin==0.9.0
     # via -r requirements.in
 hpack==4.2.0
     # via h2
 html5lib==1.1
     # via django-markdownfield
-http-ece==1.2.2
+http-ece==1.2.3
     # via pywebpush
 httpcore==1.0.9
     # via httpx
@@ -301,7 +301,7 @@ httpx[http2]==0.28.1
     #   squareup
 httpx2==2.18.1
     # via anthropic
-hyperframe==6.1.0
+hyperframe==6.2.0
     # via h2
 idna==3.22
     # via
@@ -311,17 +311,17 @@ idna==3.22
     #   httpx2
     #   requests
     #   yarl
-jiter==0.19.0
+jiter==0.21.0
     # via anthropic
 jmespath==1.1.0
     # via
     #   boto3
     #   botocore
-jwcrypto==1.6.3
+jwcrypto==1.6.4
     # via django-oauth-toolkit
 kombu==5.7.0
     # via celery
-linkify-it-py==2.2.1
+linkify-it-py==2.2.3
     # via django-markdownfield
 lxml==6.2.1
     # via
@@ -329,13 +329,13 @@ lxml==6.2.1
     #   python-pptx
 magika==1.0.3
     # via markitdown
-mailchimp-marketing==3.0.80
+mailchimp-marketing==3.0.81
     # via -r requirements.in
 mammoth==1.13.1
     # via markitdown
 markdown==3.11.4
     # via -r requirements.in
-markdown-it-py==4.3.0
+markdown-it-py==4.4.0
     # via
     #   django-markdownfield
     #   mdit-py-plugins
@@ -343,7 +343,7 @@ markdownify==1.2.4
     # via markitdown
 markitdown[docx,outlook,pdf,pptx,xls,xlsx]==0.1.10
     # via -r requirements.in
-mdit-py-plugins==0.7.0
+mdit-py-plugins==0.8.0
     # via django-markdownfield
 mdurl==0.1.2
     # via markdown-it-py
@@ -351,7 +351,7 @@ msgpack==1.2.4
     # via
     #   cachecontrol
     #   channels-redis
-multidict==7.2.1
+multidict==7.3.0
     # via
     #   aiohttp
     #   yarl
@@ -378,7 +378,7 @@ onnxruntime==1.32.0
     # via magika
 openpyxl==3.1.5
     # via markitdown
-opentelemetry-api==1.46.1
+opentelemetry-api==1.46.2
     # via
     #   anthropic
     #   google-api-core
@@ -415,7 +415,7 @@ proto-plus==1.29.0
     # via
     #   google-api-core
     #   google-cloud-firestore
-protobuf==7.37.0
+protobuf==7.37.1
     # via
     #   google-api-core
     #   google-cloud-firestore
@@ -425,7 +425,7 @@ protobuf==7.37.0
     #   proto-plus
 py-vapid==1.9.6
     # via pywebpush
-pyarrow==26.0.1
+pyarrow==27.0.0
     # via -r requirements.in
 pyasn1==0.6.5
     # via
@@ -456,8 +456,6 @@ pydyf==0.13.0
     # via weasyprint
 pygeomag==1.1.0
     # via -r requirements.in
-pyheif==0.8.0
-    # via heif-image-plugin
 pyjwt[crypto]==2.15.1
     # via
     #   -r requirements.in
@@ -465,7 +463,7 @@ pyjwt[crypto]==2.15.1
     #   firebase-admin
 pyopenssl==26.5.1
     # via -r requirements.in
-pyparsing==3.3.3
+pyparsing==3.3.4
     # via -r requirements.in
 pypdfium2==5.15.2
     # via
@@ -494,11 +492,11 @@ pytz==2026.6
     # via -r requirements.in
 pywebpush==2.5.0
     # via django-webpush
-pyyaml==6.0.4
+pyyaml==6.0.5
     # via
     #   -r requirements.in
     #   uvicorn
-redis==8.2.0
+redis==8.2.1
     # via
     #   -r requirements.in
     #   channels-redis
@@ -518,7 +516,7 @@ requests==2.34.2
     #   requests-oauthlib
 requests-oauthlib==2.0.0
     # via -r requirements.in
-s3transfer==0.19.3
+s3transfer==0.19.4
     # via boto3
 scipy==1.17.1
     # via -r requirements.in
@@ -536,14 +534,14 @@ six==1.17.0
     #   python-dateutil
 sniffio==1.3.1
     # via anthropic
-soupsieve==4.1.5
+soupsieve==4.1.6
     # via beautifulsoup4
 sqlparse==0.6.1
     # via
     #   -r requirements.in
     #   django
     #   django-debug-toolbar
-squareup==46.1.0.20261118
+squareup==47.0.0.20261216
     # via -r requirements.in
 tblib==3.2.2
     # via -r requirements.in
@@ -582,7 +580,9 @@ typing-inspection==0.4.5
     #   pydantic
     #   pydantic-settings
 tzdata==2026.6
-    # via django-celery-beat
+    # via
+    #   django-celery-beat
+    #   python-dateutil
 tzlocal==5.4.5
     # via celery
 ua-parser==1.0.2
@@ -591,7 +591,7 @@ ua-parser==1.0.2
     #   user-agents
 ua-parser-builtins==202610
     # via ua-parser
-urllib3==2.8.0
+urllib3==2.8.1
     # via
     #   -r requirements.in
     #   botocore
@@ -600,7 +600,7 @@ urllib3==2.8.0
     #   requests
 user-agents==2.2.0
     # via -r requirements.in
-uvicorn[standard]==0.56.0
+uvicorn[standard]==0.58.0
     # via -r requirements.in
 uvloop==0.24.0
     # via uvicorn
@@ -627,7 +627,7 @@ websockets==17.4
     # via uvicorn
 xlrd==2.0.2
     # via markitdown
-xlsxwriter==3.3.6
+xlsxwriter==3.3.7
     # via python-pptx
 yarl==1.25.1
     # via aiohttp

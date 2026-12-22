@@ -6,7 +6,7 @@ import logging
 import time
 
 from django.conf import settings
-from django.http import HttpResponsePermanentRedirect
+from django.http import HttpResponseForbidden, HttpResponsePermanentRedirect
 from django.utils.cache import add_never_cache_headers
 
 from auctions.crawlers import is_crawler
@@ -91,6 +91,74 @@ class CrawlerSessionMiddleware:
         if session is not None and session.modified and is_crawler(request):
             session.modified = False
         return response
+
+
+class BlockedUserAgentMiddleware:
+    """Answer 403 to a ``BlockedUserAgent`` string when nobody is signed in.
+
+    Only a page or file being fetched (GET or HEAD) with no ``Authorization`` header: a webhook, a
+    form, an OAuth or API-key client and the MCP endpoints are never refused by it, so the owner's
+    own connector can always lift a block. After ``AuthenticationMiddleware``, because a member is
+    never turned away by a string someone else's scraper copied, and every sign-in page (the main
+    site's, and a club host's hand-off to it) stays open, linked from the 403, so a person caught
+    by it can get past. Before ``BlockerMiddleware``, so a scraper's 403s are not a member's blockers.
+    """
+
+    #: Sign-in, sign-up and password pages: allauth's at the root and a social sign-up's last step,
+    #: the club-site sign-in hand-off, and a club host's own ``/a/login/`` and ``/sso/``. No trailing
+    #: slash, because the slash is added by ``CommonMiddleware`` only after this has answered.
+    OPEN_PREFIXES = (
+        "/login",
+        "/signup",
+        "/password",
+        "/confirm-email",
+        "/google/",
+        "/apple/",
+        "/facebook/",
+        "/3rdparty/",
+        "/social/",
+        "/club-site/sign-in",
+        "/sso/",
+        "/a/login",
+        "/a/signup",
+        "/a/password",
+        # Token and key clients, which a stolen browser string must not cut off.
+        "/mcp",
+        "/o/",
+        "/.well-known/",
+        "/api/v1/",
+        "/api/mobile/",
+    )
+
+    def __init__(self, get_response):
+        self.get_response = get_response
+
+    def __call__(self, request):
+        if self.blocks(request):
+            sign_in = "/a/login/" if getattr(request, "club_site", None) else "/login/"
+            return HttpResponseForbidden(
+                f'<!DOCTYPE html><title>Forbidden</title><p><a href="{sign_in}">Sign in</a></p>',
+                content_type="text/html; charset=utf-8",
+            )
+        return self.get_response(request)
+
+    def blocks(self, request) -> bool:
+        from auctions.models import BlockedUserAgent
+
+        if request.method not in ("GET", "HEAD") or request.META.get("HTTP_AUTHORIZATION"):
+            return False
+        agent = request.META.get("HTTP_USER_AGENT", "").strip()
+        if not agent:
+            return False
+        club_sites_only = BlockedUserAgent.blocked().get(agent)
+        if club_sites_only is None:
+            return False
+        if club_sites_only and getattr(request, "club_site", None) is None:
+            return False
+        if request.path.startswith(self.OPEN_PREFIXES):
+            return False
+        user = getattr(request, "user", None)
+        return not (user and user.is_authenticated)
 
 
 class PrivatePageMiddleware:

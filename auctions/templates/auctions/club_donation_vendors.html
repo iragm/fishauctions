@@ -22,28 +22,7 @@ style_reference.md.{% endcomment %}
 <div class="help-note">
   <i class="bi bi-lightbulb-fill"></i>
   <div>
-    {% if has_agent %}
-    You don't need this page: just ask your assistant to send your donation emails and keep this list up to date.
-    {% else %}
-    Want an assistant to write and send these from your own email? <a href="{% url 'user_api_keys' %}">Connect an AI assistant</a>.
-    {% endif %}
-  </div>
-</div>
-
-{% comment %}Collapsed, not hidden: what surprises people about this feature, read once.{% endcomment %}
-<p class="mb-2">
-  <button class="btn btn-sm btn-primary" type="button" data-bs-toggle="collapse"
-          data-bs-target="#donation-tracking-help" aria-expanded="false" aria-controls="donation-tracking-help">
-    <i class="bi bi-info-circle me-1"></i> How donation tracking works
-  </button>
-</p>
-<div class="collapse mb-3" id="donation-tracking-help">
-  <div class="card card-body py-2">
-    <ul class="mb-0 ps-3">
-      <li>This list is a spreadsheet: add vendors one at a time or import a CSV, and edit anything in it.</li>
-      <li>This site sends no donation email. Copy a vendor's address and write from your own email.</li>
-      <li>With an assistant connected to your email, it sends from your own mailbox and records each message here.</li>
-    </ul>
+    Use your AI assistant to {% if has_agent %}connect this site (done){% else %}<a href="{% url 'user_api_keys' %}">connect this site</a>{% endif %} and your email, then ask it to "find new vendors", "update the vendor list" or "contact any vendors due for a follow-up"; it keeps this list up to date.
   </div>
 </div>
 {% endblock %}

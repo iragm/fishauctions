@@ -4,14 +4,58 @@ on:
   pull_request:
     branches: [master]
 
+# A newer push to a work branch or PR cancels the run it supersedes. Each master and staging run is
+# its own group, so no commit there is ever cancelled or replaced while queued.
+concurrency:
+  group: ${{ (github.ref == 'refs/heads/master' || github.ref == 'refs/heads/staging') && github.run_id || format('{0}-{1}-{2}', github.workflow, github.event_name, github.ref) }}
+  cancel-in-progress: true
+
 # One tag for the app image, built once per job with a layer cache and then used by compose
 # without building again -- docker-compose.yaml reads it as APP_IMAGE.
 env:
   APP_IMAGE: fishauctions-app:ci
 
 jobs:
+  already-tested:
+    # The rolling staging->master PR's head commit is also tested by its push to staging. When
+    # merging it into master would give exactly staging's tree (master holds nothing staging lacks
+    # but merge commits), this waits for that push run and skips the PR's test jobs only if it
+    # passed. A red, missing or unfinished push run, or any doubt, runs the tests here as usual.
+    if: github.event_name == 'pull_request' && github.head_ref == 'staging' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      skip: ${{ steps.check.outputs.skip }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+      - id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          merged=$(git merge-tree --write-tree "$BASE" HEAD) || exit 0
+          [ "$merged" = "$(git rev-parse 'HEAD^{tree}')" ] || exit 0
+          for i in {1..80}; do
+            run=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/test.yml/runs?head_sha=$HEAD_SHA&event=push&branch=staging&per_page=1" \
+              --jq '.workflow_runs[0] | "\(.status) \(.conclusion)"') || exit 0
+            case "$run" in
+              "completed success") echo "skip=true" >> "$GITHUB_OUTPUT"; exit 0 ;;
+              completed*|""|"null null") echo "Push run: ${run:-none}; testing here"; exit 0 ;;
+            esac
+            sleep 30
+          done
+
   lint:
     name: Lint (ruff via pre-commit)
+    needs: already-tested
+    if: ${{ !cancelled() && needs.already-tested.outputs.skip != 'true' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -20,6 +64,8 @@ jobs:
 
   django-tests:
     name: Django tests
+    needs: already-tested
+    if: ${{ !cancelled() && needs.already-tested.outputs.skip != 'true' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -76,6 +122,8 @@ jobs:
 
   selenium-tests:
     name: Selenium browser tests
+    needs: already-tested
+    if: ${{ !cancelled() && needs.already-tested.outputs.skip != 'true' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -122,14 +170,20 @@ jobs:
           echo "Waiting for services to initialize..."
           sleep 10
       - name: Wait for services to be ready
+        # The web container is healthy once its entrypoint has migrated, collected statics and
+        # started serving (its compose healthcheck), which is what the tests need.
         run: |
-          echo "Waiting for services to start..."
-          for i in {1..24}; do
-            if docker exec django python3 -c "import django; django.setup()" 2>/dev/null; then
+          for i in {1..60}; do
+            STATUS=$(docker inspect --format='{{.State.Health.Status}}' django 2>/dev/null || echo "not_found")
+            if [ "$STATUS" = "healthy" ]; then
               echo "Django service is ready"
               break
             fi
-            echo "Waiting for Django... ($i/24)"
+            if [ "$i" = 60 ]; then
+              echo "::warning::Django never became healthy (last status: $STATUS); running the tests anyway"
+              docker compose logs --tail 50 web || true
+            fi
+            echo "Django status: $STATUS ($i/60)"
             sleep 5
           done
           for i in {1..12}; do

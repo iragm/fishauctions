@@ -291,8 +291,9 @@ class ClubDetailView(ClubViewMixin, TemplateView):
             context["club_contact_email"] = self.club.contact_sender_email if has_club_contact else None
         else:
             # No SES: rely on the plain contact_email address field.
-            has_club_contact = bool(self.club.contact_email)
-            context["club_contact_email"] = self.club.contact_email or None
+            shown = self.club.contact_email_for(self.request.user)
+            has_club_contact = bool(shown)
+            context["club_contact_email"] = shown
         context["has_club_contact"] = has_club_contact
         return context
 

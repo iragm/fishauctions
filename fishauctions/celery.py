@@ -121,6 +121,12 @@ app.conf.beat_schedule = {
         "task": "auctions.tasks.backup_database",
         "schedule": crontab(day_of_week=0, hour=3, minute=30),
     },
+    # Where the MCP tools let agents down this week (auctions/mcp/problems.py), Mondays at 5:30 AM,
+    # before the weekly blocker review reads tool_problems.
+    "mcp_tool_problems": {
+        "task": "auctions.tasks.mcp_tool_problems",
+        "schedule": crontab(day_of_week=1, hour=5, minute=30),
+    },
     # CARES species from aquaristspecies.net (auctions/cares.py), Saturdays at 4:20 AM.
     "sync_cares_species": {
         "task": "auctions.tasks.sync_cares_species",
@@ -156,6 +162,11 @@ app.conf.beat_schedule = {
     "feature_emails": {
         "task": "auctions.tasks.feature_emails",
         "schedule": crontab(hour=10, minute=10),  # CELERY_TIMEZONE is Eastern
+    },
+    # Speaker directory and library emails, once per person; off unless SPEAKER_LIBRARY_EMAILS
+    "speaker_library_emails": {
+        "task": "auctions.tasks.speaker_library_emails",
+        "schedule": crontab(hour=10, minute=25),
     },
     # Once per club: monthly auctions after a big one, then the club tools (auctions/club_emails.py)
     "club_emails": {

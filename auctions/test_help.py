@@ -639,7 +639,59 @@ class HelpStatsTests(StandardTestCase):
         self.assertEqual(facts["people_this_year"], 4)
         # Every club's typed-in emails, once each: not the blank one, nor the auction with no club.
         self.assertEqual(facts["people_ever"], before + 4)
+        # The typed email sold at two clubs' auctions: one person in four.
+        self.assertEqual(facts["two_clubs"], 25)
+        self.assertGreaterEqual(facts["lots_sold_ever"], 5)
+        # Fewer than three clubs keep their list here, so no size and no estimate.
+        self.assertNotIn("club_size", facts)
         self.assertNotIn("club_share", _club_reach(min_clubs=6))
+
+    def test_club_size_averages_member_lists_and_copied_auctions(self):
+        from auctions.help_stats import _club_size
+        from auctions.models import ClubMember
+
+        def club_with(name, members=0, copied=0):
+            club = Club.objects.create(name=name)
+            if members:
+                Auction.objects.create(
+                    created_by=self.user,
+                    title=f"{name} managed",
+                    club=club,
+                    manage_users_through_club="all",
+                    date_start=timezone.now(),
+                )
+                for number in range(members):
+                    ClubMember.objects.create(club=club, name=f"Member {number}")
+            if copied:
+                Auction.objects.create(
+                    created_by=self.user,
+                    title=f"{name} old",
+                    club=club,
+                    copy_users_when_copying_this_auction=True,
+                    date_start=timezone.now() - datetime.timedelta(days=60),
+                )
+                latest = Auction.objects.create(
+                    created_by=self.user,
+                    title=f"{name} new",
+                    club=club,
+                    copy_users_when_copying_this_auction=True,
+                    date_start=timezone.now(),
+                )
+                location = PickupLocation.objects.create(name="hall", auction=latest, pickup_time=timezone.now())
+                for number in range(copied):
+                    AuctionTOS.objects.create(
+                        auction=latest,
+                        pickup_location=location,
+                        name=f"Person {number}",
+                        bidder_number=str(900 + number),
+                    )
+            return club.pk
+
+        sized = [club_with("Roster", members=10), club_with("Copier", copied=4), club_with("Both", members=7, copied=2)]
+        plain = club_with("Neither")
+        # Roster 10, Copier's latest auction 4, Both counts its member list (7), not its copies.
+        self.assertEqual(_club_size([*sized, plain]), 7)
+        self.assertIsNone(_club_size(sized[:2]))
 
     @override_settings(WEBSITE_FOCUS="fish")
     def test_the_hobby_guide_quotes_the_counts_and_reads_without_them(self):
@@ -650,15 +702,23 @@ class HelpStatsTests(StandardTestCase):
             "club_directory": 178,
             "clubs_this_year": 31,
             "people_ever": 6500,
+            "club_size": 130,
+            "two_clubs": 9,
+            "club_people": 21200,
+            "people_share": 31,
+            "lots_sold_ever": 61000,
         }
         with patch("auctions.help_stats.site_stats", return_value=counted):
             response = self.client.get(guide.url)
-        self.assertContains(response, "48</strong> of the 178 freshwater fish clubs")
-        self.assertContains(response, "about 43% as many as belong to every US fish club")
+        self.assertContains(response, "178</strong> clubs in our")
+        self.assertContains(response, "the average size is <strong>130</strong>")
+        self.assertContains(response, "21,200</strong> people belong to a fish club")
+        self.assertContains(response, "31% as many as belong to a fish club")
+        self.assertContains(response, 'href="#source-1"')
         with patch("auctions.help_stats.site_stats", return_value={}):
             response = self.client.get(guide.url)
-        self.assertContains(response, "About 11 million American households keep fish.")
-        self.assertNotContains(response, "freshwater fish clubs we know of")
+        self.assertContains(response, "American households keep fish")
+        self.assertNotContains(response, "average size")
 
     def test_watchers_are_people_in_promoted_online_auctions(self):
         from auctions.help_stats import _watchers

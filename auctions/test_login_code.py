@@ -10,6 +10,7 @@ from django.urls import reverse
 from django.utils import timezone
 
 from auctions.models import AuctionTOS, Invoice, UserData
+from auctions.test_fish_usernames import FISH_USERNAME_RE
 from auctions.test_signup_links import _OpenAuctionMixin
 from auctions.tests import StandardTestCase
 
@@ -429,7 +430,7 @@ class LoginCodeTests(StandardTestCase):
         tos.refresh_from_db()
         self.assertEqual(tos.user, user)
         self.assertEqual((user.first_name, user.last_name), ("Pat", "Example"))
-        self.assertTrue(user.username.startswith("member"))
+        self.assertRegex(user.username, FISH_USERNAME_RE)
 
     def test_an_unverified_extra_address_belongs_to_nobody(self):
         other = self.make_user("mine@example.com")

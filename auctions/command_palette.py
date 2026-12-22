@@ -52,15 +52,50 @@ def _rhyming_name_q(value, name_field="name"):
     return rhyming_name_q(value, name_field=name_field)
 
 
-def _last_auction(user):
+def _last_auction(user, pinned: bool = False):
+    """The last auction used; with *pinned*, what ``set_my_auction`` pinned first, while it holds.
+
+    Only the assistant's resolution passes *pinned*: the palette's own shortcuts follow what was browsed.
+    """
+    held = _pinned_auction(user) if pinned else None
+    if held:
+        return held
     try:
         return user.userdata.last_auction_used
     except AttributeError:
         return None
 
 
-def _last_auction_active(user):
-    """The user's most recent auction, unless ``pretty_much_over``. The invoice shortcut doesn't use this."""
+#: How long ``set_my_auction`` holds. Long enough to settle a finished auction's invoices; short enough
+#: that next season's "add a lot" doesn't land in last season's auction.
+PIN_DAYS = 30
+
+
+def _pinned_auction(user):
+    """The auction ``set_my_auction`` named, for :data:`PIN_DAYS`, over or not.
+
+    It used to give way once ``pretty_much_over``, so "work on December's auction" while January's was
+    running held for exactly one call -- settling a finished auction is most of why anyone sets one.
+    """
+    try:
+        userdata = user.userdata
+    except AttributeError:
+        return None
+    pinned_on = userdata.pinned_auction_on
+    if not userdata.pinned_auction_id or not pinned_on:
+        return None
+    if pinned_on < timezone.now() - timedelta(days=PIN_DAYS):
+        return None
+    auction = userdata.pinned_auction
+    return None if auction is None or auction.is_deleted else auction
+
+
+def _last_auction_active(user, pinned: bool = False):
+    """The user's most recent auction, unless ``pretty_much_over``; a pinned one even then. The invoice
+    shortcut doesn't use this."""
+    held = _pinned_auction(user) if pinned else None
+    if held:
+        return held
     auction = _last_auction(user)
     if auction and auction.pretty_much_over:
         return None

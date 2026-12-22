@@ -299,6 +299,30 @@ def _closest_auctions(user, hint: str) -> str:
     return f" {label}: " + "; ".join(f"{title} (slug: {slug})" for title, slug in chosen) + "."
 
 
+def _not_an_auction_but_an_event(user, hint: str) -> str:
+    """`` “X” is an event on Club's calendar, not an auction...`` when *hint* is a club event's title, else "".
+
+    Agents passed talks and parties from ``list_club_events`` to ``describe_auction`` as auction names
+    and got "couldn't find an auction" with unrelated closest matches. Only their own clubs' calendars.
+    """
+    from .models import ClubEvent
+
+    wanted = re.sub(r"[_-]+", " ", hint or "").strip()
+    if not _worth_matching_loosely(wanted) or not getattr(user, "is_authenticated", False):
+        return ""
+    # Their own clubs' calendars, the ones list_club_events would have shown them, and the exact title.
+    clubs = ClubMember.objects.filter(user=user, is_deleted=False).values("club_id")
+    event = (
+        ClubEvent.objects.filter(club__in=clubs, club__active=True, title__iexact=wanted).select_related("club").first()
+    )
+    if event is None or event.source == ClubEvent.SOURCE_AUCTION:
+        return ""
+    return (
+        f" {untrusted_short(event.title)} is an event on {event.club.name}'s calendar, not an auction: "
+        "list_club_events describes it."
+    )
+
+
 def resolve_auction(user, hint: str = "", page: dict[str, Any] | None = None, ignore_current: bool = False):
     """Find the auction the user means. Returns ``(auction, problem)``.
 
@@ -307,7 +331,9 @@ def resolve_auction(user, hint: str = "", page: dict[str, Any] | None = None, ig
     ``pretty_much_over``, then what's running (several is a question), then ``last_auction_used``
     without the guard (invoices and labels outlive the auction).
 
-    ``last_auction_used`` must come before ``live_auctions``: the window can exclude the user's own
+    ``set_my_auction``'s pin (:func:`command_palette._pinned_auction`) comes before the pointer: the pointer
+    moves whenever any page or call names another auction, and an auction that's over was skipped, so
+    "set" used to last one call. ``last_auction_used`` must come before ``live_auctions``: the window can exclude the user's own
     auction, which once made ``set_my_auction`` say "ok" and the next lot land elsewhere. It is
     re-scoped through ``joined`` since the pointer outlives the relationship. ``ignore_current`` is for
     ``set_my_auction`` rewriting the pointer.
@@ -320,8 +346,12 @@ def resolve_auction(user, hint: str = "", page: dict[str, Any] | None = None, ig
             match = _auction_matching(command_palette._visible_auctions(user).filter(promote_this_auction=True), hint)
         if not match:
             return None, (
-                f"I couldn't find an auction called “{hint}”. It has to be one you run, one "
-                "you've joined, or one that's listed publicly." + _closest_auctions(user, hint)
+                f"I couldn't find an auction called “{hint}”."
+                + (
+                    _not_an_auction_but_an_event(user, hint)
+                    or " It has to be one you run, one you've joined, or one that's listed publicly."
+                )
+                + _closest_auctions(user, hint)
             )
         return match, None
     # The page they're on beats everything else.
@@ -336,9 +366,9 @@ def resolve_auction(user, hint: str = "", page: dict[str, Any] | None = None, ig
             f"You haven't joined {title} yet, so I can't do that there. "
             "Open its page to join, or tell me which auction you meant."
         )
-    # Their working auction, minus ones pretty much over.
     if not ignore_current:
-        current = joined.filter(pk=getattr(command_palette._last_auction_active(user), "pk", None)).first()
+        # Their working auction (what set_my_auction pinned, else the last used), minus ones pretty much over.
+        current = joined.filter(pk=getattr(command_palette._last_auction_active(user, pinned=True), "pk", None)).first()
         if current:
             return current, None
     live = live_auctions(user)
@@ -354,7 +384,7 @@ def resolve_auction(user, hint: str = "", page: dict[str, Any] | None = None, ig
             ],
         )
     # Nothing running or current: the pointer again, unguarded.
-    auction = joined.filter(pk=getattr(command_palette._last_auction(user), "pk", None)).first()
+    auction = joined.filter(pk=getattr(command_palette._last_auction(user, pinned=True), "pk", None)).first()
     if not auction:
         return None, (
             "I don't know which auction you mean, and you haven't got one running. Tell me the "
@@ -1789,6 +1819,33 @@ def _update_through_the_club(request, auction, member, changes: dict[str, Any]) 
     return None
 
 
+def _saved_form(name: str, value: Any) -> Any:
+    """A participant field as compared after saving: phones by their digits, text without case or edges."""
+    if isinstance(value, bool):
+        return value
+    text = "" if value is None else str(value).strip()
+    if name == "phone_number":
+        return re.sub(r"\D", "", text)
+    return text.lower()
+
+
+def _person_changes_not_saved(tos, changes: dict[str, Any], form) -> list[str]:
+    """The spoken names of the changes *tos*, re-read after saving, doesn't hold. The form's cleaned value
+    is what was asked for, except a disabled (club-owned) field, whose cleaned value is the old one.
+    """
+    labels = dict(_PERSON_FIELDS)
+    missing = []
+    for name, asked in changes.items():
+        if name not in labels:
+            continue
+        field = form.fields.get(name)
+        if field is not None and not field.disabled and name in form.cleaned_data:
+            asked = form.cleaned_data[name]
+        if _saved_form(name, getattr(tos, name, None)) != _saved_form(name, asked):
+            missing.append(labels[name])
+    return missing
+
+
 def update_person(request, params: dict[str, Any]) -> dict[str, Any]:
     """Change a participant's details (admins / club staff), through ``CreateEditAuctionTOS``. In a
     club-managed auction the change goes through :func:`_update_through_the_club` and back onto the row.
@@ -1877,11 +1934,23 @@ def update_person(request, params: dict[str, Any]) -> dict[str, Any]:
         user=user,
     )
     # Report what's saved, not what was asked for.
+    tos.refresh_from_db()
     if "bidder_number" in changes and tos.bidder_number == "ERROR":
         # "ERROR" is the model's no-number placeholder; never report it as a number.
         return _error(
             f"{tos.name}'s other details were saved, but {auction.title} could not give them a bidder "
             "number — every number it tried is already in use. Set one by hand on their details page."
+        )
+    not_saved = _person_changes_not_saved(tos, changes, form)
+    if not_saved:
+        # Once this said "Set Bob's bidder number to 12" while the number stayed 5; an agent believed it.
+        saved = [label for key, label in _PERSON_FIELDS if key in changes and label not in not_saved]
+        return _error(
+            f"{tos.name}'s {' and '.join(not_saved)} did not change"
+            + (f" (it is still {tos.bidder_number})" if "bidder number" in not_saved else "")
+            + (f"; their {', '.join(saved)} did." if saved else ".")
+            + " Change it on their details page: "
+            + _edit_person_url(auction, tos)
         )
     told = ", ".join(_change_phrase(label, getattr(tos, key)) for key, label in _PERSON_FIELDS if key in changes)
     undo_params: dict[str, Any] = {
@@ -2227,7 +2296,8 @@ def user_context(user, page: dict[str, Any] | None = None) -> dict[str, Any]:
     """The compact context block sent with every assist request: user, palette club, auctions and role,
     memberships, and the current page (with :func:`_auction_facts` for an auction page).
     """
-    auction = command_palette._last_auction(user)
+    pinned = command_palette._pinned_auction(user)
+    auction = command_palette._last_auction(user, pinned=True)
     club = command_palette._palette_club(user)
     memberships = []
     for member in ClubMember.objects.filter(user=user, is_deleted=False).select_related("club")[:10]:
@@ -2274,7 +2344,7 @@ def user_context(user, page: dict[str, Any] | None = None) -> dict[str, Any]:
     if auction:
         tos = _own_tos(user, auction)
         # A pointer; facts live on the auction rows.
-        over = bool(auction.pretty_much_over)
+        over = bool(auction.pretty_much_over) and not pinned
         data["last_auction"] = {
             "title": auction.title,
             "slug": auction.slug,
@@ -2282,8 +2352,9 @@ def user_context(user, page: dict[str, Any] | None = None) -> dict[str, Any]:
             "is_admin": _is_auction_admin(user, auction),
             "joined": bool(tos),
             "bidder_number": tos.bidder_number if tos else None,
-            "over": over,
-            # Live: what tools act on by default. Over: just the last thing touched.
+            "over": bool(auction.pretty_much_over),
+            "set_with_set_my_auction": bool(pinned),
+            # Live or pinned: what tools act on by default. Over: just the last thing touched.
             "note": (
                 (
                     "This one is over. It is only the last auction they used, so it is no longer "
@@ -3016,18 +3087,22 @@ def set_my_auction(request, params: dict[str, Any]) -> dict[str, Any]:
     """Make one auction the default when none is named. "Work on the spring auction."
 
     Resolved through ``_auction_or_problem``, so only an auction they created, joined or run. With no
-    name it means whatever is running, resolved with ``ignore_current``. Writes ``last_auction_used``.
+    name it means whatever is running, resolved with ``ignore_current``. Writes ``last_auction_used`` and
+    the pin :func:`resolve_auction` reads first, which nothing else moves.
     """
     userdata = getattr(request.user, "userdata", None)
     if userdata is None:
         return _error("I couldn't find your account settings.")
-    was = command_palette._last_auction(request.user)
+    was = command_palette._last_auction(request.user, pinned=True)
     # Pass aliases on, or a caller saying ``name`` gets "whatever is running".
     named = dict(params)
     named["auction"] = _str(params, "auction") or _str(params, "name") or _str(params, "slug") or _str(params, "query")
     auction, problem = _auction_or_problem(request, named, ignore_current=True)
     if problem:
         return problem
+    userdata.pinned_auction = auction
+    userdata.pinned_auction_on = timezone.now()
+    userdata.save(update_fields=["pinned_auction", "pinned_auction_on"])
     if was and was.pk == auction.pk:
         return _ok(
             f"{auction.title} was already the auction I'll use when you don't say which one.",
@@ -3530,47 +3605,83 @@ def go_to_page(request, params: dict[str, Any]) -> dict[str, Any]:
 # --- lookups over lots and pages ---------------------------------------------
 
 
-def _lots_matching(lots, query: str) -> list:
-    """The lots in ``lots`` meant by ``query``: a number first, then a name, never both.
+#: "12", "lot 12", "Lot #12", "no. 12", "#101-3": the number someone means, said the ways agents say it.
+#: Only "12" used to count, so "lot 12" was searched for as a name.
+_SPOKEN_LOT_NUMBER = re.compile(r"^(?:lot\s*)?(?:(?:no\.?|number|num\.?)\s*)?#?\s*(\d+(?:-\d+)?)\.?$", re.IGNORECASE)
 
-    The number is ``lot_number_display``: ``custom_lot_number`` in seller-dash auctions,
-    ``lot_number_int`` elsewhere. Only the former was once searched, so standard auctions couldn't find
-    lots by number.
+
+def _spoken_lot_number(query: str) -> str | None:
+    """The lot number in *query* when that is all it says, else ``None``."""
+    match = _SPOKEN_LOT_NUMBER.match((query or "").strip())
+    return match.group(1) if match else None
+
+
+def _lots_by_number(lots, number: str) -> list:
+    """The lots in ``lots`` whose ``lot_number_display`` is *number*: ``custom_lot_number`` in seller-dash
+    auctions, ``lot_number_int`` elsewhere (and for a seller-dash lot with no custom number, which shows it).
     """
-    number = (query or "").strip()
     number_q = Q(auction__use_seller_dash_lot_numbering=True, custom_lot_number__iexact=number)
     if number.isdigit():
         # lot_number_int is 32-bit; a huge number is a miss, not a DataError.
         value = int(number)
         if -(2**31) < value < 2**31:
-            number_q |= Q(lot_number_int=value)
-    by_number = list(lots.filter(number_q).select_related("auction")[: AMBIGUOUS_LIMIT + 1])
-    if by_number:
-        return by_number
-    if number.isdigit():
-        # A lot number that isn't there (deleted, say) is a miss, not "OptiMax 1150" and "PR11509";
-        # only a name with the number as a word of its own ("150 gallon tank") is worth offering.
-        name_q = Q(lot_name__iregex=rf"\b{number}\b")
+            shown = (
+                Q(auction__isnull=True)
+                | Q(auction__use_seller_dash_lot_numbering=False)
+                | Q(custom_lot_number__isnull=True)
+                | Q(custom_lot_number="")
+            )
+            number_q |= Q(lot_number_int=value) & shown
+    return list(lots.filter(number_q).select_related("auction")[: AMBIGUOUS_LIMIT + 1])
+
+
+def _lots_by_name(lots, query: str, number: str | None) -> list:
+    """The lots in ``lots`` named by *query*. For a number, only names with it as a word of its own: a lot
+    number that isn't there (deleted, say) is a miss, not "OptiMax 1150" and "PR11509"."""
+    if number:
+        name_q = Q(lot_name__iregex=rf"\b{re.escape(number)}\b")
     else:
         name_q = Q(lot_name__icontains=query)
     return list(lots.filter(name_q).select_related("auction")[: AMBIGUOUS_LIMIT + 1])
 
 
-def _lots_matching_here_first(request, lots, query: str):
-    """``(matches, auction_or_None)`` with no auction named: search the auction ``resolve_auction`` picks
-    first (lot numbers repeat across auctions), widening to everything if it has nothing.
+def _lots_matching(lots, query: str) -> list:
+    """The lots in ``lots`` meant by ``query``: a number first, then a name, never both."""
+    number = _spoken_lot_number(query)
+    return (_lots_by_number(lots, number) if number else []) or _lots_by_name(lots, query, number)
+
+
+def _find_lots(request, lots, query: str, auction=None):
+    """``(matches, where, matched_by, current)`` for *query*; ``where`` is None when it had to look past
+    ``current``, the auction they're working on.
+
+    In the auction named, else the one :func:`resolve_auction` picks and then everything this person can
+    see. A number is looked for as a number in every one of those before any name is tried: "12" once
+    found "12 inch pleco" in the default auction while lot 12 sat in the auction they meant.
     """
-    current, _problem = resolve_auction(request.user, "", _page(request))
-    if current:
-        matches = _lots_matching(lots.filter(auction=current), query)
+    current = None
+    if auction:
+        scopes = [(lots.filter(auction=auction), auction)]
+    else:
+        current, _problem = resolve_auction(request.user, "", _page(request))
+        scopes = [(lots.filter(auction=current), current)] if current else []
+        scopes.append((lots, None))
+    number = _spoken_lot_number(query)
+    if number:
+        for scope, where in scopes:
+            matches = _lots_by_number(scope, number)
+            if matches:
+                return matches, where, "number", current
+    for scope, where in scopes:
+        matches = _lots_by_name(scope, query, number)
         if matches:
-            return matches, current
-    return _lots_matching(lots, query), None
+            return matches, where, "name", current
+    return [], scopes[0][1], None, current
 
 
 def find_lot(request, params: dict[str, Any]) -> dict[str, Any]:
-    """Look a lot up by number or name within the user's auctions (:func:`_lots_matching`,
-    :func:`_lots_matching_here_first`).
+    """Look a lot up by number or name within the user's auctions (:func:`_find_lots`). ``matched_by``
+    says which, so a name that happens to contain the number is never taken for the lot.
     """
     user = request.user
     query = _str(params, "lot") or _str(params, "query") or _str(params, "name")
@@ -3585,19 +3696,31 @@ def find_lot(request, params: dict[str, Any]) -> dict[str, Any]:
     lots = Lot.objects.filter(is_deleted=False)
     if not user.is_superuser:
         lots = lots.filter(Q(user=user) | Q(auction__in=command_palette._joined_auctions(user)))
-    if auction:
-        matches = _lots_matching(lots.filter(auction=auction), query)
-        where = auction
-    else:
-        matches, where = _lots_matching_here_first(request, lots, query)
+    matches, where, matched_by, current = _find_lots(request, lots, query, auction)
+    number = _spoken_lot_number(query)
+    # Numbers repeat in every auction; a name someone gave a lot is theirs, and widening for it is old.
+    elsewhere = bool(matches) and where is None and current is not None and matched_by == "number"
     if not matches:
+        missing = f"No lot numbered {number}" if number else f"No lot matching “{query}”"
         return {
             "found": False,
             "lots": [],
-            "summary": (f"No lot matching “{query}” in {where.title}." if where else f"No lot matching “{query}”."),
+            "summary": f"{missing} in {where.title}." if where else f"{missing}.",
         }
+    place = f" in {where.title}" if where else " across the auctions you're in"
+    if matched_by == "name" and number:
+        summary = (
+            f"No lot numbered {number}{place}. {len(matches)} lot(s) have “{number}” in their name; "
+            "none of them is lot " + number + "."
+        )
+    else:
+        summary = f"{len(matches)} lot(s) matching “{query}”{place}."
+    if elsewhere:
+        summary = f"None in {current.title}, the auction you're working on. " + summary
     return {
         "found": True,
+        "matched_by": matched_by,
+        **({"not_in_the_auction_you_are_working_on": current.title} if elsewhere else {}),
         "lots": [
             {
                 "lot_id": lot.pk,
@@ -3605,16 +3728,14 @@ def find_lot(request, params: dict[str, Any]) -> dict[str, Any]:
                 # Fenced: somebody else's text.
                 "name": untrusted_short(lot.lot_name),
                 "auction": lot.auction.title if lot.auction else None,
+                "auction_slug": lot.auction.slug if lot.auction else None,
                 "sold": bool(lot.winner or lot.auctiontos_winner),
                 "price": str(lot.winning_price) if lot.winning_price else None,
                 "url": lot.lot_link,
             }
             for lot in matches[:AMBIGUOUS_LIMIT]
         ],
-        "summary": (
-            f"{len(matches)} lot(s) matching “{query}”"
-            + (f" in {where.title}." if where else " across the auctions you're in.")
-        ),
+        "summary": summary,
     }
 
 
@@ -3726,7 +3847,11 @@ def _resolve_described_auction(request, hint: str):
     if hint:
         match = _auction_matching(visible, hint)
         if not match:
-            return None, f"I couldn't find an auction called “{hint}”." + _closest_auctions(user, hint)
+            return None, (
+                f"I couldn't find an auction called “{hint}”."
+                + _not_an_auction_but_an_event(user, hint)
+                + _closest_auctions(user, hint)
+            )
         return match, None
     named = auction_named_in(user, _query(request))
     if named is not None:
@@ -3739,7 +3864,7 @@ def _resolve_described_auction(request, hint: str):
         if current:
             return current, None
     # Working auction, then running, then a question.
-    current = visible.filter(pk=getattr(command_palette._last_auction_active(user), "pk", None)).first()
+    current = visible.filter(pk=getattr(command_palette._last_auction_active(user, pinned=True), "pk", None)).first()
     if current:
         return current, None
     live = live_auctions(user)
@@ -3754,7 +3879,7 @@ def _resolve_described_auction(request, hint: str):
             ],
         )
     # Re-scoped: the pointer outlives the relationship.
-    auction = visible.filter(pk=getattr(command_palette._last_auction(user), "pk", None)).first()
+    auction = visible.filter(pk=getattr(command_palette._last_auction(user, pinned=True), "pk", None)).first()
     if not auction:
         return None, (
             "I don't know which auction you mean, and you haven't got one running. Tell me the "
@@ -3852,7 +3977,7 @@ def describe_club(request, params: dict[str, Any]) -> dict[str, Any]:
         "name": club.name,
         "abbreviation": club.abbreviation,
         "description": untrusted(plain_text(club.description, limit=DESCRIPTION_LIMIT)),
-        "contact_email": club.contact_email,
+        "contact_email": club.contact_email_for(user),
         "membership_enabled": club.enable_membership,
         "annual_membership_fee": club.membership_annual_fee,
         "your_membership_expires": membership.membership_expiration_date if membership else None,
@@ -3895,7 +4020,7 @@ def describe_club(request, params: dict[str, Any]) -> dict[str, Any]:
             else ""
         ),
         ("You're a member." if membership else ("You're not a member." if club.enable_membership else "")),
-        f"Contact: {club.contact_email}." if club.contact_email else "",
+        f"Contact: {data['contact_email']}." if data["contact_email"] else "",
     )
     return {"found": True, "summary": summary, "club": data, **_about(club=club)}
 
@@ -6181,11 +6306,37 @@ def _resolve_lot(request, params):
             return lot, None
         return None, _need("Which lot? Give me a lot number or its name.")
     found = find_lot(request, params)
-    if "error" in found:
+    if "error" in found or "more_info_needed" in found:
         return None, found
     if not found.get("found"):
-        return None, _error(f"I couldn't find a lot called “{hint}”.")
+        return None, _error(found.get("summary") or f"I couldn't find a lot called “{hint}”.")
     matches = found["lots"]
+    if found.get("matched_by") == "name" and _spoken_lot_number(hint):
+        # A number that only turned up in names is not that lot; ask, never act on one of them.
+        return None, _need(
+            found["summary"] + " Which lot did you mean?",
+            [
+                {
+                    "label": f"{lot['name']} (lot {lot['lot_number']} in {lot['auction']})",
+                    "value": lot["lot_number"],
+                    "params": {"lot": str(lot["lot_number"]), "auction": lot["auction_slug"]},
+                }
+                for lot in matches
+            ],
+        )
+    if found.get("not_in_the_auction_you_are_working_on") and not _str(params, "auction"):
+        # Found only in another auction: say which, never act there unasked.
+        return None, _need(
+            found["summary"] + " Which lot did you mean?",
+            [
+                {
+                    "label": f"{lot['name']} (lot {lot['lot_number']} in {lot['auction']})",
+                    "value": lot["lot_number"],
+                    "params": {"lot": str(lot["lot_number"]), "auction": lot["auction_slug"]},
+                }
+                for lot in matches
+            ],
+        )
     if len(matches) > 1:
         spans_auctions = len({lot["auction"] for lot in matches}) > 1
         question = f"There's more than one lot matching “{hint}”. Which one?"
@@ -6201,6 +6352,8 @@ def _resolve_lot(request, params):
                         else f"{lot['name']} (lot {lot['lot_number']})"
                     ),
                     "value": lot["lot_number"],
+                    # Exactly this lot, whichever auction it is in.
+                    "params": {"lot": str(lot["lot_number"]), "auction": lot["auction_slug"]},
                 }
                 for lot in matches
             ],
@@ -11934,7 +12087,10 @@ def request_feature(request, params: dict[str, Any]) -> dict[str, Any]:
     from .models import AssistantSkillRequest
 
     user = request.user
-    skill = _str(params, "skill") or _str(params, "command") or _str(params, "name")
+    broken = _str(params, "broken_tool")[:60]
+    skill = (
+        _str(params, "skill") or _str(params, "command") or _str(params, "name") or (f"Fix {broken}" if broken else "")
+    )
     if not skill:
         return _need("What should the tool be called? Something short, like “refund an invoice”.")
     reason = _str(params, "reason") or _str(params, "why") or _str(params, "description")
@@ -11944,6 +12100,10 @@ def request_feature(request, params: dict[str, Any]) -> dict[str, Any]:
             "is the whole value of the request — the name on its own does not say what it is for."
         )
     existing = AssistantSkillRequest.objects.filter(user=user, skill=skill[:100]).first()
+    if broken and existing and existing.status != AssistantSkillRequest.STATUS_NEW:
+        # A tool that broke again after its fix is a new report, never "already built".
+        skill = f"{skill[:80]} again, {timezone.localdate():%Y-%m-%d}"
+        existing = AssistantSkillRequest.objects.filter(user=user, skill=skill[:100]).first()
     if existing and existing.status != AssistantSkillRequest.STATUS_NEW:
         # Once the owner has decided, the words they decided on stay put: a planned request is what
         # gets built, so editing it afterwards would be a way to change what gets built.
@@ -11956,7 +12116,8 @@ def request_feature(request, params: dict[str, Any]) -> dict[str, Any]:
         user=user,
         skill=skill[:100],
         defaults={
-            "params": _str(params, "params")[:2000],
+            # problems.BROKEN_TOOL_PREFIX: tool_problems lists these by it.
+            "params": ((f"broken_tool: {broken}\n" if broken else "") + _str(params, "params"))[:2000],
             "reason": reason[:2000],
             # From the credential, not the body.
             "surface": (getattr(request, "assistant_surface", "") or "")[:100],
@@ -13309,10 +13470,16 @@ register(
             "to request a missing website feature, assistant tool or club API endpoint. Saves "
             "the request; it does not perform the missing operation. Describe what the user "
             "wanted and the limitation encountered. my_requests shows its status. For a "
-            "supported action, use that action's tool instead."
+            "supported action, use that action's tool instead. Also for a tool that misbehaved: "
+            "it said it did something it didn't, found the wrong thing, or had to be worked around "
+            "-- name it in broken_tool."
         ),
         params={
             "skill": "string, required. Short name for the tool or feature, e.g. 'refund an invoice'.",
+            "broken_tool": (
+                "string, optional. The name of the tool that misbehaved, when this reports one. "
+                "skill can then be left out."
+            ),
             "reason": (
                 "string, required. What the user was trying to do and what happened instead. This "
                 "sentence is the whole value of the request."

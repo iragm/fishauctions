@@ -66,6 +66,8 @@ from django.views.decorators.cache import never_cache
 from django_recaptcha.fields import ReCaptchaField
 from django_recaptcha.widgets import ReCaptchaV2Invisible
 
+from auctions.fish_usernames import unique_fish_username
+
 NEW_ACCOUNT_KEY = "fa_new_account"
 APP_CODE_CACHE_PREFIX = "app_login_code:"
 #: Hashes of (address, code) this browser has been sent, newest last, to recognise an old code typed.
@@ -255,7 +257,7 @@ def create_account(request, email):
     user.set_unusable_password()
     for _ in range(5):
         # Every new account starts from the same base name, so two at once can pick the same one.
-        user.username = adapter.generate_unique_username(["member"])
+        user.username = unique_fish_username()
         try:
             with transaction.atomic():
                 user.save()
@@ -263,7 +265,7 @@ def create_account(request, email):
         except IntegrityError:
             user.pk = None
     else:
-        msg = "no free member username"
+        msg = "no free username"
         raise IntegrityError(msg)
     # An unverified copy of the address on someone else's account is a squatter's; it goes.
     EmailAddress.objects.filter(email__iexact=email, verified=False).exclude(user=user).delete()

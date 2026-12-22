@@ -281,6 +281,8 @@ MIDDLEWARE = [
     "django.middleware.csrf.CsrfViewMiddleware",
     "django.contrib.auth.middleware.AuthenticationMiddleware",
     "auctions.log_context.UserContextMiddleware",  # Adds the user's pk to this request's log lines
+    # After AuthenticationMiddleware: a signed-in member is never turned away by a blocked User-Agent.
+    "auctions.middleware.BlockedUserAgentMiddleware",
     "django.contrib.messages.middleware.MessageMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
     "django_htmx.middleware.HtmxMiddleware",
@@ -813,6 +815,9 @@ ALLOW_SEARCH_INDEXING = parse_bool_env(os.environ.get("ALLOW_SEARCH_INDEXING") o
 APP_STORE_URL = os.environ.get("APP_STORE_URL", "")
 # No feature email (auctions/feature_emails.py) goes before this date; blank turns them off.
 FEATURE_EMAILS_START = os.environ.get("FEATURE_EMAILS_START", "2027-01-04")
+# auctions/speaker_library_emails.py: on by default; false stops them.
+SPEAKER_LIBRARY_EMAILS = parse_bool_env(os.environ.get("SPEAKER_LIBRARY_EMAILS") or None, default=True)
+SPEAKER_LIBRARY_EMAILS_START = os.environ.get("SPEAKER_LIBRARY_EMAILS_START", "2027-02-01")
 # auctions/club_emails.py: blank sends as soon as a club qualifies.
 CLUB_EMAILS_START = os.environ.get("CLUB_EMAILS_START", "")
 PLAY_STORE_URL = os.environ.get("PLAY_STORE_URL", "")

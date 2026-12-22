@@ -1212,6 +1212,7 @@ def copy_lot_images(original_lot, new_lot):
             lot_number=new_lot,
             image_source=original_image.image_source,
             is_primary=original_image.is_primary,
+            auto_added=original_image.auto_added,
             url=original_image.url,
         )
         if original_image.image:

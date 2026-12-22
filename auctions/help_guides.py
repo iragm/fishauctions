@@ -195,7 +195,7 @@ GROUPS = (
                 "fishkeeping-hobby",
                 "How big is the fishkeeping hobby?",
                 "bi-globe-americas",
-                "How many Americans keep fish, how many belong to a fish club, and how long club members stay, from club auction data.",
+                "How many Americans keep fish and how many belong to a fish club, from club auction data.",
                 fish_only=True,
             ),
             Guide(

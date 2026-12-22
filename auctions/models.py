@@ -20,6 +20,7 @@ import uuid as uuid_module
 from datetime import time
 from decimal import ROUND_HALF_UP, Decimal
 from random import randint
+from time import monotonic
 from urllib.parse import quote_plus
 
 import channels.layers
@@ -53,6 +54,7 @@ from django.db.models import (
 from django.db.models.expressions import RawSQL
 from django.db.models.functions import Cast, Coalesce
 from django.db.models.query import QuerySet
+from django.db.models.signals import post_delete, post_save
 from django.urls import NoReverseMatch, reverse
 from django.utils import html, timezone
 from django.utils.crypto import constant_time_compare
@@ -542,6 +544,11 @@ class Club(CloudflareImageMixin, models.Model):
         null=True,
         verbose_name="Membership email address",
         help_text="Replies to membership inquiries will be sent to this email",
+    )
+    show_contact_email_publicly = models.BooleanField(
+        default=False,
+        verbose_name="Show email address publicly",
+        help_text="Off: only the club's admins see it. Replies still reach it.",
     )
     EMAIL = "email"
     WEBFORM = "webform"
@@ -1365,6 +1372,18 @@ class Club(CloudflareImageMixin, models.Model):
         self.description = sanitize_summernote_html(self.description)
         super().save(*args, **kwargs)
 
+    def contact_email_for(self, user=None):
+        """``contact_email`` for ``user``: anyone sees it once the club shows it publicly, otherwise only a
+        superuser or a club admin. None when there is none to show."""
+        if not self.contact_email:
+            return None
+        if self.show_contact_email_publicly:
+            return self.contact_email
+        if user is not None and getattr(user, "is_authenticated", False):
+            if user.is_superuser or self.members.filter(user=user, is_deleted=False, permission_admin=True).exists():
+                return self.contact_email
+        return None
+
     def _first_email_member_by_priority(self, specific_permission):
         """Oldest active member with an email, preferring a non-admin holder of specific_permission over the
         oldest admin, or None.
@@ -1742,6 +1761,11 @@ class ClubMember(CachedPropertiesMixin, ContactRecord):
     )
     permission_admin = models.BooleanField(
         default=False, help_text="Full admin access — grants all other permissions.  Use only if absolutely necessary."
+    )
+    admin_since = models.DateTimeField(null=True, blank=True, editable=False)
+    admin_since.help_text = (
+        "When this member was first made a club admin; set on save.  The speaker and library emails "
+        "(auctions/speaker_library_emails.py) go a few days after."
     )
     permission_view = models.BooleanField(
         default=False, help_text="View the member list.  Other permissions implicitly grant this."
@@ -2350,6 +2374,10 @@ class ClubMember(CachedPropertiesMixin, ContactRecord):
     def save(self, *args, **kwargs):
         if self.email:
             self.email = normalize_email(self.email)
+        if self.permission_admin and not self.admin_since:
+            self.admin_since = timezone.now()
+            if kwargs.get("update_fields") is not None:
+                kwargs["update_fields"] = {*kwargs["update_fields"], "admin_since"}
         # Repick a colliding random membership_number before INSERT.
         _discord_watched = ("discord_id", "discord_role_override_id", "discord_role_auto_managed")
         _is_new = not self.pk
@@ -3503,6 +3531,21 @@ class ClubSiteDomain(models.Model):
     #: and owned once its ``_club-site`` TXT record is there (``owned_on``) rather than by pointing here.
     mail_only = models.BooleanField(default=False)
     owned_on = models.DateTimeField(null=True, blank=True)
+
+    def __str__(self):
+        return self.hostname
+
+
+class ClubDomainSetupEmail(models.Model):
+    """A club's hostname whose "isn't set up for your club yet" email went out, kept by name so that removing
+    and re-adding the domain, or two workers, never send it twice (``club_domains.watch``)."""
+
+    club = models.ForeignKey("Club", on_delete=models.CASCADE, related_name="domain_setup_emails")
+    hostname = models.CharField(max_length=253)
+    sent_on = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        unique_together = ("club", "hostname")
 
     def __str__(self):
         return self.hostname
@@ -9526,6 +9569,7 @@ class Lot(CachedPropertiesMixin, models.Model):
                 lot_number=self,
                 image_source=originalImage.image_source,
                 is_primary=originalImage.is_primary,
+                auto_added=originalImage.auto_added,
                 url=originalImage.url,
             )
             if originalImage.image:
@@ -12082,8 +12126,7 @@ class Invoice(CachedPropertiesMixin, models.Model):
             seller = self.club.effective_paypal_seller or self.club.effective_square_seller
             if seller and seller.user:
                 return seller.user.email
-            if self.club.contact_email:
-                return self.club.contact_email
+            return self.club.contact_email_for()
         return None
 
     @cached_property
@@ -13106,6 +13149,18 @@ class UserData(CachedPropertiesMixin, models.Model):
     email_visible = models.BooleanField(default=False)
     email_visible.help_text = "Show your email address on your user page.  This will be visible only to logged in users.  <a href='/privacy/' target='_blank'>Privacy information</a>"
     last_auction_used = models.ForeignKey(Auction, blank=True, null=True, on_delete=models.SET_NULL)
+    pinned_auction = models.ForeignKey(
+        Auction,
+        blank=True,
+        null=True,
+        on_delete=models.SET_NULL,
+        related_name="+",
+        help_text=(
+            "The auction set_my_auction named. Tools use it when no auction is named, whatever was browsed "
+            "or named since, for command_palette.PIN_DAYS after pinned_auction_on."
+        ),
+    )
+    pinned_auction_on = models.DateTimeField(blank=True, null=True)
     last_club_used = models.ForeignKey(
         Club,
         blank=True,
@@ -13568,6 +13623,8 @@ class UserData(CachedPropertiesMixin, models.Model):
             self.location = None
             self.club = None
             self.last_auction_used = None
+            self.pinned_auction = None
+            self.pinned_auction_on = None
             self.last_club_used = None
             self.latitude = 0
             self.longitude = 0
@@ -14890,6 +14947,11 @@ class LotImage(InvalidatesRelatedCache, CloudflareImageMixin, models.Model):
     url.help_text = "Or enter a URL to an image instead of uploading one"
     image_source = models.CharField(max_length=20, choices=PIC_CATEGORIES, blank=True)
     is_primary = models.BooleanField(default=False, blank=True)
+    auto_added = models.BooleanField(default=False, blank=True)
+    auto_added.help_text = (
+        "Put here by the site from another lot of the same species (auctions.species_images), not by the "
+        "seller.  It shares that picture's file, is marked representative, and goes when the seller adds their own."
+    )
     createdon = models.DateTimeField(auto_now_add=True)
 
     @property
@@ -15163,6 +15225,8 @@ class MCPCall(models.Model):
     EMPTY = "empty"
     UNKNOWN_TOOL = "unknown_tool"
     BAD_REQUEST = "bad_request"
+    #: Said it worked, and what it echoed back isn't what it was asked to set.
+    MISMATCH = "mismatch"
 
     user = models.ForeignKey(User, null=True, blank=True, on_delete=models.SET_NULL)
     createdon = models.DateTimeField(auto_now_add=True)
@@ -15192,6 +15256,50 @@ class MCPCall(models.Model):
 
     def __str__(self):
         return f"{self.client} · {self.tool or self.method} · {self.outcome}"
+
+
+class MCPToolProblem(models.Model):
+    """One way a tool let an agent down, kept across weeks so a fix can be seen to hold.
+
+    Written only by the weekly ``mcp_tool_problems`` task (:mod:`auctions.mcp.problems`) from
+    :class:`MCPCall` rows: an error, an answer that didn't match what was asked, the same tool tried again,
+    another tool used instead, a conversation that stopped on a failure, or a setting written twice. Each week's new and returning problems go on one
+    feature request; when that request is marked built, its problems count as fixed, and one seen again
+    after that is ``came_back``.
+    """
+
+    OPEN = "open"
+    FIXED = "fixed"
+    CAME_BACK = "came_back"
+    DECLINED = "declined"
+
+    tool = models.CharField(max_length=60, db_index=True)
+    kind = models.CharField(max_length=20)
+    signature = models.CharField(max_length=64, unique=True, help_text="Tool, kind and the shape of the detail.")
+    example = models.CharField(max_length=300, blank=True, help_text="One occurrence, contact details removed.")
+    first_seen = models.DateTimeField()
+    last_seen = models.DateTimeField()
+    times = models.PositiveIntegerField(default=0)
+    people = models.PositiveIntegerField(default=0, help_text="People it happened to in the latest week it was seen.")
+    feature_request = models.ForeignKey(
+        "AssistantSkillRequest", null=True, blank=True, on_delete=models.SET_NULL, related_name="tool_problems"
+    )
+    came_back_on = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["-last_seen"]
+
+    def __str__(self):
+        return f"{self.tool} · {self.kind} · {self.status}"
+
+    @property
+    def status(self) -> str:
+        request = self.feature_request
+        if request is None or request.status in (request.STATUS_NEW, request.STATUS_PLANNED):
+            return self.CAME_BACK if self.came_back_on else self.OPEN
+        if request.status == request.STATUS_DECLINED:
+            return self.DECLINED
+        return self.FIXED
 
 
 class ChatSubscription(models.Model):
@@ -15923,6 +16031,15 @@ class Speaker(CachedPropertiesMixin, CloudflareImageMixin, models.Model):
         related_name="merged_from",
         help_text="The record this duplicate was merged into; its old URL redirects there.",
     )
+    possible_duplicate_of = models.ForeignKey(
+        "self",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        editable=False,
+        related_name="possible_duplicates",
+        help_text="An older speaker with the same name, found when this one was added. find_duplicate_speakers lists the pair first.",
+    )
     user = models.ForeignKey(
         User,
         on_delete=models.SET_NULL,
@@ -15983,7 +16100,19 @@ class Speaker(CachedPropertiesMixin, CloudflareImageMixin, models.Model):
             self.link_key = secrets.token_urlsafe(12)
             if kwargs.get("update_fields") is not None:
                 kwargs["update_fields"] = {*kwargs["update_fields"], "link_key"}
+        adding = self._state.adding
         super().save(*args, **kwargs)
+        if adding:
+            self.flag_possible_duplicate()
+
+    def flag_possible_duplicate(self):
+        """Point a new record at the oldest live speaker whose name could be the same person."""
+        from auctions.speaker_duplicates import possible_matches
+
+        match = next(iter(possible_matches(self.name, exclude_pk=self.pk)), None)
+        if match is not None:
+            self.possible_duplicate_of = match
+            Speaker.objects.filter(pk=self.pk).update(possible_duplicate_of=match)
 
     def get_absolute_url(self):
         return reverse("speaker_detail", kwargs={"slug": self.slug})
@@ -16526,6 +16655,77 @@ class BlockedEmailAddress(models.Model):
     def blocks(cls, email: str) -> bool:
         email = (email or "").strip()
         return bool(email) and cls.objects.filter(email__iexact=email).exists()
+
+
+class BlockedUserAgent(models.Model):
+    """One exact User-Agent string answered 403 when nobody is signed in (``middleware.BlockedUserAgentMiddleware``).
+
+    Exact, because today's scraper copies a real browser's string: a pattern would catch the people
+    using that browser too. ``club_sites_only`` keeps the block to club websites' hosts, where a
+    scraper walking other clubs' lots under ``/a/`` was the reason for this. Added and removed by the
+    owner's ``block_user_agent`` / ``unblock_user_agent`` proposals, or in the admin.
+    """
+
+    CACHE_KEY = "blocked_user_agents"
+
+    user_agent = models.CharField(max_length=500, unique=True)
+    club_sites_only = models.BooleanField(default=False)
+    club_sites_only.help_text = "Only on club websites' hosts; the main site still answers it."
+    createdon = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["user_agent"]
+
+    def __str__(self):
+        return self.user_agent
+
+    def save(self, *args, **kwargs):
+        self.user_agent = (self.user_agent or "").strip()
+        super().save(*args, **kwargs)
+
+    @classmethod
+    def blocked(cls) -> dict[str, bool]:
+        """Every blocked string, with whether it is blocked on club hosts only.
+
+        Asked on every request, so it is kept in this process for a minute and in Redis for five;
+        every save and delete clears both (``forget``), so the process that made the change sees it
+        at once and the others within a minute. Redis or the database being down blocks nobody
+        rather than failing the request.
+        """
+        now = monotonic()
+        if _BLOCKED_AGENTS["until"] > now:
+            return _BLOCKED_AGENTS["found"]
+        try:
+            found = cache.get(cls.CACHE_KEY)
+        except Exception:
+            found = None
+        if found is None:
+            try:
+                found = dict(cls.objects.values_list("user_agent", "club_sites_only"))
+            except Exception:
+                logger.exception("Could not read the blocked User-Agents; blocking none")
+                return {}
+            try:
+                cache.set(cls.CACHE_KEY, found, 300)
+            except Exception:
+                logger.warning("Could not cache the blocked User-Agents")
+        _BLOCKED_AGENTS.update(found=found, until=now + 60)
+        return found
+
+    @classmethod
+    def forget(cls, **kwargs):
+        _BLOCKED_AGENTS.update(found={}, until=0.0)
+        try:
+            cache.delete(cls.CACHE_KEY)
+        except Exception:
+            logger.exception("Could not clear the cached blocked User-Agents")
+
+
+#: ``BlockedUserAgent.blocked`` in this process.
+_BLOCKED_AGENTS: dict = {"found": {}, "until": 0.0}
+
+post_save.connect(BlockedUserAgent.forget, sender=BlockedUserAgent)
+post_delete.connect(BlockedUserAgent.forget, sender=BlockedUserAgent)
 
 
 class ContactMessage(models.Model):
