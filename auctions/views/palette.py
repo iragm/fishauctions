@@ -29,6 +29,7 @@ from django.urls import reverse
 from django.utils import timezone
 from django.views.generic import TemplateView, View
 
+from auctions import speaker_duplicates
 from auctions.models import (
     AgentProposal,
     CommandPaletteSearch,
@@ -408,6 +409,7 @@ class AgentProposalsView(AdminOnlyViewMixin, TemplateView):
         if decision == "reject":
             proposal.status = AgentProposal.STATUS_REJECTED
             proposal.save(update_fields=["status"])
+            speaker_duplicates.decline_rejected_claims(proposal)
             messages.success(request, f"Rejected “{proposal.summary}”.")
         else:
             self._apply(proposal, request)
@@ -424,7 +426,8 @@ class AgentProposalsView(AdminOnlyViewMixin, TemplateView):
             "createdon", "pk"
         )
         done = 0
-        for pk in list(order.values_list("pk", flat=True)):
+        # A speaker page goes to a stranger only on its own Approve, never in bulk.
+        for pk in [row.pk for row in order if not speaker_duplicates.is_claim_proposal(row)]:
             proposal = self._claim(request, pk)
             if proposal is None:
                 continue

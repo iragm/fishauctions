@@ -212,6 +212,19 @@ def takes_payment(club) -> bool:
     return bool(square and seller and seller.square_merchant_id and seller.user.userdata.is_trusted)
 
 
+def warnings(site_form) -> list[tuple[str, str, str]]:
+    """``(sentence, url name, link text)`` for each setting elsewhere that stops this form doing its job."""
+    club = site_form.site.club
+    found = []
+    if site_form.kind == site_form.KIND_JOIN and not club.allow_joining:
+        found.append(
+            ("Joining is turned off for this club, so this form turns everyone away.", "club_edit", "Turn it on")
+        )
+    if site_form.kind == site_form.KIND_MAILING and not (club.mailchimp_connected or club.brevo_connected):
+        found.append(("Sign-ups stay under Answers until Mailchimp or Brevo is connected.", "club_setup", "Setup"))
+    return found
+
+
 class Refused(ValueError):
     """An answer this form won't take, with the sentence to show."""
 

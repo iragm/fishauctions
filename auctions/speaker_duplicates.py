@@ -5,7 +5,8 @@ the same person, so one speaker can end up as several rows. ``possible_matches``
 themselves; ``duplicate_groups`` feeds the admin connector's ``find_duplicate_speakers``; and
 ``merge_speakers`` is what an approved ``merge_speakers`` proposal runs. A "This is me" claim
 (``SpeakerClaim``) is settled by ``link_speaker_to_account``, which merges the claimant's own profile in
-first when they already have one.
+first when they already have one. ``propose_open_claims`` puts each open claim up for approval once a
+day; rejecting that proposal declines the claim (``decline_rejected_claims``).
 """
 
 import difflib
@@ -218,3 +219,106 @@ def link_speaker_to_account(speaker, user):
         SpeakerClaim.objects.filter(speaker=speaker, user=user).update(status=SpeakerClaim.STATUS_APPROVED)
     speaker.refresh_from_db()
     return speaker
+
+
+#: ``AgentProposal.surface`` of the proposals ``propose_open_claims`` makes. Only those have no
+#: ``proposed_by``: ``propose_change`` always names the account that proposed.
+CLAIM_SURFACE = "Speaker page requests"
+
+
+#: Claims one account may have waiting at once, and claims one run proposes: a stranger pressing
+#: "This is me" on every page can't bury the queue.
+MAX_PENDING_PER_ACCOUNT = 3
+MAX_PER_RUN = 20
+
+
+def _claim_proposals():
+    from auctions.models import AgentProposal
+
+    return AgentProposal.objects.filter(surface=CLAIM_SURFACE, proposed_by__isnull=True)
+
+
+def is_claim_proposal(proposal):
+    """One of ``propose_open_claims``' proposals, which Approve all leaves for a person to decide one by one."""
+    return proposal.surface == CLAIM_SURFACE and proposal.proposed_by_id is None
+
+
+def _claims_in(steps):
+    """``(speaker slug, account pk)`` for each claim step in a proposal's steps."""
+    for step in steps if isinstance(steps, list) else []:
+        arguments = step.get("arguments") if isinstance(step, dict) else None
+        if isinstance(arguments, dict) and step.get("tool") == "link_speaker_to_account":
+            yield str(arguments.get("speaker", "")), str(arguments.get("account", ""))
+
+
+def propose_open_claims():
+    """Put every open "This is me" up for approval, once each: approving gives the claimant the page.
+
+    A claim already in one of these proposals is not proposed again unless that proposal failed. Daily.
+    """
+    from auctions.models import AgentProposal, SpeakerClaim
+    from auctions.palette_actions import untrusted_short
+
+    # A failed proposal doesn't count, so its claim goes up again; nor does one older than the claim.
+    proposed = {}
+    pending = {}
+    for proposal in _claim_proposals().exclude(status=AgentProposal.STATUS_FAILED).only("steps", "status", "createdon"):
+        for slug, account in _claims_in(proposal.steps):
+            proposed[(slug, account)] = max(proposed.get((slug, account), proposal.createdon), proposal.createdon)
+            if proposal.status == AgentProposal.STATUS_PENDING:
+                pending[account] = pending.get(account, 0) + 1
+    made = 0
+    claims = SpeakerClaim.objects.filter(
+        status=SpeakerClaim.STATUS_OPEN, speaker__is_deleted=False, speaker__user__isnull=True, user__is_active=True
+    ).select_related("speaker", "user")
+    for claim in claims.order_by("createdon", "pk"):
+        if made >= MAX_PER_RUN:
+            break
+        speaker, user = claim.speaker, claim.user
+        key = (speaker.slug, str(user.pk))
+        if key in proposed and proposed[key] >= claim.createdon:
+            continue
+        if pending.get(key[1], 0) >= MAX_PENDING_PER_ACCOUNT:
+            continue
+        own = _own_pages(user)
+        name = " ".join(part for part in (user.first_name, user.last_name) if part)
+        AgentProposal.objects.create(
+            summary=f"Give speaker page {speaker.slug} to {user.username}"[:200],
+            reason=(
+                'They pressed "This is me" on this page. Approve to give it to them; reject to decline it, '
+                "and they can't ask again for this page. "
+                f"Page: {untrusted_short(speaker.display_name)}, {speaker.get_absolute_url()}. "
+                f"Account {user.pk}: {untrusted_short(user.username)}, name {untrusted_short(name) or 'not given'}, "
+                f"joined {user.date_joined.date().isoformat()}. "
+                + (
+                    f"Their own speaker page{'s' if len(own) > 1 else ''} {', '.join(own)} would be merged in."
+                    if own
+                    else ""
+                )
+            ).strip(),
+            steps=[{"tool": "link_speaker_to_account", "arguments": {"speaker": speaker.slug, "account": user.pk}}],
+            surface=CLAIM_SURFACE,
+        )
+        proposed[key] = claim.createdon
+        pending[key[1]] = pending.get(key[1], 0) + 1
+        made += 1
+    return made
+
+
+def _own_pages(user):
+    from auctions.models import Speaker
+
+    return list(Speaker.objects.filter(user=user, is_deleted=False).order_by("pk").values_list("slug", flat=True))
+
+
+def decline_rejected_claims(proposal):
+    """A rejected ``propose_open_claims`` proposal declines the claims it named; any other proposal is left be."""
+    from auctions.models import AgentProposal, SpeakerClaim
+
+    if proposal.status != AgentProposal.STATUS_REJECTED or not _claim_proposals().filter(pk=proposal.pk).exists():
+        return
+    for slug, account in _claims_in(proposal.steps):
+        if account.isdigit():
+            SpeakerClaim.objects.filter(
+                speaker__slug=slug, user_id=int(account), status=SpeakerClaim.STATUS_OPEN
+            ).update(status=SpeakerClaim.STATUS_DECLINED)

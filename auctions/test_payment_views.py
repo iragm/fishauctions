@@ -288,13 +288,36 @@ class SquareCallbackViewTests(StandardTestCase):
         session[SQUARE_OAUTH_STATE_SESSION_KEY] = self.state
         session.save()
 
-    def _square_clients(self, merchant_id="MID"):
+    def _square_clients(self, merchant_id="MID", currency="USD"):
         result = SimpleNamespace(access_token="tok", refresh_token="rtok", expires_at=None, merchant_id=merchant_id)
         client = MagicMock()
         client.o_auth.obtain_token.return_value = result
         merchant = MagicMock()
-        merchant.merchants.get.return_value = SimpleNamespace(owner_email="m@example.com", currency="USD")
+        # The shape Square's SDK returns: a GetMerchantResponse holding the Merchant.
+        merchant.merchants.get.return_value = SimpleNamespace(
+            merchant=SimpleNamespace(id=merchant_id, currency=currency), errors=None
+        )
         return client, merchant
+
+    def test_seller_currency_comes_from_the_merchant(self):
+        client, merchant = self._square_clients(currency="CAD")
+        with patch("square.Square", side_effect=[client, merchant]):
+            self.client.get(self.url, {"code": "c", "state": self.state})
+        seller = SquareSeller.objects.get(user=self.user)
+        self.assertEqual(seller.currency, "CAD")
+        self.assertIsNone(seller.payer_email)
+
+    def test_unknown_currency_defaults_to_usd(self):
+        client, merchant = self._square_clients(currency="UNKNOWN_CURRENCY")
+        with patch("square.Square", side_effect=[client, merchant]):
+            self.client.get(self.url, {"code": "c", "state": self.state})
+        self.assertEqual(SquareSeller.objects.get(user=self.user).currency, "USD")
+
+    def test_merchant_without_currency_defaults_to_usd(self):
+        client, merchant = self._square_clients(currency=None)
+        with patch("square.Square", side_effect=[client, merchant]):
+            self.client.get(self.url, {"code": "c", "state": self.state})
+        self.assertEqual(SquareSeller.objects.get(user=self.user).currency, "USD")
 
     def test_square_error_param_links_nothing(self):
         with patch("square.Square") as mock_square:

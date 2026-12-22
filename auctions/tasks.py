@@ -1436,6 +1436,14 @@ def speaker_library_emails(self):
 
 
 @shared_task(bind=True, ignore_result=True)
+def propose_speaker_claims(self):
+    """Put each new "This is me" on a speaker page up for approval (auctions/speaker_duplicates.py). Daily."""
+    from auctions.speaker_duplicates import propose_open_claims
+
+    _safely("speaker page requests", propose_open_claims)
+
+
+@shared_task(bind=True, ignore_result=True)
 def feature_emails(self):
     """Today's share of the feature emails (auctions/feature_emails.py). Daily, 10:10am Eastern."""
     from auctions import feature_emails as emails

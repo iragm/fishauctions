@@ -1093,9 +1093,13 @@ class SquareCallbackView(LoginRequiredMixin, View):
                 token=access_token,
             )
 
-            list_resp = merchant_client.merchants.get("me")
-            email = getattr(list_resp, "owner_email", None)
-            currency = getattr(list_resp, "currency", "USD")
+            # The fields are on the response's ``merchant``, not the response. Square's Merchant has no
+            # owner email, so payer_email stays empty unless the response grows one.
+            merchant = getattr(merchant_client.merchants.get("me"), "merchant", None)
+            email = getattr(merchant, "owner_email", None)
+            currency = getattr(merchant, "currency", None)
+            # An ISO code; Square's enum also has UNKNOWN_CURRENCY, longer than the column.
+            currency = currency if isinstance(currency, str) and len(currency) == 3 else "USD"
 
             # Save or update SquareSeller
             seller, created = SquareSeller.objects.get_or_create(user=request.user)
