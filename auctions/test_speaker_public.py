@@ -395,13 +395,145 @@ class AdminToolTests(TestCase):
         other.refresh_from_db()
         self.assertIsNone(other.user)
 
-    def test_a_staff_account_is_not_linked_by_proposal(self):
+    def test_a_staff_account_can_be_linked_by_proposal(self):
         speaker = Speaker.objects.create(name="Smith, John")
         SpeakerClaim.objects.create(speaker=speaker, user=self.owner)
         problem = self.admin.PROPOSAL_CHECKS["link_speaker_to_account"](
             {"speaker": speaker.slug, "account": self.owner.pk}
         )
-        self.assertIn("Staff", problem)
+        self.assertEqual(problem, "")
+
+    def test_set_speaker_account_needs_no_claim_but_never_takes_a_page_away(self):
+        self.assertIn("set_speaker_account", self.admin.APPROVAL_ONLY)
+        check = self.admin.PROPOSAL_CHECKS["set_speaker_account"]
+        speaker = Speaker.objects.create(name="Smith, John")
+        own = Speaker.objects.create(name="Johnny Smith", user=self.claimer)
+        SpeakerClaim.objects.create(speaker=speaker, user=self.owner)
+        self.assertEqual(check({"speaker": speaker.slug, "account": self.claimer.pk}), "")
+        self.admin.set_speaker_account(self.request, {"speaker": speaker.slug, "account": self.claimer.username})
+        speaker.refresh_from_db()
+        own.refresh_from_db()
+        self.assertEqual(speaker.user, self.claimer)
+        self.assertEqual(own.merged_into, speaker)
+        self.assertEqual(SpeakerClaim.objects.get(speaker=speaker).status, SpeakerClaim.STATUS_DECLINED)
+        self.assertIn("another account", check({"speaker": speaker.slug, "account": self.owner.pk}))
+        result = self.admin.set_speaker_account(self.request, {"speaker": speaker.slug, "account": self.owner.pk})
+        self.assertIn("error", result)
+        speaker.refresh_from_db()
+        self.assertEqual(speaker.user, self.claimer)
+        self.assertIn("no live speaker", check({"speaker": "nobody", "account": self.owner.pk}))
+
+    def test_set_speaker_account_is_for_superusers_only(self):
+        from django.core.exceptions import PermissionDenied
+
+        speaker = Speaker.objects.create(name="Smith, John")
+        self.request.user = self.claimer
+        with self.assertRaises(PermissionDenied):
+            self.admin.set_speaker_account(self.request, {"speaker": speaker.slug, "account": self.claimer.pk})
+
+
+class DailyClaimProposalTests(TestCase):
+    """propose_open_claims: each open claim goes up for approval once; rejecting it declines the claim."""
+
+    def setUp(self):
+        self.owner = User.objects.create_superuser("owner", "owner@example.com", "pw")
+        self.claimer = User.objects.create_user("claimer", "claimer@example.com", "pw", first_name="Cee")
+        self.speaker = Speaker.objects.create(name="Smith, John")
+        self.claim = SpeakerClaim.objects.create(speaker=self.speaker, user=self.claimer)
+
+    def test_each_open_claim_is_proposed_once(self):
+        from auctions.models import AgentProposal
+        from auctions.speaker_duplicates import propose_open_claims
+
+        self.assertEqual(propose_open_claims(), 1)
+        self.assertEqual(propose_open_claims(), 0)
+        proposal = AgentProposal.objects.get()
+        self.assertEqual(
+            proposal.steps,
+            [
+                {
+                    "tool": "link_speaker_to_account",
+                    "arguments": {"speaker": self.speaker.slug, "account": self.claimer.pk},
+                }
+            ],
+        )
+        self.assertNotIn("claimer@example.com", proposal.reason)
+        proposal.status = AgentProposal.STATUS_REJECTED
+        proposal.save()
+        self.assertEqual(propose_open_claims(), 0)
+
+    def test_settled_and_taken_pages_are_skipped(self):
+        from auctions.speaker_duplicates import propose_open_claims
+
+        other = Speaker.objects.create(name="Jones, Jo", user=self.owner)
+        SpeakerClaim.objects.create(speaker=other, user=self.claimer)
+        SpeakerClaim.objects.filter(pk=self.claim.pk).update(status=SpeakerClaim.STATUS_DECLINED)
+        self.assertEqual(propose_open_claims(), 0)
+
+    def test_approving_links_and_rejecting_declines(self):
+        from auctions.models import AgentProposal
+        from auctions.speaker_duplicates import propose_open_claims
+
+        second = Speaker.objects.create(name="Jones, Jo")
+        SpeakerClaim.objects.create(speaker=second, user=self.claimer)
+        propose_open_claims()
+        first, last = AgentProposal.objects.order_by("pk")
+        client = Client()
+        client.force_login(self.owner)
+        client.post(reverse("agent_proposals"), {"decision": "approve", "pk": first.pk})
+        client.post(reverse("agent_proposals"), {"decision": "reject", "pk": last.pk})
+        self.speaker.refresh_from_db()
+        second.refresh_from_db()
+        self.assertEqual(self.speaker.user, self.claimer)
+        self.assertIsNone(second.user)
+        self.assertEqual(SpeakerClaim.objects.get(speaker=second).status, SpeakerClaim.STATUS_DECLINED)
+
+    def test_approve_all_leaves_claims_and_a_declined_claim_is_never_linked(self):
+        from auctions.models import AgentProposal
+        from auctions.speaker_duplicates import propose_open_claims
+
+        propose_open_claims()
+        proposal = AgentProposal.objects.get()
+        client = Client()
+        client.force_login(self.owner)
+        client.post(reverse("agent_proposals"), {"decision": "approve_all", "pks": [proposal.pk]})
+        proposal.refresh_from_db()
+        self.assertEqual(proposal.status, AgentProposal.STATUS_PENDING)
+        SpeakerClaim.objects.filter(pk=self.claim.pk).update(status=SpeakerClaim.STATUS_DECLINED)
+        client.post(reverse("agent_proposals"), {"decision": "approve", "pk": proposal.pk})
+        self.speaker.refresh_from_db()
+        self.assertIsNone(self.speaker.user)
+
+    def test_one_account_has_only_a_few_waiting_and_a_failed_one_goes_up_again(self):
+        from auctions import speaker_duplicates
+        from auctions.models import AgentProposal
+
+        for number in range(speaker_duplicates.MAX_PENDING_PER_ACCOUNT + 2):
+            page = Speaker.objects.create(name=f"Person{number}, Pat")
+            SpeakerClaim.objects.create(speaker=page, user=self.claimer)
+        self.assertEqual(speaker_duplicates.propose_open_claims(), speaker_duplicates.MAX_PENDING_PER_ACCOUNT)
+        AgentProposal.objects.update(status=AgentProposal.STATUS_FAILED)
+        self.assertEqual(speaker_duplicates.propose_open_claims(), speaker_duplicates.MAX_PENDING_PER_ACCOUNT)
+
+    def test_rejecting_an_agents_proposal_declines_nothing(self):
+        from auctions.models import AgentProposal
+        from auctions.speaker_duplicates import CLAIM_SURFACE
+
+        proposal = AgentProposal.objects.create(
+            summary="x",
+            steps=[
+                {
+                    "tool": "link_speaker_to_account",
+                    "arguments": {"speaker": self.speaker.slug, "account": self.claimer.pk},
+                }
+            ],
+            proposed_by=self.owner,
+            surface=CLAIM_SURFACE,
+        )
+        client = Client()
+        client.force_login(self.owner)
+        client.post(reverse("agent_proposals"), {"decision": "reject", "pk": proposal.pk})
+        self.assertEqual(SpeakerClaim.objects.get(pk=self.claim.pk).status, SpeakerClaim.STATUS_OPEN)
 
 
 class NecMemberStillSeesTheirPartsTests(TestCase):
