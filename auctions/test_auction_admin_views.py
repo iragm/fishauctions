@@ -599,12 +599,16 @@ class ViewLotTests(StandardTestCase):
     def test_a_lot_number_its_auction_no_longer_has_lands_on_the_auctions_lots(self):
         # Removed or renumbered after something linked to it (feature request #119).
         url = reverse("lot_in_auction", kwargs={"slug": self.online_auction.slug, "custom_lot_number": "101-1"})
-        response = self.client.get(url)
-        self.assertRedirects(
-            response,
-            reverse("auction_lot_list", kwargs={"slug": self.online_auction.slug}),
-            fetch_redirect_response=False,
-        )
+        self.client.logout()
+        response = self.client.get(url, follow=True)
+        self.assertEqual(response.redirect_chain[0][0], self.online_auction.view_lot_link)
+        self.assertEqual(response.status_code, 200)
+
+    def test_a_removed_lot_by_its_own_address_is_still_a_404(self):
+        # /lots/<pk>/<slug>/ carries the lot's slug, which may match some auction's.
+        Lot.objects.filter(pk=self.open_lot.pk).update(is_deleted=True)
+        url = reverse("lot_by_pk_and_slug", kwargs={"pk": self.open_lot.pk, "slug": self.online_auction.slug})
+        self.assertEqual(self.client.get(url).status_code, 404)
 
     def test_a_lot_number_in_an_auction_that_doesnt_exist_is_a_404(self):
         url = reverse("lot_in_auction", kwargs={"slug": "no-such-auction", "custom_lot_number": "101-1"})

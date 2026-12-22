@@ -295,6 +295,7 @@ class ViewLot(DetailView):
     custom_lot_number = None
     auction_slug = None
     enable_404 = True
+    missing_lot_redirect = None
 
     def dispatch(self, request, *args, **kwargs):
         self.auction_slug = kwargs.pop("slug", None)
@@ -302,13 +303,9 @@ class ViewLot(DetailView):
         try:
             return super().dispatch(request, *args, **kwargs)
         except Http404:
-            # A lot number in an auction that still exists: the lot was removed or renumbered after a
-            # page or a list linked to it (feature request #119). Its auction's lots, not a dead end.
-            if self.enable_404 and self.auction_slug and request.method in ("GET", "HEAD"):
-                auction = Auction.objects.exclude(is_deleted=True).filter(slug=self.auction_slug).first()
-                if auction:
-                    messages.info(request, f"Lot {self.custom_lot_number} isn't in this auction any more.")
-                    return redirect(reverse("auction_lot_list", kwargs={"slug": auction.slug}))
+            if self.missing_lot_redirect:
+                messages.info(request, f"Lot {self.custom_lot_number} isn't in this auction any more.")
+                return redirect(self.missing_lot_redirect)
             raise
 
     def get_object(self):
@@ -317,6 +314,12 @@ class ViewLot(DetailView):
             return self.object
         obj = self.get_queryset().first()
         if not obj and self.enable_404:
+            # A lot number in an auction that still exists: removed or renumbered after a page or a list
+            # linked to it (feature request #119). The auction's public lot list, not a dead end.
+            if self.custom_lot_number and self.request.method in ("GET", "HEAD"):
+                auction = Auction.objects.exclude(is_deleted=True).filter(slug=self.auction_slug).first()
+                if auction:
+                    self.missing_lot_redirect = auction.view_lot_link
             raise Http404
         self.object = obj
         return obj

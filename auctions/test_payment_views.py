@@ -307,6 +307,12 @@ class SquareCallbackViewTests(StandardTestCase):
         self.assertEqual(seller.currency, "CAD")
         self.assertIsNone(seller.payer_email)
 
+    def test_unknown_currency_defaults_to_usd(self):
+        client, merchant = self._square_clients(currency="UNKNOWN_CURRENCY")
+        with patch("square.Square", side_effect=[client, merchant]):
+            self.client.get(self.url, {"code": "c", "state": self.state})
+        self.assertEqual(SquareSeller.objects.get(user=self.user).currency, "USD")
+
     def test_merchant_without_currency_defaults_to_usd(self):
         client, merchant = self._square_clients(currency=None)
         with patch("square.Square", side_effect=[client, merchant]):

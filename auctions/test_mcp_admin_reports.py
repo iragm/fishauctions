@@ -251,6 +251,7 @@ class DeadEndTests(Helpers):
         self.view("/login/code/confirm/", session="a", referrer=f"{own}/login/code/confirm/")
         self.view("/login/code/confirm/", session="b", referrer=f"{own}/login/")
         self.view("/login/", session="c", referrer=f"{own}/login/code/confirm/")
+        self.view("/login/", session="e", referrer=f"{own}/login/code/link/sometoken/")
         self.view("/login/?next=/selling/", session="d", referrer=f"{own}/selling/")
         result = self.run_report("dead_ends")
         self.assertEqual([row["was_on"] for row in result["login_from_page"]], ["(this site) /selling/"])

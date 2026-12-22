@@ -647,8 +647,10 @@ def dead_ends(request, params: dict[str, Any]) -> dict[str, Any]:
     for (referrer,) in logins:
         label = referrer_label(referrer, own)
         # A step of signing in (the code page's "Other ways to sign in", the sign-in page posting to
-        # itself) is part of logging in, not a page that sent somebody there.
-        if label.startswith("(this site)") and not label.startswith(f"(this site) {LOGIN_PATHS[0]}"):
+        # itself, the emailed link's page) is part of logging in, not a page that sent somebody there.
+        if label.startswith("(this site)") and not label.removeprefix("(this site) ").lstrip("«").startswith(
+            LOGIN_PATHS[0]
+        ):
             from_pages[label] += 1
     summary = f"{len(missing):,} not-found pages in {days} days"
     summary += f", most at {paths.most_common(1)[0][0]}." if paths else "."
