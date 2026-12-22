@@ -18,8 +18,8 @@ env:
 jobs:
   already-tested:
     # The rolling staging->master PR's head commit is already tested by its push to staging. When
-    # master is an ancestor of that commit, the PR's merge ref has the same tree, so its run skips
-    # the test jobs. Every other run, or any doubt, tests as usual.
+    # merging it into master would give exactly staging's tree (master holds nothing staging lacks
+    # but merge commits), the PR's run skips the test jobs. Every other run, or any doubt, tests.
     if: github.event_name == 'pull_request' && github.head_ref == 'staging' && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     permissions:
@@ -33,7 +33,8 @@ jobs:
           fetch-depth: 0
       - id: check
         run: |
-          if git merge-base --is-ancestor "${{ github.event.pull_request.base.sha }}" HEAD; then
+          merged=$(git merge-tree --write-tree "${{ github.event.pull_request.base.sha }}" HEAD) || exit 0
+          if [ "$merged" = "$(git rev-parse 'HEAD^{tree}')" ]; then
             echo "skip=true" >> "$GITHUB_OUTPUT"
           fi
 
