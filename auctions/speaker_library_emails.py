@@ -5,7 +5,8 @@ On unless ``SPEAKER_LIBRARY_EMAILS`` is false (wording approved 2026-12-20); non
 * ``organizer_speakers``: :data:`SPEAKERS_AFTER` after someone first creates an auction or is made a
   club admin (``ClubMember.admin_since``): add yourself to the speaker directory, or find a speaker.
 * ``organizer_library``: :data:`LIBRARY_AFTER` after the same moment, and at least :data:`GAP` after the
-  first: the club's articles in the library.
+  first: the club's articles in the library, in the same words as the feature emails' ``library``; nobody
+  gets both (``feature_emails.COVERED_BY``).
 * ``speaker_name_match``: an account whose name matches a speaker in the directory that no account is
   linked to, :data:`NAME_MATCH_AFTER` after the account was made: add yourself. It never says the name is
   already there; it may be somebody else. Not to anyone the first email already asked.
@@ -141,9 +142,11 @@ SPEAKERS = feature_emails.Kind(
 LIBRARY = feature_emails.Kind(
     "organizer_library",
     "Your club's articles, searchable",
-    "Put your club's newsletters and articles in the library, where members can search them.",
-    "Open the library",
+    feature_emails.LIBRARY_SENTENCE,
+    "Search the library",
     _organizer_library,
+    second_button=feature_emails.LIBRARY_AI_BUTTON,
+    second_path="/ai/",
 )
 NAME_MATCH = feature_emails.Kind(
     "speaker_name_match",
@@ -196,7 +199,7 @@ def send_speaker_library_emails(now=None) -> int:
         for user, about, path in kind.recipients(now, {}):
             if sent >= cap or time.monotonic() - began > RUN_SECONDS:
                 return sent
-            if not _eligible(user, now, recently):
+            if not _eligible(user, now, recently) or feature_emails.already_said(user, kind.key):
                 continue
             try:
                 with transaction.atomic():

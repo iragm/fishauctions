@@ -16,8 +16,8 @@
 * ``thanks`` (:func:`thanks_due`): a club that has finished :data:`THANKS_AFTER` real auctions here, one
   within :data:`THANKS_ACTIVE`. A thank you to its latest auction's creator that asks them to tell
   another club about the site. No link and no referral code: it's a nudge, not a program.
-* ``add_icon`` (:func:`add_icon_due`): a club with no icon, :data:`ICON_AFTER` after its first real auction
-  was made, while its latest was made within :data:`ICON_ACTIVE`. One line to its latest auction's
+* ``add_icon`` (:func:`add_icon_due`): a club with no icon, once its second real auction has wound down
+  (the owner: not before), while its latest was made within :data:`ICON_ACTIVE`. One line to its latest auction's
   creator, or the club's editors if they can't edit it (:func:`add_icon_recipients`), linking the club's
   edit page.
 * ``second_auction`` (:func:`second_auction_due`): a club whose one real auction here wound down
@@ -73,8 +73,6 @@ THANKS_ACTIVE = datetime.timedelta(days=180)
 PER_RUN = 25
 #: Someone who had any feature email this recently waits a day or two: never two in one morning.
 RECENT = datetime.timedelta(days=7)
-#: How long after a club's first auction is made before it's asked for an icon.
-ICON_AFTER = datetime.timedelta(hours=24)
 #: A club's latest real auction is at most this old for ``add_icon`` to go.
 ICON_ACTIVE = datetime.timedelta(days=60)
 #: How long after a club's only real auction wound down before ``second_auction`` asks; the usual gap
@@ -307,9 +305,9 @@ def thanks_context(club, auction, user, domain) -> dict:
 
 
 def add_icon_due(now=None):
-    """``(club, latest real auction)`` for each club with no icon whose first real auction is
-    :data:`ICON_AFTER` old and whose latest was made within :data:`ICON_ACTIVE`: a club that stopped
-    using the site long ago isn't asked."""
+    """``(club, latest real auction)`` for each club with no icon whose second real auction has wound
+    down and whose latest was made within :data:`ICON_ACTIVE`: a club that stopped using the site long
+    ago isn't asked."""
     from auctions.models import Auction, Club, ClubEmail
 
     now = now or timezone.now()
@@ -326,7 +324,10 @@ def add_icon_due(now=None):
             .select_related("club", "created_by__userdata")
             .order_by("-date_posted")
         )
-        if not auctions or auctions[0].date_posted < now - ICON_ACTIVE or auctions[-1].date_posted > now - ICON_AFTER:
+        if len(auctions) < 2 or auctions[0].date_posted < now - ICON_ACTIVE:
+            continue
+        second = auctions[-2]
+        if (second.date_end or second.date_start) > now:
             continue
         latest = next((auction for auction in auctions if auction.created_by_id), None)
         if latest is not None:

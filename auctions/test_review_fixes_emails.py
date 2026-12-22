@@ -87,6 +87,8 @@ class NextAuctionEmailTests(Helpers):
         with patch(NEXT_SEND):
             self.make("Fall club auction", days_ago=12)
             self.assertEqual(next_auction.send_next_auction_emails(), 1)
+            # A week on, so the spacing (next_auction.RECENT) doesn't hold the second back.
+            FeatureEmail.objects.filter(user=self.organizer).update(sent_on=timezone.now() - 8 * DAY)
             second = self.make("Spring club auction", days_ago=12)
             self.assertEqual(next_auction.send_next_auction_emails(), 1)
         rows = FeatureEmail.objects.filter(user=self.organizer, kind="next_auction")
@@ -145,14 +147,15 @@ class QuietSpellTests(Helpers):
 
     def test_quiet_again_after_return_gets_next_kind(self):
         reader = User.objects.create_user("rv_returner", "rv_returner@example.com", "pw")
+        ClubMember.objects.create(club=Club.objects.create(name="Returner club"), user=reader, permission_admin=True)
         _seen(reader, 30)
         FeatureEmail.objects.create(user=reader, kind="library")
         FeatureEmail.objects.filter(user=reader).update(sent_on=timezone.now() - datetime.timedelta(days=300))
         with patch(FEATURE_SEND) as send, STARTED:
             feature_emails.send_feature_emails()
         mails = self.sent_to(send, reader.email)
-        self.assertEqual([call.kwargs["context"]["button"] for call in mails], ["Try it"])
-        self.assertTrue(FeatureEmail.objects.filter(user=reader, kind="palette").exists())
+        self.assertEqual([call.kwargs["context"]["button"] for call in mails], ["Find a speaker"])
+        self.assertTrue(FeatureEmail.objects.filter(user=reader, kind="speakers").exists())
 
     def test_library_email_links_search(self):
         reader = User.objects.create_user("rv_library", "rv_library@example.com", "pw")
