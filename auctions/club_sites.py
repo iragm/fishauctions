@@ -702,10 +702,21 @@ def deleted_pages(site):
     return SitePage.all_objects.filter(site=site, deleted_at__gte=since).order_by("-deleted_at")
 
 
-def restore_page(page) -> None:
-    """Put a deleted page back where it was. Its address is still free: taking it purges the page."""
+def restore_page(page) -> str:
+    """Put a deleted page back where it was. Its address is still free: taking it purges the page.
+
+    A site has one board page, so a board page restored while another shows the board comes back as an
+    ordinary page. Returns the sentence saying so, or ``""``.
+    """
+    from .models import SitePage
+
     page.deleted_at = None
-    page.save(update_fields=["deleted_at"])
+    note = ""
+    if page.kind == SitePage.KIND_BOARD and other_board_page(page.site, page) is not None:
+        page.kind = SitePage.KIND_PAGE
+        note = "Another page already shows your board, so this one came back as an ordinary page."
+    page.save(update_fields=["deleted_at", "kind"])
+    return note
 
 
 def purge_deleted_pages(now=None) -> int:

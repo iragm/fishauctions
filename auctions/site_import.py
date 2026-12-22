@@ -18,7 +18,11 @@ Importing again updates pages by address (keeping their versions, and whether th
 and the forms it made before; posts already here and the club's own forms are left alone.
 
 Any other site (Wix, GoDaddy, Squarespace, hand-written HTML) is crawled instead (``_HtmlImporter``): the
-home page and the pages its menus link to, on the same host, at most ``MAX_HTML_PAGES``. Each page keeps its
+home page and the pages its menus link to, on the same host (and in the site's own folder on a shared host
+such as ``someone.wixsite.com/club``), at most ``MAX_HTML_PAGES`` read, ``MAX_HTML_FETCHES`` tried and
+``HTML_IMPORT_SECONDS`` spent, after which what was read is saved. It is crawled only when the site answers
+like one that isn't WordPress (``NotWordPress``); a WordPress that times out or refuses stops the import,
+so pages already imported from it aren't overwritten by a crawl. Each page keeps its
 main content (``<main>``/``<article>``, else the block holding most of the text) without the navigation,
 header, footer, cookie banner or the builder's own chrome, and its pictures, from the site or the builder's
 picture host, are copied like WordPress's. A page whose words the browser draws (much of Wix) comes out empty
@@ -116,7 +120,19 @@ _FIELD_KINDS = {
 
 
 class ImportProblem(Exception):
-    """Something the importer can't get past, with the sentence to show."""
+    """Something the importer can't get past, with the sentence to show, and the HTTP status that caused it."""
+
+    def __init__(self, message: str = "", status: int | None = None):
+        super().__init__(message)
+        self.status = status
+
+
+class NotAPage(ImportProblem):
+    """An address that answered with something other than a web page, its body never read."""
+
+
+class NotWordPress(ImportProblem):
+    """The site answered, and isn't WordPress: read it page by page instead."""
 
 
 # ------------------------------------------------------------------------------------------- fetching
@@ -180,9 +196,10 @@ def _open(parts, address: str):
     return pool.urlopen("GET", target, headers=headers, redirect=False, preload_content=False)
 
 
-def fetch(url: str, max_bytes: int = MAX_BYTES) -> tuple[bytes, str, str]:
+def fetch(url: str, max_bytes: int = MAX_BYTES, html_only: bool = False) -> tuple[bytes, str, str]:
     """``(body, content type, final url)`` from a public web address, following a few redirects, within
-    ``max_bytes`` and ``DEADLINE`` seconds all told.
+    ``max_bytes`` and ``DEADLINE`` seconds all told. With ``html_only``, an answer that says it isn't HTML
+    raises ``NotAPage`` before its body is read.
     """
     deadline = time.monotonic() + DEADLINE
     for _hop in range(MAX_REDIRECTS + 1):
@@ -204,7 +221,11 @@ def fetch(url: str, max_bytes: int = MAX_BYTES) -> tuple[bytes, str, str]:
                     continue
                 if status != 200:
                     msg = f"{url} answered {status}."
-                    raise ImportProblem(msg)
+                    raise ImportProblem(msg, status=status)
+                content_type = headers.get("Content-Type", "")
+                if html_only and content_type and "html" not in content_type.lower():
+                    msg = f"{url} isn't a page."
+                    raise NotAPage(msg)
                 body = bytearray()
                 for chunk in chunks:
                     body += chunk
@@ -214,7 +235,7 @@ def fetch(url: str, max_bytes: int = MAX_BYTES) -> tuple[bytes, str, str]:
                     if time.monotonic() > deadline:
                         msg = f"{url} is too slow."
                         raise ImportProblem(msg)
-                return bytes(body), headers.get("Content-Type", ""), url
+                return bytes(body), content_type, url
             finally:
                 response.close()
         except (requests.RequestException, urllib3.exceptions.HTTPError) as error:
@@ -224,8 +245,15 @@ def fetch(url: str, max_bytes: int = MAX_BYTES) -> tuple[bytes, str, str]:
     raise ImportProblem(msg)
 
 
+#: Free site hosts that keep many people's sites on one host, each site under its own folder, with how
+#: many folders name one site: ``someone.wixsite.com/club``, ``sites.google.com/view/club``.
+PATH_HOSTED = {"wixsite.com": 1, "sites.google.com": 2}
+
+
 def wordpress_base(raw: str | None) -> tuple[str, str]:
-    """``(https://host, problem)`` from whatever was typed for the old site's address."""
+    """``(https://host, problem)`` from whatever was typed for the old site's address. On a host in
+    ``PATH_HOSTED`` the folder naming the site is kept too (``https://someone.wixsite.com/club``).
+    """
     raw = (raw or "").strip()
     if not raw:
         return "", "What's the old website's address?"
@@ -234,7 +262,23 @@ def wordpress_base(raw: str | None) -> tuple[str, str]:
     parts = urlsplit(raw)
     if parts.scheme not in ("http", "https") or not parts.hostname or parts.username or parts.port:
         return "", "That isn't a web address."
-    return f"{parts.scheme}://{parts.hostname.lower()}", ""
+    host = parts.hostname.lower()
+    return f"{parts.scheme}://{host}{_site_folder(host, parts.path)}", ""
+
+
+def _site_folder(host: str, path: str) -> str:
+    """The folder naming one site on a host in ``PATH_HOSTED`` (``/club``), else ``""``."""
+    depth = next((depth for shared, depth in PATH_HOSTED.items() if host == shared or host.endswith("." + shared)), 0)
+    folders = [folder for folder in unquote(path or "").split("/") if folder][:depth]
+    if not depth or len(folders) < depth or any(not re.fullmatch(r"[\w.~-]+", folder) for folder in folders):
+        return ""
+    return "/" + "/".join(folders)
+
+
+def _split_base(base: str) -> tuple[str, str]:
+    """``(https://host, /folder)`` from a base ``wordpress_base`` gave."""
+    parts = urlsplit(base)
+    return f"{parts.scheme}://{parts.netloc}", parts.path.rstrip("/")
 
 
 def not_wordpress(base: str) -> str:
@@ -244,20 +288,33 @@ def not_wordpress(base: str) -> str:
     )
 
 
+#: What a site that isn't WordPress answers for ``/wp-json/``. A 401, 403 or 429 is a WordPress (or its
+#: firewall) saying no, and a network failure says nothing: neither means the site should be crawled.
+_NO_WORDPRESS_STATUS = {400, 404, 405, 410, 501}
+
+
 def _listing(base: str, kind: str, fetch) -> list[dict]:
+    """The published rows of one kind. ``NotWordPress`` when the site answers like one that isn't; any
+    other first-page failure is an ``ImportProblem`` that stops the import.
+    """
     rows = []
     for number in range(1, MAX_LIST_PAGES + 1):
         url = f"{base}/wp-json/wp/v2/{kind}?per_page=100&page={number}&status=publish"
         try:
             body, _type, _url = fetch(url, max_bytes=MAX_LISTING_BYTES)
         except ImportProblem as error:
-            if number == 1:
-                raise ImportProblem(not_wordpress(base)) from error
-            break
+            if number > 1:
+                break
+            if error.status in _NO_WORDPRESS_STATUS:
+                raise NotWordPress(not_wordpress(base)) from error
+            msg = f"{base} couldn't be read, so nothing was imported: {error}"
+            raise ImportProblem(msg) from error
         try:
             batch = json.loads(body)
         except ValueError as error:
-            raise ImportProblem(not_wordpress(base)) from error
+            if number > 1:
+                break
+            raise NotWordPress(not_wordpress(base)) from error
         if not isinstance(batch, list) or not batch:
             break
         rows += [row for row in batch if isinstance(row, dict)]
@@ -280,9 +337,11 @@ def _rendered(value) -> str:
 
 
 class _Importer:
-    def __init__(self, site, base: str, user, fetch):
+    def __init__(self, site, base: str, user, fetch, folder: str = ""):
         self.site = site
         self.base = base
+        #: The folder of a shared host the site lives in (``/club``), read only by ``_HtmlImporter``.
+        self.folder = folder
         self.user = user
         self.fetch = fetch
         host = urlsplit(base).hostname
@@ -711,17 +770,23 @@ class _Importer:
         self.report["pages"] += 1
 
     def import_menu(self, soup) -> None:
-        from .models import SiteMenuLink, SitePage
-
         nav = soup.find("nav")
         if nav is None:
             return
         self.step("The menu")
-        for order, anchor in enumerate(nav.find_all("a", href=True)[:30]):
-            label = anchor.get_text(" ", strip=True)[:60]
+        self.save_menu(
+            [(anchor.get_text(" ", strip=True)[:60], anchor["href"]) for anchor in nav.find_all("a", href=True)]
+        )
+
+    def save_menu(self, items: list[tuple[str, str]]) -> None:
+        """The club's menu from the old one's ``(label, address)``s: a page here goes in it, anything else
+        becomes a menu link."""
+        from .models import SiteMenuLink, SitePage
+
+        for order, (label, address) in enumerate(items[:30]):
             if not label:
                 continue
-            target = self.link(anchor["href"])
+            target = self.link(address)
             page, path = None, ""
             if target.startswith("/") and "#" not in target and "?" not in target:
                 path, problem = club_sites.normalize_path(target)
@@ -739,13 +804,11 @@ class _Importer:
             self.report["menu"] += 1
 
     def run(self) -> dict:
-        from .models import SiteMedia
-
         self.step("Reading the list of pages")
         try:
             pages = _listing(self.base, "pages", self.fetch)
-        except ImportProblem:
-            return _HtmlImporter(self.site, self.base, self.user, self.fetch).run()
+        except NotWordPress:
+            return _HtmlImporter(self.site, self.base, self.user, self.fetch, folder=self.folder).run()
         self.step("Reading the list of news posts")
         posts = _listing(self.base, "posts", self.fetch)
         self.learn_hosts(self.other_addresses(pages + posts))
@@ -769,6 +832,14 @@ class _Importer:
                 f"Payment buttons not copied: {self.payment_buttons}. "
                 "Set up payment again where the pages had them (a form with a price, or your PayPal link)."
             )
+        return self.finish()
+
+    def finish(self) -> dict:
+        """The report, once the pages are saved: the files waiting, and their ``srcset`` spares kept for
+        ``copy_media``.
+        """
+        from .models import SiteMedia
+
         if self.alternates:
             kept = cache.get(_alternates_key(self.site)) or {}
             cache.set(_alternates_key(self.site), {**kept, **self.alternates}, REPORT_SECONDS)
@@ -781,6 +852,12 @@ class _Importer:
 
 #: Pages read from a site that isn't WordPress, the home page included.
 MAX_HTML_PAGES = 40
+#: Addresses tried, whatever they answer, the home page included: a menu of dead links ends too.
+MAX_HTML_FETCHES = 2 * MAX_HTML_PAGES
+#: Seconds one import of such a site may take, reading and saving together; the task's limit is above it.
+HTML_IMPORT_SECONDS = 600
+#: Of those, kept for saving what was read: room for one more slow page, and the saving itself.
+SAVE_SECONDS = DEADLINE + 60
 #: Where the site builders keep a site's pictures, each with how to get from a resized copy's address to the
 #: picture as uploaded: Wix adds ``/v1/fill/...``, GoDaddy ``/:/rs=w:1200``.
 PLATFORM_MEDIA_HOSTS = {
@@ -794,23 +871,48 @@ _NOT_A_PAGE = re.compile(
     r"\.(?!html?$|php$|aspx?$)[a-z0-9]{2,5}$|^/?(cart|checkout|account|login|search|members-area)(/|$)",
     re.IGNORECASE,
 )
-#: What isn't a page's own content, whichever builder drew it.
+#: Never part of a page's text.
+_CODE = "script, style, noscript, template"
+#: What isn't a page's own content, whichever builder drew it. Embedded frames stay, for ``clean_body`` to
+#: keep the ones it knows (a map, a video) as it does for WordPress.
 _CHROME = (
-    "script, style, noscript, template, svg, nav, header, footer, aside, iframe, "
+    "svg, nav, header, footer, aside, "
     "[role=navigation], [role=banner], [role=contentinfo], [aria-hidden=true], "
     "#WIX_ADS, #SITE_HEADER, #SITE_FOOTER, [data-testid=linkElement][aria-label*=Wix], "
     ".sqs-announcement-bar-dropzone, .sqs-cookie-banner-v2, #footer-sections, .header-announcement-bar-wrapper, "
     "[data-ux=Header], [data-ux=HeaderMedia], [data-ux=Footer], [data-aid=FOOTER_SECTION]"
 )
-_COOKIE_WORDS = re.compile(r"cookie|consent|gdpr", re.IGNORECASE)
+#: Where a site's menus are: what is read for pages to import, and what becomes the club's menu.
+_MENUS = "nav, [role=navigation], header, [data-ux=Nav], [data-ux=NavigationDrawer]"
+#: Words in an ``id`` or ``class`` that name a cookie banner, matched as whole words.
+_COOKIE_WORDS = {"cookie", "cookies", "consent", "gdpr"}
+#: The words of an ``id`` or class: ``cookie-banner``, ``cookie_bar`` and ``cookieBanner`` each have "cookie".
+_WORDS = re.compile(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])|\d+")
 #: What the largest text block may be.
 _BLOCKS = {"div", "section", "article", "main"}
 #: Fewer characters than this, and no picture, is an empty page.
 MIN_PAGE_TEXT = 20
 
 
+def _now() -> float:
+    return time.monotonic()
+
+
+def _names_cookies(tag) -> bool:
+    names = [tag.get("id") or "", *(tag.get("class") or [])]
+    return any(word.lower() in _COOKIE_WORDS for name in names for word in _WORDS.findall(name))
+
+
 class _HtmlImporter(_Importer):
     """A site that isn't WordPress, read from the HTML its server sends, one page at a time."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        #: One clock for reading and saving: what was read by then is saved.
+        self.deadline = _now() + HTML_IMPORT_SECONDS
+
+    def out_of_time(self, room: float = 0) -> bool:
+        return _now() > self.deadline - room
 
     def _copyable(self, url: str) -> str | None:
         """As for WordPress, and the builder's own picture host too, as the picture was uploaded."""
@@ -826,6 +928,27 @@ class _HtmlImporter(_Importer):
             return f"{parts.scheme}://{parts.netloc}{path}"
         return super()._copyable(url)
 
+    def _in_folder(self, path: str) -> str | None:
+        """``path`` without the site's folder on a shared host, or ``None`` when it's outside it."""
+        if not self.folder:
+            return path
+        if path == self.folder or path.startswith((f"{self.folder}/", f"{self.folder}?", f"{self.folder}#")):
+            rest = path[len(self.folder) :]
+            return rest if rest.startswith("/") else "/" + rest
+        return None
+
+    def local(self, url: str) -> str | None:
+        """As for WordPress, inside the site's folder on a shared host; another folder there is someone else's."""
+        path = super().local(url)
+        return None if path is None else self._in_folder(path)
+
+    def link(self, url: str) -> str:
+        url = (url or "").strip()
+        if self.folder and url and not url.startswith(("#", "mailto:", "tel:")) and not urlsplit(url).scheme:
+            # A relative link outside the folder is another site on the shared host, kept as its full address.
+            url = urljoin(self.base + "/", url)
+        return super().link(url)
+
     def page_key(self, url: str) -> str | None:
         """The page ``url`` names on this site, as a path to read once, or ``None`` when it isn't one to read."""
         url = (url or "").strip()
@@ -834,18 +957,37 @@ class _HtmlImporter(_Importer):
         parts = urlsplit(url)
         if parts.scheme not in ("http", "https") or (parts.hostname or "").lower() not in self.hosts:
             return None
-        path = "/" + (parts.path or "/").strip("/")
+        path = self._in_folder("/" + (parts.path or "/").strip("/"))
+        if path is None:
+            return None
+        path = "/" + path.strip("/")
         if _NOT_A_PAGE.search(path):
             return None
         return path
 
+    @staticmethod
+    def menu_anchors(soup) -> list:
+        """The links in the menus on ``soup``, each once, in order."""
+        found = []
+        for menu in soup.select(_MENUS):
+            found += [anchor for anchor in menu.find_all("a", href=True) if all(anchor is not seen for seen in found)]
+        return found
+
     def menu_links(self, soup, url: str) -> list[str]:
         """The page addresses the menus on ``soup`` link to, on this site; every link on it when it has none."""
-        menus = soup.select("nav, [role=navigation], header, [data-ux=Nav], [data-ux=NavigationDrawer]")
-        anchors = [anchor for menu in menus for anchor in menu.find_all("a", href=True)] or soup.find_all(
-            "a", href=True
-        )
+        anchors = self.menu_anchors(soup) or soup.find_all("a", href=True)
         return [urljoin(url, anchor["href"]) for anchor in anchors]
+
+    def menu_items(self, soup, url: str) -> list[tuple[str, str]]:
+        """``(label, address)`` for the club's menu, from the same menus the pages were found in."""
+        items, targets = [], set()
+        for anchor in self.menu_anchors(soup):
+            label = anchor.get_text(" ", strip=True)[:60]
+            target = urljoin(url, anchor["href"])
+            if label and target not in targets:
+                targets.add(target)
+                items.append((label, target))
+        return items
 
     @staticmethod
     def title_of(soup) -> str:
@@ -860,15 +1002,26 @@ class _HtmlImporter(_Importer):
 
     @staticmethod
     def content_of(soup):
-        """The element holding the page's own content, everything around it taken out."""
+        """The element holding the page's own content, everything around it taken out.
+
+        Nothing that holds ``<main>``, or most of the page's words, is taken as chrome, whatever its
+        ``class`` or ``aria-hidden`` says: a page wrapper marked ``cookie-consent-active`` is still the page.
+        """
         body = soup.body or soup
-        for tag in body.select(_CHROME):
+        for tag in body.select(_CODE):
+            tag.decompose()
+        total = len(body.get_text(" ", strip=True))
+
+        def is_the_page(tag) -> bool:
+            if tag.name == "main" or tag.get("role") == "main" or tag.select_one("main, [role=main]") is not None:
+                return True
+            return bool(total) and len(tag.get_text(" ", strip=True)) > total / 2
+
+        for tag in [*body.select(_CHROME), *body.find_all(_names_cookies)]:
             # An article's own header holds its heading.
             if tag.decomposed or (tag.name in ("header", "footer") and tag.find_parent(["main", "article"])):
                 continue
-            tag.decompose()
-        for tag in body.find_all(attrs={"id": _COOKIE_WORDS}) + body.find_all(attrs={"class": _COOKIE_WORDS}):
-            if not tag.decomposed:
+            if not is_the_page(tag):
                 tag.decompose()
         articles = body.select("article")
         found = body.select_one("main, [role=main]") or (articles[0] if len(articles) == 1 else None)
@@ -887,59 +1040,100 @@ class _HtmlImporter(_Importer):
                 return block
             block = biggest
 
-    def crawl(self) -> list[tuple[str, bytes]]:
-        """``(address, html)`` for the home page and each page the menus reach, breadth first, within the cap."""
+    def crawl(self) -> list[tuple[str, BeautifulSoup]]:
+        """``(address, parsed page)`` for the home page and each page the menus reach, breadth first, within
+        ``MAX_HTML_PAGES`` pages read, ``MAX_HTML_FETCHES`` addresses tried and the time there is to read.
+        """
+        start = self.base + self.folder + "/"
         try:
-            body, _type, final = self.fetch(self.base + "/", max_bytes=MAX_LISTING_BYTES)
+            body, _type, final = self.fetch(start, max_bytes=MAX_LISTING_BYTES, html_only=True)
         except ImportProblem as problem:
-            msg = f"{self.base} couldn't be read, so nothing was imported: {problem}"
+            msg = f"{self.base + self.folder} couldn't be read, so nothing was imported: {problem}"
             raise ImportProblem(msg) from problem
-        if self.page_key(final) is None:
-            msg = f"{self.base} sends visitors on to {urlsplit(final).hostname}: import from that address instead."
+        home_key = self.page_key(final)
+        if home_key is None:
+            if self.folder or urlsplit(final).hostname in self.hosts:
+                msg = f"{start} sends visitors to {final}, outside the site: import from the site's own address."
+            else:
+                msg = f"{self.base} sends visitors on to {urlsplit(final).hostname}: import from that address instead."
             raise ImportProblem(msg)
-        read = [(final, body)]
-        seen = {"/"}
+        read = [(final, BeautifulSoup(body, "html.parser"))]
+        # Addresses queued or read, and the pages read (where an address ended up, after its redirects).
+        seen = {"/", home_key}
+        read_keys = {home_key}
         queue = []
+        failed = []
+        tries = 1
         skipped = 0
+        stop = ""
         position = 0
         while position < len(read):
-            url, page = read[position]
+            url, soup = read[position]
             position += 1
-            for link in self.menu_links(BeautifulSoup(page, "html.parser"), url):
+            for link in self.menu_links(soup, url):
                 key = self.page_key(link)
                 if key is None or key in seen:
                     continue
                 seen.add(key)
                 queue.append(link)
-            while queue and len(read) < MAX_HTML_PAGES:
+            while queue and not stop:
+                if len(read) >= MAX_HTML_PAGES:
+                    stop = f"Only the first {MAX_HTML_PAGES} pages were read"
+                elif tries >= MAX_HTML_FETCHES:
+                    stop = f"Only the first {MAX_HTML_FETCHES} addresses were tried"
+                elif self.out_of_time(SAVE_SECONDS):
+                    stop = f"Time ran out after {len(read)} pages were read"
+                if stop:
+                    break
                 link = queue.pop(0)
+                if self.page_key(link) in read_keys:
+                    # Read already, under the address another link redirected to.
+                    continue
+                tries += 1
                 self.step(f"Reading {self.page_key(link)}")
                 try:
-                    page_body, content_type, page_final = self.fetch(link, max_bytes=MAX_LISTING_BYTES)
+                    page_body, content_type, page_final = self.fetch(link, max_bytes=MAX_LISTING_BYTES, html_only=True)
+                except NotAPage:
+                    continue
                 except ImportProblem as problem:
-                    self.problem(f"{link} wasn't copied: {problem}")
+                    failed.append(f"{link} wasn't copied: {problem}")
                     continue
                 if content_type and "html" not in content_type.lower():
                     continue
-                if self.page_key(page_final) is None:
+                final_key = self.page_key(page_final)
+                if final_key is None:
                     self.problem(f"{link} wasn't copied: it goes to another website.")
                     continue
-                read.append((page_final, page_body))
-            if len(read) >= MAX_HTML_PAGES:
+                if final_key in read_keys:
+                    # Another address for a page already read: a redirect, or the same page with a slash.
+                    continue
+                seen.add(final_key)
+                read_keys.add(final_key)
+                read.append((page_final, BeautifulSoup(page_body, "html.parser")))
+            if stop:
                 skipped += len(queue)
                 queue = []
         if skipped:
-            self.problem(f"Only the first {MAX_HTML_PAGES} pages were read; {skipped} more weren't copied.")
+            self.problem(f"{stop}; {skipped} more weren't copied.")
+        # A menu of dead links would otherwise fill the report.
+        for problem in failed[:MAX_FAILED_LISTED]:
+            self.problem(problem)
+        if len(failed) > MAX_FAILED_LISTED:
+            self.problem(f"{len(failed) - MAX_FAILED_LISTED} more addresses couldn't be read.")
         return read
 
     def run(self) -> dict:
-        from .models import SiteMedia, SitePage
+        from .models import SitePage
 
         pages = self.crawl()
-        home_soup = BeautifulSoup(pages[0][1], "html.parser")
+        home_url, home_soup = pages[0]
+        # Before content_of takes the menus out of the page.
+        menu = self.menu_items(home_soup, home_url)
         rows = []
-        for url, body in pages:
-            soup = BeautifulSoup(body, "html.parser")
+        for index, (url, soup) in enumerate(pages):
+            if self.out_of_time():
+                self.problem(f"Time ran out: {len(pages) - index} pages that were read weren't copied.")
+                break
             path, problem = self.page_path(url)
             title = self.title_of(soup) or path or "Page"
             if problem:
@@ -969,9 +1163,10 @@ class _HtmlImporter(_Importer):
             )
         with transaction.atomic():
             self.import_pages(rows)
-            self.import_menu(home_soup)
-        self.report["files"] = SiteMedia.objects.filter(site=self.site, copied=False, failed=False).count()
-        return self.report
+            if menu:
+                self.step("The menu")
+                self.save_menu(menu)
+        return self.finish()
 
 
 # --------------------------------------------------------------------------------------- media copying
@@ -1121,7 +1316,8 @@ def run(site, base: str, user, fetch=fetch) -> dict:
     """The import itself (the task calls this). Returns the report it saves."""
     report = {"source": base, "started": timezone.now().isoformat()}
     try:
-        report.update(_Importer(site, base, user, fetch).run())
+        origin, folder = _split_base(base)
+        report.update(_Importer(site, origin, user, fetch, folder=folder).run())
         report["state"] = "copying" if report["files"] else "done"
     except ImportProblem as problem:
         report.update({"state": "failed", "error": str(problem)})

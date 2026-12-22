@@ -1263,7 +1263,7 @@
       "justifications": {
         "read_only_justification": "Changes data on this site: delete one page of a club's website.",
         "open_world_justification": "Stays inside this site's own auctions and clubs, scoped to what the signed-in user may already see or do there.",
-        "destructive_justification": "It deletes a page of a club's public website with every saved version of it."
+        "destructive_justification": "It takes a page off a club's public website; restore_site_page brings it back, with its saved versions, for 30 days, after which it is deleted for good."
       }
     },
     "remove_site_post": {

@@ -1356,8 +1356,11 @@ class WebsiteFormTests(ClubSiteCase):
             self.assertEqual(site_forms.spaces_left(self.form), 0)
             self.answers().update(created_on=timezone.now() - timedelta(minutes=site_forms.HOLD_MINUTES + 1))
             self.assertEqual(site_forms.spaces_left(self.form), 2)
+            # Counted as places are: the abandoned unpaid ones aren't people signed up.
+            self.assertEqual(site_forms.people_signed_up(self.form), 0)
             self.assertEqual(self.send({"email": "next@example.com"}).status_code, 302)
         self.assertEqual(self.answers().count(), 3)
+        self.assertEqual(site_forms.people_signed_up(self.form), 1)
 
     def test_a_family_signs_up_together_under_one_email(self):
         from post_office.models import Email
@@ -1802,23 +1805,29 @@ class SiteImportTests(WritableMediaRoot, ClubSiteCase):
 
 
 class _BuiltSite:
-    """A site made with a site builder, for the importer, without the network: ``pages`` by address."""
+    """A site made with a site builder, for the importer, without the network: ``pages`` by address, and
+    ``redirects`` from one address to another."""
 
-    def __init__(self, host, pages):
+    def __init__(self, host, pages, redirects=None):
         self.base = f"https://{host}"
         self.pages = {self.base + path: body for path, body in pages.items()}
+        self.redirects = {self.base + old: self.base + new for old, new in (redirects or {}).items()}
         self.fetched = []
 
-    def __call__(self, url, max_bytes=None):
-        from auctions.site_import import ImportProblem
+    def __call__(self, url, max_bytes=None, html_only=False):
+        from auctions.site_import import ImportProblem, NotAPage
 
         self.fetched.append(url)
-        if url in self.pages:
-            return self.pages[url].encode(), "text/html; charset=utf-8", url
+        final = self.redirects.get(url, url)
+        if final in self.pages:
+            return self.pages[final].encode(), "text/html; charset=utf-8", final
         if urlsplit(url).path.endswith((".png", ".jpg")):
+            if html_only:
+                msg = f"{url} isn't a page."
+                raise NotAPage(msg)
             return _png(), "image/png", url
         msg = f"{url} answered 404."
-        raise ImportProblem(msg)
+        raise ImportProblem(msg, status=404)
 
     def pages_read(self):
         return [url for url in self.fetched if url in self.pages]
@@ -1980,10 +1989,10 @@ class SiteImportOtherBuildersTests(WritableMediaRoot, ClubSiteCase):
     def test_a_home_page_that_sends_visitors_elsewhere_is_refused(self):
         from auctions import site_import
 
-        def fetch(url, max_bytes=None):
+        def fetch(url, max_bytes=None, html_only=False):
             if "/wp-json/" in url:
                 msg = "404"
-                raise site_import.ImportProblem(msg)
+                raise site_import.ImportProblem(msg, status=404)
             return (
                 b"<html><body><main>Our page elsewhere</main></body></html>",
                 "text/html",
@@ -1993,6 +2002,274 @@ class SiteImportOtherBuildersTests(WritableMediaRoot, ClubSiteCase):
         report = site_import.run(self.site, "https://moved.example", self.admin, fetch=fetch)
         self.assertEqual(report["state"], "failed")
         self.assertIn("social.example", report["error"])
+
+
+@isolated_cache("site-import-review")
+class SiteImportLimitsTests(WritableMediaRoot, ClubSiteCase):
+    """What a crawl of a site that isn't WordPress may cost, and what it may take out of a page."""
+
+    def test_dead_links_count_against_the_cap(self):
+        from auctions import site_import
+
+        links = "".join(f'<a href="/gone-{number}">Gone {number}</a>' for number in range(500))
+        old = _BuiltSite(
+            "dead.example", {"/": _page("Club", f"<nav>{links}</nav><main><p>The home page words.</p></main>")}
+        )
+        report = site_import.run(self.site, old.base, self.admin, fetch=old)
+        tried = [url for url in old.fetched if "/wp-json/" not in url]
+        self.assertEqual(len(tried), site_import.MAX_HTML_FETCHES)
+        self.assertEqual(report["pages"], 1, report)
+        self.assertTrue(any(problem.startswith("Only the first 80 addresses") for problem in report["problems"]))
+
+    def test_what_was_read_is_saved_when_time_runs_out(self):
+        from auctions import site_import
+
+        links = "".join(f'<a href="/page-{number}">Page {number}</a>' for number in range(20))
+        pages = {"/": _page("Club", f"<nav>{links}</nav><main><p>The home page of the club.</p></main>")}
+        for number in range(20):
+            pages[f"/page-{number}"] = _page(f"Page {number}", f"<main><p>Words of page number {number}.</p></main>")
+        old = _BuiltSite("slow.example", pages)
+        clock = [0.0]
+
+        def slow(url, **kwargs):
+            clock[0] += 100
+            return old(url, **kwargs)
+
+        with mock.patch("auctions.site_import._now", side_effect=lambda: clock[0]):
+            report = site_import.run(self.site, old.base, self.admin, fetch=slow)
+        self.assertEqual(report["state"], "done", report)
+        self.assertGreater(report["pages"], 1)
+        self.assertLess(report["pages"], 21)
+        self.assertEqual(SitePage.objects.filter(site=self.site, path__startswith="page-").count(), report["pages"] - 1)
+        self.assertTrue(any(problem.startswith("Time ran out") for problem in report["problems"]), report)
+
+    def test_each_page_is_parsed_once_and_files_are_never_read_as_pages(self):
+        from bs4 import BeautifulSoup
+
+        from auctions import site_import
+
+        old = _BuiltSite(
+            "once.example",
+            {
+                "/": _page(
+                    "Club",
+                    '<nav><a href="/about">About</a><a href="/flyer.png">Flyer</a></nav><main><p>The words of the home page of the club.</p></main>',
+                ),
+                "/about": _page("About", "<main><p>About the club and its fish.</p></main>"),
+            },
+        )
+        with mock.patch("auctions.site_import.BeautifulSoup", wraps=BeautifulSoup) as parse:
+            report = site_import.run(self.site, old.base, self.admin, fetch=old)
+        self.assertEqual(report["pages"], 2, report)
+        self.assertEqual(len([call for call in parse.call_args_list if isinstance(call.args[0], bytes)]), 2)
+
+    def test_fetch_checks_the_content_type_before_reading(self):
+        from auctions import site_import
+
+        class Response:
+            status = 200
+            headers = {"Content-Type": "application/pdf"}
+
+            def stream(self, size):
+                msg = "the body was read"
+                raise AssertionError(msg)
+                yield b""
+
+            def close(self):
+                pass
+
+        with (
+            mock.patch("auctions.site_import._public_address", return_value="93.184.216.34"),
+            mock.patch("auctions.site_import._through_proxy", return_value=False),
+            mock.patch("auctions.site_import._open", return_value=Response()),
+        ):
+            with self.assertRaises(site_import.NotAPage):
+                site_import.fetch("https://files.example/flyer", html_only=True)
+
+    def test_a_cookie_class_or_hidden_wrapper_never_takes_the_page(self):
+        from bs4 import BeautifulSoup
+
+        from auctions import site_import
+
+        body = (
+            '<div id="wrapper" class="cookie-consent-active"><div id="cookie-notice">We use cookies here</div>'
+            '<div class="cookiesaver-box">Saver words stay</div>'
+            '<div aria-hidden="true"><main><p>The real words of the page are right here.</p>'
+            '<iframe src="https://www.youtube.com/embed/abc"></iframe></main></div></div>'
+        )
+        old = _BuiltSite("cookies.example", {"/": _page("Club", body)})
+        report = site_import.run(self.site, old.base, self.admin, fetch=old)
+        self.assertEqual(report["pages"], 1, report)
+        home = SitePage.objects.get(site=self.site, path="")
+        self.assertIn("The real words", home.body)
+        self.assertNotIn("We use cookies", home.body)
+        # An embed is kept as WordPress's are, for clean_body to judge.
+        self.assertIn("youtube.com/embed/abc", home.body)
+        # Whole words only: a class merely containing "cookie" isn't a banner.
+        wrapper = _page(
+            "Club",
+            '<div class="cookiesaver-box"><p>Saver words stay on the page.</p></div><div><p>Other words.</p></div>',
+        )
+        content = site_import._HtmlImporter.content_of(BeautifulSoup(wrapper, "html.parser"))
+        self.assertIn("Saver words", content.get_text())
+
+    def test_the_menu_comes_from_the_same_menus_as_the_pages(self):
+        from auctions import site_import
+
+        old = _BuiltSite(
+            "nav.example",
+            {
+                "/": _page(
+                    "Club",
+                    '<div data-ux="Nav"><a href="/about-us">About Us</a><a href="https://www.facebook.com/club">Facebook</a></div>'
+                    '<div data-ux="NavigationDrawer"><a href="/about-us">About Us</a></div>'
+                    "<main><p>The home page of the club, with words.</p></main>",
+                ),
+                "/about-us": _page("About Us", "<main><p>We have kept fish together for decades.</p></main>"),
+            },
+        )
+        report = site_import.run(self.site, old.base, self.admin, fetch=old)
+        self.assertEqual(report["pages"], 2, report)
+        self.assertTrue(SitePage.objects.get(site=self.site, path="about-us").show_in_menu)
+        self.assertEqual(report["menu"], 2)
+
+    def test_srcset_spares_are_kept_for_copying(self):
+        from django.core.cache import cache as the_cache
+
+        from auctions import site_import
+
+        picture = (
+            '<img src="https://static.wixstatic.com/media/a.png/v1/fill/w_10/a.png" '
+            'srcset="https://static.wixstatic.com/media/b.png 2x">'
+        )
+        old = _BuiltSite(
+            "spares.example", {"/": _page("Club", f"<main><p>Words of the home page.</p>{picture}</main>")}
+        )
+        site_import.run(self.site, old.base, self.admin, fetch=old)
+        self.assertEqual(
+            the_cache.get(site_import._alternates_key(self.site)),
+            {"https://static.wixstatic.com/media/a.png": ["https://static.wixstatic.com/media/b.png"]},
+        )
+
+    def test_a_free_wix_site_is_read_from_its_own_folder(self):
+        from auctions import site_import
+
+        self.assertEqual(
+            site_import.wordpress_base("someone.wixsite.com/fishclub/about")[0], "https://someone.wixsite.com/fishclub"
+        )
+        self.assertEqual(site_import.wordpress_base("club.example/about")[0], "https://club.example")
+        old = _BuiltSite(
+            "someone.wixsite.com",
+            {
+                "/fishclub/": _page(
+                    "Fish Club",
+                    '<nav><a href="/fishclub/about">About</a><a href="/otherclub/page">Theirs</a></nav>'
+                    '<main><p>Welcome to the fish club home page.</p><a href="/fishclub/about">Read about us</a></main>',
+                ),
+                "/fishclub/about": _page("About", "<main><p>About the fish club and its people.</p></main>"),
+                "/otherclub/page": _page("Theirs", "<main><p>Somebody else's site entirely.</p></main>"),
+            },
+        )
+        base, _problem = site_import.wordpress_base("someone.wixsite.com/fishclub")
+        report = site_import.run(self.site, base, self.admin, fetch=old)
+        self.assertEqual(report["pages"], 2, report)
+        self.assertNotIn(f"{old.base}/otherclub/page", old.fetched)
+        self.assertTrue(SitePage.objects.get(site=self.site, path="about").show_in_menu)
+        home = SitePage.objects.get(site=self.site, path="")
+        self.assertIn('href="/about"', home.body)
+        self.assertFalse(SitePage.objects.filter(site=self.site, path__startswith="fishclub").exists())
+
+    def test_a_redirect_never_reads_a_page_twice(self):
+        from auctions import site_import
+
+        old = _BuiltSite(
+            "moved.example",
+            {
+                "/": _page(
+                    "Club",
+                    '<nav><a href="/about-us">About</a><a href="/about">About too</a></nav><main><p>The words of the home page of the club.</p></main>',
+                ),
+                "/about": _page("About", "<main><p>About the club and its fish.</p></main>"),
+            },
+            redirects={"/about-us": "/about"},
+        )
+        report = site_import.run(self.site, old.base, self.admin, fetch=old)
+        self.assertEqual(report["pages"], 2, report)
+        self.assertNotIn(f"{old.base}/about", old.fetched)
+        self.assertEqual(SitePage.objects.get(site=self.site, path="about").revisions.count(), 1)
+
+    def test_a_wordpress_that_fails_or_refuses_is_never_crawled(self):
+        from auctions import site_import
+
+        for status in (None, 403):
+
+            def fetch(url, max_bytes=None, html_only=False, status=status):
+                if "/wp-json/" in url:
+                    msg = "Couldn't reach wp.example." if status is None else f"{url} answered {status}."
+                    raise site_import.ImportProblem(msg, status=status)
+                msg = f"crawled {url}"
+                raise AssertionError(msg)
+
+            report = site_import.run(self.site, "https://wp.example", self.admin, fetch=fetch)
+            self.assertEqual(report["state"], "failed", report)
+            self.assertIn("nothing was imported", report["error"])
+        self.assertEqual(SitePage.objects.get(site=self.site, path="").body, "<p>Hello fish</p>")
+
+
+class SiteReviewFixTests(SkillTests):
+    """Restoring pages and the nightly purge, as the review of feature requests #121-#123 left them."""
+
+    def setUp(self):
+        super().setUp()
+        self.pages_url = reverse("club_site_pages", kwargs={"slug": self.club.slug})
+        self.client.force_login(self.admin)
+
+    def test_a_bad_version_restores_nothing(self):
+        page = club_sites.save_page(self.site, self.admin, title="Swap", path="swap", body="<p>Fish</p>")
+        club_sites.delete_page(page)
+        result = self.run_skill("restore_site_page", {"page": "Swap", "version": 999999})
+        self.assertIn("error", result)
+        self.assertIsNotNone(SitePage.all_objects.get(pk=page.pk).deleted_at)
+
+    def test_which_page_is_asked_before_a_deleted_one_is_restored(self):
+        for title, path in (("Spring show", "spring-show"), ("Spring sale", "spring-sale"), ("Spring", "spring")):
+            club_sites.save_page(self.site, self.admin, title=title, path=path, body="")
+        deleted = SitePage.objects.get(site=self.site, path="spring")
+        club_sites.delete_page(deleted)
+        result = self.run_skill("restore_site_page", {"page": "Spring"})
+        self.assertIn("more_info_needed", result)
+        self.assertIsNotNone(SitePage.all_objects.get(pk=deleted.pk).deleted_at)
+
+    def test_a_second_board_page_comes_back_as_an_ordinary_page(self):
+        board = club_sites.save_page(self.site, self.admin, title="Board", path="board", body="")
+        SitePage.objects.filter(pk=board.pk).update(kind=SitePage.KIND_BOARD)
+        club_sites.delete_page(SitePage.objects.get(pk=board.pk))
+        other = club_sites.save_page(self.site, self.admin, title="Officers", path="officers", body="")
+        SitePage.objects.filter(pk=other.pk).update(kind=SitePage.KIND_BOARD)
+        response = self.client.post(self.pages_url, {"restore": board.pk}, follow=True)
+        self.assertContains(response, "came back as an ordinary page")
+        self.assertEqual(SitePage.objects.get(pk=board.pk).kind, SitePage.KIND_PAGE)
+        self.assertEqual(SitePage.objects.filter(site=self.site, kind=SitePage.KIND_BOARD).count(), 1)
+
+    def test_a_restore_that_isnt_a_number_is_not_found(self):
+        self.assertEqual(self.client.post(self.pages_url, {"restore": "abc"}).status_code, 404)
+
+    def test_one_purge_failing_doesnt_skip_the_other(self):
+        from auctions import tasks
+
+        with (
+            mock.patch("auctions.site_forms.purge_old", side_effect=RuntimeError("down")),
+            mock.patch("auctions.club_sites.purge_deleted_pages") as purge_pages,
+            self.assertLogs("auctions.tasks", level="ERROR"),
+        ):
+            tasks.purge_site_form_answers.apply()
+        purge_pages.assert_called_once()
+
+    def test_a_price_is_per_person(self):
+        from auctions.club_site_forms import SiteFormForm
+
+        self.assertIn("Per person", str(SiteFormForm(site=self.site).fields["price"].help_text))
+        self.assertIn("per person", palette_actions.ACTIONS["save_site_form"].params["price"])
 
 
 TARGET = "sites.auction.test"

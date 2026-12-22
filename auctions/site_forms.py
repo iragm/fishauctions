@@ -199,19 +199,17 @@ def holding_places(site_form):
 
 def spaces_left(site_form):
     """Places left on an event sign-up, or ``None`` with no limit. An unpaid place frees up after a while."""
-    from django.db.models import Sum
-
     if not site_form.capacity:
         return None
-    taken = holding_places(site_form).aggregate(taken=Sum("people"))["taken"] or 0
-    return max(site_form.capacity - taken, 0)
+    return max(site_form.capacity - people_signed_up(site_form), 0)
 
 
 def people_signed_up(site_form) -> int:
-    """How many people an event's sign-ups are for, every answer kept."""
+    """How many people an event's sign-ups are for, counted as ``spaces_left`` counts them: the sign-ups
+    holding places, so an abandoned unpaid one isn't."""
     from django.db.models import Sum
 
-    return site_form.submissions.aggregate(people=Sum("people"))["people"] or 0
+    return holding_places(site_form).aggregate(people=Sum("people"))["people"] or 0
 
 
 def takes_payment(club) -> bool:

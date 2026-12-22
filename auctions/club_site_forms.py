@@ -526,7 +526,7 @@ class SiteFormForm(_SiteItemForm):
         ].help_text = "Answers are kept under Answers and emailed, and it closes once the places are taken."
         self.fields["event"].help_text = "Shown with the form."
         self.fields["notify"].help_text = "Up to five addresses of the club or its members, separated by commas."
-        self.fields["price"].help_text = "In whole dollars, paid by PayPal or Square. Blank for free."
+        self.fields["price"].help_text = "Per person, in whole dollars, paid by PayPal or Square. Blank for free."
         self.fields["capacity"].help_text = "Blank for no limit."
         self.fields["is_open"].help_text = "Off keeps the form on the page but stops new answers."
         self.helper.layout = Layout(

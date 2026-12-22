@@ -513,9 +513,10 @@ def purge_square_offsite_payments(self):
     purge()
 
 
-@shared_task(bind=True, ignore_result=True)
+@shared_task(bind=True, ignore_result=True, soft_time_limit=900, time_limit=960)
 def import_club_site(self, site_pk, base, user_pk):
-    """Bring a club's old website over (auctions/site_import.py), then copy its files in batches."""
+    """Bring a club's old website over (auctions/site_import.py), then copy its files in batches. A site
+    read page by page stops reading at ``site_import.HTML_IMPORT_SECONDS``, well inside the soft limit."""
     from django.contrib.auth.models import User
 
     from auctions import site_import
@@ -640,8 +641,9 @@ def purge_site_form_answers(self):
     website pages deleted longer ago than they can be restored (``club_sites.DELETED_PAGE_DAYS``)."""
     from auctions import club_sites, site_forms
 
-    site_forms.purge_old()
-    club_sites.purge_deleted_pages()
+    # Each on its own, so one failing doesn't keep the other from running.
+    _safely("purge_site_form_answers", site_forms.purge_old)
+    _safely("purge_deleted_site_pages", club_sites.purge_deleted_pages)
 
 
 @shared_task(bind=True, ignore_result=True)

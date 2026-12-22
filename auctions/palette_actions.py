@@ -9079,14 +9079,19 @@ def restore_site_page(request, params: dict[str, Any]) -> dict[str, Any]:
     if problem:
         return problem
     page, problem = _site_page_or_problem(site, _str(params, "page"))
+    note = ""
     if problem:
-        deleted = _deleted_site_page(site, _str(params, "page"))
+        # Only a page that isn't on the site may be a deleted one; "which page?" is still the question.
+        deleted = _deleted_site_page(site, _str(params, "page")) if problem.get("error") else None
         if deleted is None:
             return problem
-        club_sites.restore_page(deleted)
+        version = _int(params, "version")
+        if version and not deleted.revisions.filter(pk=version).exists():
+            return _error(f"{deleted.title} has no version {params.get('version')}; read_site_page lists them.")
+        note = club_sites.restore_page(deleted)
         page = deleted
-        if not _int(params, "version"):
-            return _ok(f"Restored {page.title} at /{page.path}.", club=club.name)
+        if not version:
+            return _ok(f"Restored {page.title} at /{page.path}. {note}".strip(), club=club.name)
     revision = page.revisions.filter(pk=_int(params, "version") or 0).first()
     if revision is None:
         return _error(f"{page.title} has no version {params.get('version')}; read_site_page lists them.")
@@ -15264,7 +15269,7 @@ register(
             "after_sending": "string, optional. What the visitor sees once it's sent.",
             "email_answers_to": "string, optional. Comma-separated addresses; blank for the club's contact address.",
             "event": "string, optional. For an event sign-up: the club event, by title.",
-            "price": "integer, optional. For an event sign-up: whole dollars, paid by PayPal or Square.",
+            "price": "integer, optional. For an event sign-up: whole dollars per person, paid by PayPal or Square.",
             "places": "integer, optional. For an event sign-up: how many can sign up.",
             "open": "boolean, optional, default true. False stops it taking answers.",
             "questions": (

@@ -643,10 +643,13 @@ class ClubSitePagesView(_SiteEditorMixin, View):
         return render(request, "auctions/club_site/pages.html", context)
 
     def post(self, request, slug):
-        page = get_object_or_404(club_sites.deleted_pages(self.site), pk=request.POST.get("restore") or 0)
-        club_sites.restore_page(page)
+        pk = request.POST.get("restore") or ""
+        if not pk.isdecimal():
+            raise Http404
+        page = get_object_or_404(club_sites.deleted_pages(self.site), pk=int(pk))
+        note = club_sites.restore_page(page)
         _history(self.club, request.user, f"Restored the website page {page.title}")
-        messages.success(request, f"Restored {page.title}.")
+        messages.success(request, f"Restored {page.title}. {note}".strip())
         return redirect("club_site_pages", slug=self.club.slug)
 
 
