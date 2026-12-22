@@ -2455,10 +2455,11 @@ class ClubMember(CachedPropertiesMixin, ContactRecord):
             if (
                 new_reminder_30_days is not None
                 and (previous_reminder_30_days_due is None or new_reminder_30_days < previous_reminder_30_days_due)
-                and new_reminder_30_days < min_reminder
+                and new_reminder_30_days < timezone.now() + datetime.timedelta(days=7)
             ):
-                # Too late to say "30 days": pushed back, it said so with days to spare, or on the same
-                # night as "expires tomorrow". The final reminder is enough.
+                # Due now or within the week of a payment or change: pushed back, it would say "30 days"
+                # with fewer left, or land the same night as "expires tomorrow". The final one is enough.
+                # Further out, it goes on its real date, when it's true.
                 new_reminder_30_days = None
             self.membership_expiration_reminder_due = new_reminder
             self.membership_expiration_reminder_30_days_due = new_reminder_30_days

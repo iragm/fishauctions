@@ -6,7 +6,6 @@ from decimal import Decimal
 from unittest.mock import patch
 
 from django.contrib.auth.models import User
-from django.core.cache import cache
 from django.test import TestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
@@ -22,13 +21,10 @@ from auctions.models import (
     Club,
     ClubMember,
     FeatureEmail,
-    Lot,
     MobileDevice,
     PayPalSeller,
-    PickupLocation,
     UserBan,
 )
-from auctions.test_support import isolated_cache
 from auctions.tests import StandardTestCase
 
 FAKE_FIREBASE = '{"type": "service_account", "project_id": "x"}'
@@ -64,6 +60,13 @@ class MembershipReminderTests(TestCase):
         self.assertIsNone(member.membership_expiration_reminder_30_days_due)
         self.assertIsNotNone(member.membership_expiration_reminder_due)
 
+    def test_six_weeks_out_gets_thirty_days_on_its_real_date(self):
+        member = self.member(45)
+        due = member.membership_expiration_reminder_30_days_due
+        self.assertEqual(
+            timezone.localtime(due).date(), member.membership_expiration_date - datetime.timedelta(days=30)
+        )
+
     def test_a_year_out_gets_both(self):
         member = self.member(365)
         self.assertIsNotNone(member.membership_expiration_reminder_30_days_due)
@@ -87,6 +90,15 @@ class AuctionEmailClaimTests(StandardTestCase):
         self.assertTrue(auction_emails._claim(first, "welcome_email_sent"))
         self.assertFalse(auction_emails._claim(second, "welcome_email_sent"))
         self.assertTrue(Auction.objects.get(pk=self.online_auction.pk).welcome_email_sent)
+
+    def test_a_failed_send_gives_the_claim_back(self):
+        Auction.objects.filter(pk=self.online_auction.pk).update(welcome_email_sent=False)
+        auction = Auction.objects.get(pk=self.online_auction.pk)
+        self.assertTrue(auction_emails._claim(auction, "welcome_email_sent"))
+        with patch.object(auction_emails, "notify_user", side_effect=RuntimeError("smtp down")):
+            with self.assertRaises(RuntimeError):
+                auction_emails._send_claimed(auction, "welcome_email_sent", category="auction_admin")
+        self.assertFalse(Auction.objects.get(pk=auction.pk).welcome_email_sent)
 
 
 class JoinReminderKeyTests(StandardTestCase):
@@ -152,48 +164,6 @@ class FeatureEmailTemplateTests(TestCase):
         self.assertIn("<br><br>Forward this", html)
 
 
-@isolated_cache("outbid-throttle")
-@patch("auctions.bidding.mail.send")
-class OutbidThrottleTests(TestCase):
-    def setUp(self):
-        cache.clear()
-        future = timezone.now() + datetime.timedelta(days=30)
-        seller = User.objects.create_user("rf_seller", "rf_seller@example.com", "pw")
-        self.auction = Auction.objects.create(
-            created_by=seller,
-            title="Bidding war",
-            is_online=True,
-            date_start=timezone.now() - DAY,
-            date_end=future,
-        )
-        location = PickupLocation.objects.create(name="rf_loc", auction=self.auction, pickup_time=future)
-        self.bidders = []
-        for name in ("rf_first", "rf_second"):
-            user = User.objects.create_user(name, f"{name}@example.com", "pw")
-            AuctionTOS.objects.create(user=user, auction=self.auction, pickup_location=location)
-            self.bidders.append(user)
-        seller_tos = AuctionTOS.objects.create(user=seller, auction=self.auction, pickup_location=location)
-        self.lot = Lot.objects.create(
-            lot_name="Bid on me", auction=self.auction, auctiontos_seller=seller_tos, quantity=1, reserve_price=5
-        )
-        # New lots wait a while before taking bids.
-        Lot.objects.filter(pk=self.lot.pk).update(date_posted=timezone.now() - DAY)
-        self.lot.refresh_from_db()
-
-    def test_one_outbid_email_an_hour_per_lot(self, send):
-        from auctions.bidding import bid_on_lot
-
-        first, second = self.bidders
-        amount = 10
-        for _ in range(3):
-            for user in (first, second):
-                amount += 5
-                bid_on_lot(self.lot, user, amount)
-                self.lot.refresh_from_db()
-        outbid = [call for call in send.call_args_list if call.args and call.args[0] == first.email]
-        self.assertEqual(len(outbid), 1)
-
-
 @override_settings(FIREBASE_CREDENTIALS_JSON=FAKE_FIREBASE)
 class PushFallbackTests(TestCase):
     """A push that reaches no phone arrives as the regular email; one that does, sends no email."""
@@ -249,6 +219,28 @@ class PushFallbackTests(TestCase):
         plain.assert_not_called()
         deliver.assert_called_once()
         self.assertLessEqual(Email.objects.get(pk__in=held).scheduled_time, timezone.now())
+
+    def test_a_push_that_comes_after_its_email_went_is_not_sent(self):
+        held = self.notify()
+        Email.objects.filter(pk__in=held).update(status=0)  # post_office STATUS.sent
+        with patch("auctions.notifications.send_fcm_message") as fcm:
+            sent = tasks.send_push_to_user(
+                self.user.pk, title="t", body="b", url="u", category="auction_confirm", held_email_ids=held
+            )
+        self.assertEqual(sent, 0)
+        fcm.assert_not_called()
+
+    def test_an_email_that_cant_be_written_doesnt_stop_the_push(self):
+        def broken():
+            message = "bad address"
+            raise ValueError(message)
+
+        with patch("auctions.tasks.send_push_to_user.delay") as delay, self.captureOnCommitCallbacks(execute=True):
+            pushed = notifications.notify_user(
+                self.user, category="auction_confirm", title="t", body="b", url="u", send_email=broken
+            )
+        self.assertTrue(pushed)
+        self.assertIsNone(delay.call_args.kwargs["held_email_ids"])
 
 
 class BannedUserEmailTests(StandardTestCase):

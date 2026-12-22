@@ -951,6 +951,8 @@ def send_push_to_user(
         notifications.settle_held_emails(held_email_ids, pushed=True)
         return 0
 
+    if notifications.held_emails_already_went(held_email_ids):
+        return 0
     devices = MobileDevice.objects.filter(user=user, push_enabled=True).exclude(fcm_token="")
     sent_count = 0
     for device in devices:

@@ -701,7 +701,7 @@ class NotifyUserTests(TestCase):
         # The email is written and held, in case the push reaches no phone (notifications.hold_emails).
         self.assertEqual(sent, [1])
         delay.assert_called_once()
-        self.assertEqual(delay.call_args.kwargs["held_email_ids"], [])
+        self.assertIsNone(delay.call_args.kwargs["held_email_ids"], "nothing queued: the plain fallback stays")
 
     @override_settings(FIREBASE_CREDENTIALS_JSON=FAKE_FIREBASE)
     def test_invoices_are_always_emailed(self):

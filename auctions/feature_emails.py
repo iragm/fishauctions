@@ -402,6 +402,8 @@ def already_said(user, key: str) -> bool:
     return bool(covering) and FeatureEmail.objects.filter(user=user, kind__in=covering).exists()
 
 
+#: Quiet kinds no longer sent: rows of theirs still count toward the once-per-quiet-spell rule.
+RETIRED_QUIET_KEYS = ["palette"]
 QUIET_KEYS = [kind.key for kind in KINDS if kind.quiet]
 
 
@@ -474,7 +476,11 @@ def send_feature_emails(now=None) -> int:
     cap -= FeatureEmail.objects.filter(sent_on__gte=today).count()
     recently = set(FeatureEmail.objects.filter(sent_on__gte=now - SPACING).values_list("user_id", flat=True))
     had = set(FeatureEmail.objects.values_list("user_id", "kind"))
-    last_quiet = dict(FeatureEmail.objects.filter(kind__in=QUIET_KEYS).values_list("user_id").annotate(Max("sent_on")))
+    last_quiet = dict(
+        FeatureEmail.objects.filter(kind__in=QUIET_KEYS + RETIRED_QUIET_KEYS)
+        .values_list("user_id")
+        .annotate(Max("sent_on"))
+    )
     sent = 0
     run: dict = {}
     began = time.monotonic()

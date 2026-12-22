@@ -88,7 +88,7 @@ this only quotes its opening sentence.
   `APIKeyAuthentication`, `OptionalAPIKeyAuthentication`, `ApiKeyThrottle`
 - **`backups.py`** (318 lines)
   Nightly offsite backup of the core tables: dumped, gzipped, encrypted with ``age``, uploaded to R2.
-- **`bidding.py`** (447 lines)
+- **`bidding.py`** (441 lines)
   Bidding logic for lots.
   `check_bidding_permissions`, `reset_lot_end_time`, `bid_on_lot`, `place_bid_and_broadcast`
 - **`blockers.py`** (306 lines)
@@ -170,7 +170,7 @@ this only quotes its opening sentence.
 - **`error_views.py`** (87 lines)
   Error handlers that surface otherwise-swallowed tracebacks.
   `wants_page`, `error_404`, `error_500`, `error_403`, `csrf_failure`
-- **`feature_emails.py`** (511 lines)
+- **`feature_emails.py`** (517 lines)
   Telling people about a part of the site they aren't using, once per feature, a few times a year at most.
   `Kind`, `add_src`, `start_date`, `daily_cap`, `takes_cards`, `quiet_people`, `already_said`, `paused`, `check_reactions`, `send_feature_emails`
 - **`field_adoption.py`** (230 lines)
@@ -241,7 +241,7 @@ this only quotes its opening sentence.
 - **`model_caching.py`** (79 lines)
   ``@cached_property`` on a model, and the invalidation that makes it safe.
   `InvalidatesRelatedCache`, `CachedPropertiesMixin`
-- **`models.py`** (16759 lines)
+- **`models.py`** (16760 lines)
   The database: 80 models, mostly in one file because 29 of them form a single dependency cycle
 - **`moderation_admin.py`** (175 lines)
   The Django admin for the moderation queue: reports, copyright notices, strikes, and library documents.
@@ -258,9 +258,9 @@ this only quotes its opening sentence.
 - **`next_auction.py`** (292 lines)
   Asking an auction's creator to run the next one, automatically, at about the time it would be due.
   `title_stem`, `expected_gap`, `next_auction_due`, `should_skip`, `next_auction_candidates`, `send_next_auction_emails`, `anniversary_candidates`, `has_successor`, `had_one_just_before`, `send_anniversary_emails`
-- **`notifications.py`** (371 lines)
+- **`notifications.py`** (386 lines)
   Email to mobile-push routing.
-  `push_configured`, `user_prefers_push`, `user_has_app_push`, `notify_user`, `hold_emails`, `settle_held_emails`, `notify_running_total`, `send_fcm_message`, `send_fcm_data_message`
+  `push_configured`, `user_prefers_push`, `user_has_app_push`, `notify_user`, `hold_emails`, `held_emails_already_went`, `settle_held_emails`, `notify_running_total`, `send_fcm_message`, `send_fcm_data_message`
 - **`palette_actions.py`** (19104 lines)
   The things the command palette's assist, and ``/mcp/``, are allowed to do.
 - **`palette_assist.py`** (2319 lines)
@@ -356,7 +356,7 @@ this only quotes its opening sentence.
   `script_tag`, `club_url`, `auction_summary`, `auction_description`, `auction_event`, `club_events`
 - **`tables.py`** (1832 lines)
   The ``django_tables2`` tables behind every list on the site.
-- **`tasks.py`** (2212 lines)
+- **`tasks.py`** (2214 lines)
   Celery tasks for the auctions app. Many wrap the management command of the same name.
 - **`template_a11y.py`** (93 lines)
   Two accessibility rules a template cannot break twice, checked against template source.
@@ -411,7 +411,7 @@ this only quotes its opening sentence.
   Tests for the smaller auction surfaces: pickup locations, stats, bulk pages, watching, images.
 - **`test_auction_nav.py`** (182 lines)
   `AuctionNavTests`, `ClubSidebarMembersLinkTests`
-- **`test_auction_promos.py`** (495 lines)
+- **`test_auction_promos.py`** (496 lines)
   ``auction_promos``: when a promoted auction is announced, to whom, by which channel, and the sent log.
   `AuctionPromosTestCase`, `WindowTests`, `SendHourTests`, `AudienceTests`, `PushTests`, `SentLogTests`
 - **`test_auction_props.py`** (1299 lines)
@@ -556,9 +556,9 @@ this only quotes its opening sentence.
 - **`test_email_layout.py`** (218 lines)
   The HTML email layout: every seeded template and allauth's mail render on it, greet the same way,
   `render`, `LayoutTests`, `ClubHeaderTests`, `AllauthEmailTests`, `AllauthFlowTests`
-- **`test_email_review_fixes.py`** (276 lines)
+- **`test_email_review_fixes.py`** (268 lines)
   Fixes from the December 2026 review of every email: nothing sent twice, nothing at the wrong moment, and
-  `MembershipReminderTests`, `AuctionEmailClaimTests`, `JoinReminderKeyTests`, `NextAuctionSpacingTests`, `CoveredByTests`, `FeatureEmailTemplateTests`, `OutbidThrottleTests`, `PushFallbackTests`, `BannedUserEmailTests`
+  `MembershipReminderTests`, `AuctionEmailClaimTests`, `JoinReminderKeyTests`, `NextAuctionSpacingTests`, `CoveredByTests`, `FeatureEmailTemplateTests`, `PushFallbackTests`, `BannedUserEmailTests`
 - **`test_email_send_sites.py`** (386 lines)
   Every templated email, sent through post_office with real model objects, the way the site sends it.
   `SendSiteTests`, `SuiteMailBackendTests`
@@ -998,13 +998,13 @@ The library: documents people upload, read into text, and searched from ``/libra
 - **`android_testers_invite.py`** (138 lines)
   Invite Android users to the Google Play closed test, once.
   `eligible_users`, `invited_addresses`, `Command`
-- **`auction_emails.py`** (404 lines)
+- **`auction_emails.py`** (418 lines)
   The nightly email about auctions worth knowing about, and the Discord post beside it.
   `Command`
 - **`auction_promos.py`** (335 lines)
   Tell nearby users about a promoted auction, once each: by email, or by push for app users who chose push.
   `promotion_window`, `auctions_to_promote`, `user_timezone`, `is_last_chance`, `is_send_time`, `recipients`, `is_quiet`, `was_in_the_weekly_email`, `when_text`, `Command`
-- **`auctiontos_notifications.py`** (332 lines)
+- **`auctiontos_notifications.py`** (338 lines)
   The participant emails that follow joining an auction, run every few minutes by cron: welcome,
   `send_tos_notification`, `Command`
 - **`backfill_lot_species.py`** (391 lines)

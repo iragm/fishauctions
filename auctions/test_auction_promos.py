@@ -425,11 +425,12 @@ class SentLogTests(AuctionPromosTestCase):
         AuctionCampaign.objects.create(auction=auction, user=self.fan, email=self.fan.email)
         self.assertEqual(AuctionCampaign.objects.filter(auction=auction, user=self.fan).count(), 2)
         AuctionCampaign.objects.update(timestamp=NOW - 2 * DAY, email_sent=False)
+        AuctionCampaign.objects.filter(kind=AuctionCampaign.KIND_PROMO).update(email_sent=True)
         with patch("auctions.management.commands.auctiontos_notifications.mail.send") as send:
             call_command("auctiontos_notifications")
         rows = dict(AuctionCampaign.objects.filter(auction=auction).values_list("kind", "email_sent"))
-        # The reminder job picked up the view row and left the promo row alone...
-        self.assertEqual(rows, {AuctionCampaign.KIND_VIEW: True, AuctionCampaign.KIND_PROMO: False})
+        # The reminder job picked up the view row...
+        self.assertEqual(rows, {AuctionCampaign.KIND_VIEW: True, AuctionCampaign.KIND_PROMO: True})
         # ...without a second email about an auction the promotion already told them about.
         self.assertNotIn(self.fan.email, [call.args[0] for call in send.call_args_list if call.args])
 

@@ -20,8 +20,9 @@ from auctions.models import (
     AuctionCampaign,
     AuctionTOS,
     Lot,
+    PushNotificationSent,
 )
-from auctions.notifications import CATEGORY_ACCOUNT, CATEGORY_AUCTION_REMINDER, notify_user
+from auctions.notifications import CATEGORY_ACCOUNT, CATEGORY_AUCTION_REMINDER, CATEGORY_PROMO, notify_user
 
 #: How long after an online auction ends its sellers can still be reminded to print their labels.
 PRINT_REMINDER_WINDOW = datetime.timedelta(days=3)
@@ -245,10 +246,15 @@ class Command(BaseCommand):
             send_email = False
         if not campaign.auction.is_online and campaign.auction.started:
             send_email = False
-        if AuctionCampaign.objects.filter(
-            kind=AuctionCampaign.KIND_PROMO, user=campaign.user, auction=campaign.auction
-        ).exists():
-            # The promotion already told them about this auction.
+        if (
+            AuctionCampaign.objects.filter(
+                kind=AuctionCampaign.KIND_PROMO, user=campaign.user, auction=campaign.auction, email_sent=True
+            ).exists()
+            or PushNotificationSent.objects.filter(
+                user=campaign.user, auction=campaign.auction, category=CATEGORY_PROMO
+            ).exists()
+        ):
+            # The promotion already told them about this auction (a promo push that reached no phone didn't).
             send_email = False
         user_has_already_joined = AuctionTOS.objects.filter(user=campaign.user, auction=campaign.auction).first()
         # A row the club added still has a location to pick, which is what the reminder asks for.

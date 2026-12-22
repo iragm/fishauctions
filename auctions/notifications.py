@@ -116,7 +116,12 @@ def notify_user(user, *, category, title, body, url, send_email, auction_pk=None
 
     # The email is written now and held: the push task deletes it once a device takes the push, and
     # releases it when none does, so a failed push still arrives as the regular email.
-    held = hold_emails(send_email)
+    try:
+        held = hold_emails(send_email) or None
+    except Exception:
+        # The email couldn't be written; the push still goes, and the task's plain fallback covers it.
+        logger.exception("Couldn't write the email held for a %s push to user %s", category, user.pk)
+        held = None
     # After commit, so a push never announces a change that rolls back.
     transaction.on_commit(
         lambda: send_push_to_user.delay(
@@ -164,6 +169,16 @@ def hold_emails(send_email):
         if ids:
             Email.objects.filter(pk__in=ids).update(scheduled_time=timezone.now() + HOLD_FOR)
     return ids
+
+
+def held_emails_already_went(ids) -> bool:
+    """Whether every email held for a push has left the queue (sent, or failed and given up on): the
+    push task ran later than :data:`HOLD_FOR`, so the push itself would now be the duplicate."""
+    if not ids:
+        return False
+    from post_office.models import STATUS, Email
+
+    return not Email.objects.filter(pk__in=ids, status=STATUS.queued).exists()
 
 
 def settle_held_emails(ids, *, pushed):

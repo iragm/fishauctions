@@ -62,6 +62,17 @@ def _claim(auction, flag):
     return claimed
 
 
+def _send_claimed(auction, flag, **kwargs):
+    """``notify_user`` to the creator for a claimed ``flag``; a send that fails gives the claim back, so
+    the next run tries again."""
+    try:
+        notify_user(auction.created_by, **kwargs)
+    except Exception:
+        Auction.objects.filter(pk=auction.pk).update(**{flag: False})
+        setattr(auction, flag, False)
+        raise
+
+
 def _mark_sent(auction, *flags):
     """Set the sent flags with a queryset update: a full save of a row read at the start of the run
     overwrote concurrent edits and re-ran the auction's pre_save fix-ups.
@@ -135,8 +146,9 @@ class Command(BaseCommand):
             else:
                 subject = f"Thanks for creating {auction}!"
 
-            notify_user(
-                auction.created_by,
+            _send_claimed(
+                auction,
+                "welcome_email_sent",
                 category="auction_admin",
                 title=subject,
                 body=f"Tap to manage {auction}.",
@@ -166,8 +178,9 @@ class Command(BaseCommand):
             and now >= auction.invoice_email_due
             and _claim(auction, "invoice_email_sent")
         ):
-            notify_user(
-                auction.created_by,
+            _send_claimed(
+                auction,
+                "invoice_email_sent",
                 category="auction_admin",
                 title=f"Invoices are ready for {auction}",
                 body=f"Tap to review invoices for {auction}.",
@@ -192,8 +205,9 @@ class Command(BaseCommand):
             and now >= auction.followup_email_due
             and _claim(auction, "followup_email_sent")
         ):
-            notify_user(
-                auction.created_by,
+            _send_claimed(
+                auction,
+                "followup_email_sent",
                 category="auction_admin",
                 title=f"Thanks for running {auction}",
                 body=f"Tap to see how {auction} went.",
