@@ -3566,11 +3566,22 @@ class ClubMailRoute(models.Model):
         return self.local_part
 
 
+class LiveSitePageManager(models.Manager):
+    """Pages that aren't deleted: the default, so ``site.pages`` and every lookup skip a deleted page."""
+
+    def get_queryset(self):
+        return super().get_queryset().filter(deleted_at__isnull=True)
+
+
 class SitePage(models.Model):
     """One page of a club's site, at a path the club picked. The home page's path is empty.
 
     A page of a kind other than ``page`` shows its body and then something the site keeps for it: the
     club's events, its board, its sponsors or its news. Turning one of those off is unpublishing it.
+
+    Deleting one sets ``deleted_at`` (``club_sites.delete_page``): it keeps its address and history for
+    ``club_sites.DELETED_PAGE_DAYS`` so it can be restored, and is gone for good after that, or as soon as
+    another page takes its address.
     """
 
     KIND_PAGE = "page"
@@ -3596,6 +3607,10 @@ class SitePage(models.Model):
     menu_order = models.PositiveIntegerField(default=0)
     form = models.ForeignKey("SiteForm", null=True, blank=True, on_delete=models.SET_NULL, related_name="pages")
     updated_on = models.DateTimeField(auto_now=True)
+    deleted_at = models.DateTimeField(null=True, blank=True)
+
+    objects = LiveSitePageManager()
+    all_objects = models.Manager()
 
     class Meta:
         unique_together = (("site", "path"),)

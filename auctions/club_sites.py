@@ -432,7 +432,8 @@ def add_default_pages(site) -> None:
     from .models import SitePage
 
     for position, (kind, title, path) in enumerate(DEFAULT_PAGES, start=1):
-        if not site.pages.filter(kind=kind).exists() and not site.pages.filter(path=path).exists():
+        taken = SitePage.all_objects.filter(site=site, path=path).exists()
+        if not site.pages.filter(kind=kind).exists() and not taken:
             SitePage.objects.create(site=site, kind=kind, title=title, path=path, menu_order=position)
 
 
@@ -620,7 +621,11 @@ def page_at(site, path: str):
     page = SitePage.objects.filter(site=site, path=path).first()
     if page:
         return page, None
-    moved = SitePageRedirect.objects.filter(site=site, old_path=path).select_related("page").first()
+    moved = (
+        SitePageRedirect.objects.filter(site=site, old_path=path, page__deleted_at__isnull=True)
+        .select_related("page")
+        .first()
+    )
     return None, (moved.page if moved else None)
 
 
@@ -655,6 +660,8 @@ def save_page(site, user, *, page=None, title: str, path: str, body: str, **flag
     if "form" in flags:
         # None takes the form off the page.
         page.form = flags["form"]
+    # A deleted page still holds its address; a page that takes the address replaces it for good.
+    SitePage.all_objects.filter(site=site, path=path, deleted_at__isnull=False).exclude(pk=page.pk).delete()
     try:
         with transaction.atomic():
             page.save()
@@ -669,6 +676,49 @@ def save_page(site, user, *, page=None, title: str, path: str, body: str, **flag
     if stale:
         SitePageRevision.objects.filter(pk__in=stale).delete()
     return page
+
+
+#: Days a deleted page can be restored before ``purge_deleted_pages`` forgets it.
+DELETED_PAGE_DAYS = 30
+
+
+def delete_page(page) -> None:
+    """Take a page off the site, keeping it and its history for ``DELETED_PAGE_DAYS``."""
+    from django.utils import timezone
+
+    page.deleted_at = timezone.now()
+    page.save(update_fields=["deleted_at"])
+
+
+def deleted_pages(site):
+    """The site's deleted pages that can still be restored, most recently deleted first."""
+    import datetime
+
+    from django.utils import timezone
+
+    from .models import SitePage
+
+    since = timezone.now() - datetime.timedelta(days=DELETED_PAGE_DAYS)
+    return SitePage.all_objects.filter(site=site, deleted_at__gte=since).order_by("-deleted_at")
+
+
+def restore_page(page) -> None:
+    """Put a deleted page back where it was. Its address is still free: taking it purges the page."""
+    page.deleted_at = None
+    page.save(update_fields=["deleted_at"])
+
+
+def purge_deleted_pages(now=None) -> int:
+    """Forget pages deleted more than ``DELETED_PAGE_DAYS`` ago, with their history. Daily."""
+    import datetime
+
+    from django.utils import timezone
+
+    from .models import SitePage
+
+    cutoff = (now or timezone.now()) - datetime.timedelta(days=DELETED_PAGE_DAYS)
+    _, counts = SitePage.all_objects.filter(deleted_at__lt=cutoff).delete()
+    return counts.get(SitePage._meta.label, 0)
 
 
 def restore_revision(revision, user):

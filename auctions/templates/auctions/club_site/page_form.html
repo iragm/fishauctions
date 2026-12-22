@@ -13,7 +13,7 @@
   </div>
 </form>
 {% if page %}
-<form method="post" id="delete-page" data-confirm="This page and its history will be gone for good." data-confirm-title="Delete {{ page.title }}?" data-confirm-ok="Delete page" data-confirm-variant="danger">
+<form method="post" id="delete-page" data-confirm="You can restore it from Pages for 30 days." data-confirm-title="Delete {{ page.title }}?" data-confirm-ok="Delete page" data-confirm-variant="danger">
   {% csrf_token %}<input type="hidden" name="action" value="delete">
 </form>
 {% endif %}

@@ -631,14 +631,23 @@ class ClubSiteThemeView(_SiteEditorMixin, View):
 
 
 class ClubSitePagesView(_SiteEditorMixin, View):
-    """Every page of the website, each opening on the website ready to edit."""
+    """Every page of the website, each opening on the website ready to edit, and the deleted ones, which
+    POST restores."""
 
     def get(self, request, slug):
         site_url = club_sites.site_url(self.site).rstrip("/")
         pages = list(self.site.pages.all())
         for page in pages:
             page.edit_url = f"{site_url}{club_sites.page_url(page.path)}?edit=1"
-        return render(request, "auctions/club_site/pages.html", self._context(pages=pages))
+        context = self._context(pages=pages, deleted_pages=club_sites.deleted_pages(self.site))
+        return render(request, "auctions/club_site/pages.html", context)
+
+    def post(self, request, slug):
+        page = get_object_or_404(club_sites.deleted_pages(self.site), pk=request.POST.get("restore") or 0)
+        club_sites.restore_page(page)
+        _history(self.club, request.user, f"Restored the website page {page.title}")
+        messages.success(request, f"Restored {page.title}.")
+        return redirect("club_site_pages", slug=self.club.slug)
 
 
 class ClubSitePostsView(_SiteEditorMixin, View):
@@ -700,7 +709,7 @@ class ClubSitePageView(_SiteEditorMixin, View):
     def post(self, request, slug, pk=None):
         page = self._page(pk)
         if page and request.POST.get("action") == "delete":
-            page.delete()
+            club_sites.delete_page(page)
             _history(self.club, request.user, f"Deleted the website page {page.title}")
             messages.success(request, f"Deleted {page.title}.")
             return redirect("club_site_pages", slug=self.club.slug)
@@ -966,7 +975,10 @@ class ClubSiteDialogView(_SiteEditorMixin, View):
     def post(self, request, slug, what, pk=None):
         item = self._item(what, pk)
         if item is not None and request.POST.get("action") == "delete":
-            item.delete()
+            if what == "page":
+                club_sites.delete_page(item)
+            else:
+                item.delete()
             _history(self.club, request.user, f"Deleted a website {self.nouns[what]}: {_label(item)}")
             return JsonResponse({"saved": True, "go": "/" if what == "page" else ""})
         form = self._form(what, item, request.POST, request.FILES)

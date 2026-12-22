@@ -8878,6 +8878,10 @@ def club_site(request, params: dict[str, Any]) -> dict[str, Any]:
         "primary_color": site.primary_color,
         "accent_color": site.accent_color,
         "pages": pages,
+        "deleted_pages": [
+            {"title": page.title, "path": club_sites.page_url(page.path), "deleted": str(page.deleted_at.date())}
+            for page in club_sites.deleted_pages(site)[:LIST_LIMIT]
+        ],
         "posts": [
             {
                 "title": post.title,
@@ -9036,7 +9040,9 @@ def save_site_page(request, params: dict[str, Any]) -> dict[str, Any]:
 
 
 def remove_site_page(request, params: dict[str, Any]) -> dict[str, Any]:
-    """Delete one page of a club's website, with its history."""
+    """Delete one page of a club's website, restorable for ``club_sites.DELETED_PAGE_DAYS``."""
+    from . import club_sites
+
     club, site, problem = _club_site_or_problem(request, params)
     if problem:
         return problem
@@ -9045,13 +9051,28 @@ def remove_site_page(request, params: dict[str, Any]) -> dict[str, Any]:
     page, problem = _site_page_or_problem(site, _str(params, "page"))
     if problem:
         return problem
-    title = page.title
-    page.delete()
-    return _ok(f"Deleted {title} from {club.name}'s website.", club=club.name)
+    club_sites.delete_page(page)
+    return _ok(
+        f"Deleted {page.title} from {club.name}'s website. restore_site_page brings it back for "
+        f"{club_sites.DELETED_PAGE_DAYS} days.",
+        club=club.name,
+    )
+
+
+def _deleted_site_page(site, hint: str):
+    """A deleted page that can still be restored, by address or title, or None."""
+    from . import club_sites
+
+    hint = (hint or "").strip()
+    path, _ = club_sites.normalize_path(hint)
+    deleted = club_sites.deleted_pages(site)
+    return (deleted.filter(path=path).first() if hint in ("", "/") or path else None) or (
+        deleted.filter(title__iexact=hint).first() if hint else None
+    )
 
 
 def restore_site_page(request, params: dict[str, Any]) -> dict[str, Any]:
-    """Put a page back the way one of its saved versions had it."""
+    """Bring back a deleted page, or put a page back the way one of its saved versions had it."""
     from . import club_sites
 
     club, site, problem = _club_site_or_problem(request, params)
@@ -9059,7 +9080,13 @@ def restore_site_page(request, params: dict[str, Any]) -> dict[str, Any]:
         return problem
     page, problem = _site_page_or_problem(site, _str(params, "page"))
     if problem:
-        return problem
+        deleted = _deleted_site_page(site, _str(params, "page"))
+        if deleted is None:
+            return problem
+        club_sites.restore_page(deleted)
+        page = deleted
+        if not _int(params, "version"):
+            return _ok(f"Restored {page.title} at /{page.path}.", club=club.name)
     revision = page.revisions.filter(pk=_int(params, "version") or 0).first()
     if revision is None:
         return _error(f"{page.title} has no version {params.get('version')}; read_site_page lists them.")
@@ -14944,7 +14971,7 @@ register(
 register(
     Action(
         name="remove_site_page",
-        description="Delete one page of a club's website, and its saved versions. It can't be undone.",
+        description="Delete one page of a club's website. restore_site_page brings it back for 30 days.",
         params={"page": _SITE_PAGE, "club": _SITE_CLUB},
         danger=DANGER_CONFIRM,
         destructive=True,
@@ -14958,10 +14985,13 @@ register(
 register(
     Action(
         name="restore_site_page",
-        description="Put a website page back the way one of its saved versions had it. read_site_page lists them.",
+        description=(
+            "Bring back a website page deleted in the last 30 days, or put a page back the way one of its "
+            "saved versions had it. read_site_page lists the versions; club_site lists deleted pages."
+        ),
         params={
             "page": _SITE_PAGE,
-            "version": "integer, required. A version number from read_site_page.",
+            "version": "integer, optional for a deleted page. A version number from read_site_page.",
             "club": _SITE_CLUB,
         },
         danger=DANGER_CONFIRM,
@@ -18501,6 +18531,7 @@ SKILLS: dict[str, str] = {
     "ClubSiteThemeView": "set_club_site",
     "ClubSitePageView": "save_site_page",
     "ClubSitePageHistoryView": "restore_site_page",
+    "ClubSitePagesView": "restore_site_page",
     "ClubSitePostView": "save_site_post",
     "ClubSiteOfficerView": "save_site_officer",
     "ClubSiteMenuLinkView": "save_site_menu_link",

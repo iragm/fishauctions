@@ -1,5 +1,6 @@
 """Club websites (``auctions/club_sites.py``): routing by host, sign-in across, the editor and its skills."""
 
+import datetime
 import json
 import uuid
 from unittest import mock
@@ -516,6 +517,69 @@ class SkillTests(ClubSiteCase):
     def test_a_site_that_is_off_has_no_skills(self):
         club_sites.set_enabled(self.club, False)
         self.assertIn("isn't turned on", self.run_skill("club_site", {})["error"])
+
+
+class DeletedPageTests(SkillTests):
+    """Deleting a page hides it everywhere and keeps it to restore for ``DELETED_PAGE_DAYS``."""
+
+    def setUp(self):
+        super().setUp()
+        self.page = club_sites.save_page(self.site, self.admin, title="Swap", path="swap", body="<p>Fish</p>")
+        club_sites.save_page(self.site, self.admin, page=self.page, title="Swap", path="swap-meet", body="<p>Fish</p>")
+        self.client.force_login(self.admin)
+        edit = reverse("club_site_page_edit", kwargs={"slug": self.club.slug, "pk": self.page.pk})
+        self.client.post(edit, {"action": "delete"})
+        self.pages_url = reverse("club_site_pages", kwargs={"slug": self.club.slug})
+
+    def test_a_deleted_page_is_gone_from_the_site_and_the_editor(self):
+        self.assertIsNotNone(SitePage.all_objects.get(pk=self.page.pk).deleted_at)
+        self.assertEqual(self.get("/swap-meet/").status_code, 404)
+        # Nor does its old address lead to it.
+        self.assertEqual(self.get("/swap/").status_code, 404)
+        self.assertNotIn("Swap", [item["label"] for item in club_sites.menu(self.site)])
+        self.assertNotIn("/swap-meet/", [row["path"] for row in self.run_skill("club_site", {})["pages"]])
+        self.assertIn("error", self.run_skill("read_site_page", {"page": "Swap"}))
+        history = reverse("club_site_page_history", kwargs={"slug": self.club.slug, "pk": self.page.pk})
+        self.assertEqual(self.client.get(history).status_code, 404)
+        listing = self.client.get(self.pages_url).content.decode()
+        self.assertIn("Deleted pages", listing)
+        self.assertIn(f'name="restore" value="{self.page.pk}"', listing)
+
+    def test_restoring_puts_it_back_with_its_history(self):
+        self.client.post(self.pages_url, {"restore": self.page.pk})
+        self.assertEqual(self.get("/swap-meet/").status_code, 200)
+        self.assertEqual(self.get("/swap/")["Location"].rstrip("/").rsplit("/", 1)[-1], "swap-meet")
+        self.assertEqual(SitePage.objects.get(pk=self.page.pk).revisions.count(), 2)
+        self.assertNotIn("Deleted pages", self.client.get(self.pages_url).content.decode())
+        self.assertTrue(
+            ClubHistory.objects.filter(club=self.club, action__startswith="Restored the website page").exists()
+        )
+
+    def test_an_agent_deletes_and_restores_by_title(self):
+        self.client.post(self.pages_url, {"restore": self.page.pk})
+        result = self.run_skill("remove_site_page", {"page": "Swap"})
+        self.assertIn(f"{club_sites.DELETED_PAGE_DAYS} days", result["summary"])
+        self.assertEqual(self.run_skill("club_site", {})["deleted_pages"][0]["title"], "Swap")
+        result = self.run_skill("restore_site_page", {"page": "Swap"})
+        self.assertNotIn("error", result, result)
+        self.assertTrue(SitePage.objects.filter(pk=self.page.pk).exists())
+
+    def test_the_tools_say_how_long_a_page_waits(self):
+        for name in ("remove_site_page", "restore_site_page"):
+            self.assertIn(f"{club_sites.DELETED_PAGE_DAYS} days", palette_actions.ACTIONS[name].description)
+
+    def test_another_page_at_its_address_replaces_it(self):
+        club_sites.save_page(self.site, self.admin, title="New swap", path="swap-meet", body="")
+        self.assertFalse(SitePage.all_objects.filter(pk=self.page.pk).exists())
+
+    def test_old_deleted_pages_are_purged(self):
+        later = timezone.now() + datetime.timedelta(days=club_sites.DELETED_PAGE_DAYS + 1)
+        self.assertTrue(club_sites.deleted_pages(self.site).filter(pk=self.page.pk).exists())
+        self.assertEqual(club_sites.purge_deleted_pages(now=later), 1)
+        self.assertFalse(SitePage.all_objects.filter(pk=self.page.pk).exists())
+        self.assertFalse(SitePageRevision.objects.filter(page_id=self.page.pk).exists())
+        # And a page restored from too long ago can't be.
+        self.assertEqual(self.client.post(self.pages_url, {"restore": self.page.pk}).status_code, 404)
 
 
 class EnableThroughProposalTests(AdminEndpointCase):

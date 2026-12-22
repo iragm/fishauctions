@@ -636,10 +636,12 @@ def watch_club_domains(self):
 
 @shared_task(bind=True, ignore_result=True)
 def purge_site_form_answers(self):
-    """Forget what visitors sent through club website forms, past retention (auctions/site_forms.py)."""
-    from auctions import site_forms
+    """Forget what visitors sent through club website forms, past retention (auctions/site_forms.py), and
+    website pages deleted longer ago than they can be restored (``club_sites.DELETED_PAGE_DAYS``)."""
+    from auctions import club_sites, site_forms
 
     site_forms.purge_old()
+    club_sites.purge_deleted_pages()
 
 
 @shared_task(bind=True, ignore_result=True)

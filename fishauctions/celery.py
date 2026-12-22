@@ -80,7 +80,7 @@ app.conf.beat_schedule = {
         "task": "auctions.tasks.watch_club_domains",
         "schedule": 86400.0,  # Run every 24 hours
     },
-    # Answers sent through club website forms (auctions/site_forms.py) past retention.
+    # Answers sent through club website forms (auctions/site_forms.py) past retention, and deleted website pages.
     "purge_site_form_answers": {
         "task": "auctions.tasks.purge_site_form_answers",
         "schedule": 86400.0,  # Run every 24 hours
