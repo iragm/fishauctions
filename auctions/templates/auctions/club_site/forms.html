@@ -10,7 +10,8 @@
   {% for row in rows %}
   <div class="list-group-item d-flex flex-wrap gap-2 align-items-center">
     <div class="me-auto"><a class="fw-bold" href="{% url 'club_site_form_edit' club.slug row.form.pk %}">{{ row.form.title }}</a> <span class="text-muted small">{{ row.form.get_kind_display }}{% if not row.form.is_open %} (closed){% endif %}</span>
-      <div class="small text-muted">{% if row.pages %}On {% for title, url in row.pages %}<a href="{{ site_url }}{{ url|slice:'1:' }}" target="_blank" rel="noopener">{{ title }}</a>{% if not forloop.last %}, {% endif %}{% endfor %}{% else %}Not on a page yet: open a page's settings on your website and pick it.{% endif %}</div>
+      <div class="small text-muted">{% if row.pages %}On {% for title, url in row.pages %}<a href="{{ site_url }}{{ url|slice:'1:' }}" target="_blank" rel="noopener">{{ title }}</a>{% if not forloop.last %}, {% endif %}{% endfor %}{% else %}Not on a page yet. <a href="{% url 'club_site_page_add' club.slug %}?form={{ row.form.pk }}">Put it on a new page</a>{% endif %}</div>
+      {% for text, url_name, link in row.warnings %}<div class="small text-danger">{{ text }} <a href="{% url url_name club.slug %}">{{ link }}</a></div>{% endfor %}
     </div>
     {% if can_manage %}<a href="{% url 'club_site_form_answers' club.slug row.form.pk %}" class="btn btn-sm btn-secondary">{{ row.answers }} answer{{ row.answers|pluralize }}</a>{% endif %}
   </div>

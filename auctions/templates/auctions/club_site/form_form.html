@@ -4,7 +4,8 @@
 {% block content %}
 {{ form.media }}
 {% comment %}The questions are cards: drag one by its handle to move it, and the order is written into their hidden positions as the form is saved (club_site_form_editor.js). The event fields show only while "sign up for an event" is ticked.{% endcomment %}
-{% if item %}<p><a href="{% url 'club_site_form_answers' club.slug item.pk %}">Answers</a>{% if item.pages.exists %} &middot; On {% for page in item.pages.all %}{{ page.title }}{% if not forloop.last %}, {% endif %}{% endfor %}{% else %} &middot; <span class="text-muted">Not on a page yet: open a page's settings on your website and pick this form.</span>{% endif %}</p>{% endif %}
+{% if item %}<p><a href="{% url 'club_site_form_answers' club.slug item.pk %}">Answers</a>{% if item.pages.exists %} &middot; On {% for page in item.pages.all %}{{ page.title }}{% if not forloop.last %}, {% endif %}{% endfor %}{% else %} &middot; <span class="text-muted">Not on a page yet.</span> <a href="{% url 'club_site_page_add' club.slug %}?form={{ item.pk }}">Put it on a new page</a>{% endif %}</p>{% endif %}
+{% for text, url_name, link in warnings %}<div class="alert alert-warning text-dark py-2">{{ text }} <a class="alert-link text-dark" href="{% url url_name club.slug %}">{{ link }}</a></div>{% endfor %}
 <form method="post" data-site-form-editor>
   {% csrf_token %}
   <div class="card mb-3"><div class="card-body">{% crispy form %}</div></div>

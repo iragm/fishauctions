@@ -146,7 +146,10 @@ class PublicSiteTests(ClubSiteCase):
         club_sites.save_page(self.site, self.admin, title="Secret", path="secret", body="<p>s</p>", members_only=True)
         self.client.force_login(self.member)
         with mock.patch.object(Club, "charges_dues", new_callable=mock.PropertyMock, return_value=True):
-            self.assertEqual(self.get("/secret/").status_code, 404)
+            lapsed = self.get("/secret/")
+            # Not a missing page: where to renew, without the page's words.
+            self.assertContains(lapsed, "This page is for members.", status_code=403)
+            self.assertNotContains(lapsed, "<p>s</p>", status_code=403)
             ClubMember.objects.filter(user=self.member).update(membership_last_paid=timezone.localdate())
             self.assertEqual(self.get("/secret/").status_code, 200)
 
@@ -174,7 +177,7 @@ class PublicSiteTests(ClubSiteCase):
         self.assertEqual(response.status_code, 302)
         self.assertTrue(response["Location"].startswith("/a/login/"))
         self.client.force_login(self.outsider)
-        self.assertEqual(self.get("/secret/").status_code, 404)
+        self.assertContains(self.get("/secret/"), "This page is for members.", status_code=403)
         self.assertNotContains(self.get("/"), "Secret")
         self.client.force_login(self.member)
         self.assertContains(self.get("/secret/"), "<p>s</p>")
@@ -318,7 +321,10 @@ class SignInTests(ClubSiteCase):
         start = self._start(attacker)
         back = urlsplit(main_client.get(f"{start.path}?{start.query}")["Location"])
         self._start(victim)
-        self.assertEqual(self.get(f"{back.path}?{back.query}", client=victim).status_code, 400)
+        # The victim is sent back to sign in again, still signed out.
+        again = self.get(f"{back.path}?{back.query}", client=victim)
+        self.assertEqual(again.status_code, 302)
+        self.assertTrue(again["Location"].startswith("/a/login/"))
         self.assertNotIn("_auth_user_id", victim.session)
 
     def test_a_code_is_good_only_on_its_own_host(self):
@@ -353,7 +359,11 @@ class SignInTests(ClubSiteCase):
         url = reverse("club_site_authorize")
         with mock.patch.object(club_domains, "points_here", return_value=False):
             self.assertEqual(self.client.get("/", HTTP_HOST=host).status_code, 200)
-            self.assertEqual(self.client.get("/a/login/", HTTP_HOST=host).status_code, 404)
+            # Signing in there moves to the club's address here, which always can.
+            self.assertEqual(
+                self.client.get("/a/login/?next=/about/", HTTP_HOST=host)["Location"],
+                f"https://{self.host}/a/login/?next=/about/",
+            )
             self.assertEqual(self.client.get(url, {"host": host, "state": "x"}).status_code, 404)
         with mock.patch.object(club_domains, "points_here", return_value=True):
             response = self.client.get(url, {"host": host, "state": "x"})
@@ -1120,7 +1130,7 @@ class WebsiteFormTests(ClubSiteCase):
         # Only on its own site, and only a link this site signed.
         other = ClubSite.objects.create(club=Club.objects.create(name=_label(), site_enabled=True), subdomain=_label())
         self.assertEqual(self.client.post(path, HTTP_HOST=f"{other.subdomain}.{DOMAIN}").status_code, 404)
-        self.assertEqual(self.client.post("/sso/confirm/nonsense/", HTTP_HOST=self.host).status_code, 404)
+        self.assertContains(self.client.post("/sso/confirm/nonsense/", HTTP_HOST=self.host), "expired")
         self.assertEqual(site_forms.confirm(site_forms.confirm_token(answer)[:-2] + "xx"), None)
 
     def test_a_sign_up_can_ask_again_but_a_flood_stops(self):
@@ -1762,7 +1772,7 @@ class DomainTests(_DomainCase):
             status_code=301,
             fetch_redirect_response=False,
         )
-        self.assertNotEqual(self.get("/sso/callback/").status_code, 302)
+        self.assertNotIn(self.domain, self.get("/sso/callback/").get("Location", ""))
         self.assertEqual(self.client.post(self.url, {"action": "check", "domain": "abc"}).status_code, 404)
         # Once the domain points elsewhere, the subdomain stops sending visitors there.
         from auctions import club_domains
@@ -3372,3 +3382,51 @@ class RoundFiveReviewTests(ClubSiteCase):
         self.assertNotIn("bap-chart", html)
         self.assertNotIn("clubSidebar", html)
         self.assertIn('id="meetings"', html)
+
+
+class SupportProofTests(ClubSiteCase):
+    """The problems a club would otherwise write in about, said where they happen."""
+
+    def setUp(self):
+        super().setUp()
+        self.editor = Client()
+        self.editor.force_login(self.admin)
+
+    def test_a_form_says_what_elsewhere_stops_it_working(self):
+        from auctions import site_forms
+        from auctions.models import SiteForm
+
+        join = SiteForm.objects.create(site=self.site, title="Join us", kind="join")
+        contact = SiteForm.objects.create(site=self.site, title="Contact", kind="contact")
+        mailing = SiteForm.objects.create(site=self.site, title="News", kind="mailing")
+        self.assertIn("Joining is turned off", site_forms.warnings(join)[0][0])
+        self.assertIn("Mailchimp or Brevo", site_forms.warnings(mailing)[0][0])
+        listing = self.editor.get(reverse("club_site_forms", kwargs={"slug": self.club.slug}))
+        self.assertContains(listing, "Joining is turned off")
+        self.assertContains(listing, reverse("club_edit", kwargs={"slug": self.club.slug}))
+        edit = self.editor.get(reverse("club_site_form_edit", kwargs={"slug": self.club.slug, "pk": mailing.pk}))
+        self.assertContains(edit, "Mailchimp or Brevo")
+        self.assertEqual(site_forms.warnings(contact), [])
+        Club.objects.filter(pk=self.club.pk).update(allow_joining=True)
+        join.refresh_from_db()
+        self.assertEqual(site_forms.warnings(join), [])
+
+    def test_a_form_not_on_a_page_can_start_one(self):
+        from auctions.models import SiteForm
+
+        site_form = SiteForm.objects.create(site=self.site, title="Spring Swap Sign-up", kind="contact")
+        add = reverse("club_site_page_add", kwargs={"slug": self.club.slug})
+        self.assertContains(
+            self.editor.get(reverse("club_site_forms", kwargs={"slug": self.club.slug})), f"{add}?form={site_form.pk}"
+        )
+        form = self.editor.get(add, {"form": site_form.pk}).context["form"]
+        self.assertEqual(form.initial["path"], "spring-swap-sign-up")
+        self.assertEqual(form.initial["form"], site_form)
+        # Another club's form is never offered.
+        other = ClubSite.objects.create(club=Club.objects.create(name=_label(), site_enabled=True), subdomain=_label())
+        theirs = SiteForm.objects.create(site=other, title="Theirs", kind="contact")
+        self.assertNotIn("form", self.editor.get(add, {"form": theirs.pk}).context["form"].initial)
+
+    def test_a_stale_sign_in_without_cookies_says_so(self):
+        response = self.get("/sso/callback/?state=x&code=y", client=Client())
+        self.assertContains(response, "cookies", status_code=400)
