@@ -347,10 +347,16 @@ class IconEmailTests(Helpers):
         for kind in ("monthly_invite", "club_tools", "thanks"):
             ClubEmail.objects.create(club=self.club, kind=kind)
 
-    def test_waits_a_day_after_the_first_auction(self, send):
-        self.auction("Spring auction", posted_days_ago=0)
+    def test_waits_until_the_second_auction_is_over(self, send):
+        self.auction("Spring auction", posted_days_ago=40)
         club_emails.send_club_emails()
-        self.assertEqual(self.sent(send), [])
+        self.assertEqual(self.sent(send), [], "one auction isn't enough")
+        self.auction("Fall auction", posted_days_ago=5, ended_days_ago=-3)
+        club_emails.send_club_emails()
+        self.assertEqual(self.sent(send), [], "the second hasn't ended")
+        Auction.objects.filter(title="Fall auction").update(date_end=timezone.now() - DAY)
+        club_emails.send_club_emails()
+        self.assertEqual(self.sent(send), [(self.creator.email, "club_email_add_icon")])
 
     def test_goes_once_to_the_latest_auctions_creator(self, send):
         self.auction("Spring auction", posted_days_ago=400)
@@ -368,6 +374,8 @@ class IconEmailTests(Helpers):
 
     def test_a_club_with_an_icon_isnt_asked(self, send):
         Club.objects.filter(pk=self.club.pk).update(icon="club_icons/icon.png")
+        self.auction("Winter auction", posted_days_ago=40)
+        self.auction("Winter auction", posted_days_ago=40)
         self.auction("Spring auction", posted_days_ago=5)
         club_emails.send_club_emails()
         self.assertEqual(self.sent(send), [])
@@ -395,11 +403,12 @@ class IconEmailTests(Helpers):
         self.auction("Summer auction", posted_days_ago=0)
         Auction.objects.filter(title="Spring auction").delete()
         club_emails.send_club_emails()
-        self.assertEqual(self.sent(send), [], "the first real auction is less than a day old")
+        self.assertEqual(self.sent(send), [], "only one real auction")
 
     def test_a_creator_who_cant_edit_the_club_hands_it_to_one_who_can(self, send):
         viewer = User.objects.create_user("ce_viewer", "ce_viewer@example.com", "pw")
         ClubMember.objects.create(club=self.club, user=viewer, name="Ce Viewer", permission_view=True)
+        self.auction("Winter auction", posted_days_ago=40)
         self.auction("Spring auction", posted_days_ago=5, creator=viewer)
         club_emails.send_club_emails()
         self.assertEqual(
@@ -410,6 +419,7 @@ class IconEmailTests(Helpers):
     def test_nobody_who_can_edit_leaves_the_club_unclaimed(self, send):
         ClubMember.objects.filter(club=self.club).update(permission_admin=False, permission_edit_club=False)
         ClubMember.objects.filter(club=self.club).update(permission_view=True)
+        self.auction("Winter auction", posted_days_ago=40)
         self.auction("Spring auction", posted_days_ago=5)
         club_emails.send_club_emails()
         self.assertEqual(self.sent(send), [])
@@ -421,6 +431,7 @@ class IconTemplateTests(Helpers):
         ClubEmail.objects.filter(club=self.club, kind="add_icon").delete()
         for kind in ("monthly_invite", "club_tools", "thanks"):
             ClubEmail.objects.create(club=self.club, kind=kind)
+        self.auction("Winter auction", posted_days_ago=40)
         self.auction("Spring auction", posted_days_ago=5)
         club_emails.send_club_emails()
         email = Email.objects.filter(to=self.creator.email).latest("id")

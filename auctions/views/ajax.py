@@ -15,7 +15,7 @@ from django.contrib.auth.models import User
 from django.contrib.sites.models import Site
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.core.files.base import ContentFile
-from django.db import transaction
+from django.db import IntegrityError, transaction
 from django.db.models import (
     Q,
 )
@@ -563,13 +563,15 @@ class PageViewCreate(APIView):
                 if not source:
                     source = referrer
                 try:
-                    campaign = AuctionCampaign.objects.create(
-                        auction=auction,
-                        user=user,
-                        email=user.email,
-                        source=source[:200],
-                    )
-                except ValidationError:
+                    with transaction.atomic():
+                        campaign = AuctionCampaign.objects.create(
+                            auction=auction,
+                            user=user,
+                            email=user.email,
+                            source=source[:200],
+                            promo_key=AuctionCampaign.view_key_for(auction, user),
+                        )
+                except (ValidationError, IntegrityError):
                     # campaign already exists
                     pass
         return HttpResponse("Success")

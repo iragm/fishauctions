@@ -5,7 +5,7 @@ from django.db import migrations, models
 
 class Migration(migrations.Migration):
     dependencies = [
-        ("auctions", "0571_speaker_library_emails"),
+        ("auctions", "0572_email_review_wording"),
     ]
 
     operations = [

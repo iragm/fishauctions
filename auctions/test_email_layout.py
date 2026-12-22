@@ -10,7 +10,7 @@ from django.contrib.auth.models import User
 from django.contrib.sessions.backends.db import SessionStore
 from django.core import mail
 from django.template import Context, Template
-from django.test import RequestFactory, TestCase
+from django.test import RequestFactory, TestCase, override_settings
 from django.urls import reverse
 from post_office.models import EmailTemplate
 
@@ -184,6 +184,12 @@ class AllauthFlowTests(TestCase):
         self.assertIn("Reset your password", self.html(message))
         self.assertIn("icon-footer.png", self.html(message))
 
+    def test_password_reset_for_an_unknown_address_sends_nothing(self):
+        """Sign-in codes work for any address, so nobody is told an address has no account."""
+        self.client.post(reverse("account_reset_password"), {"email": "stranger@example.com"})
+        self.assertEqual([message for message in mail.outbox if "stranger@example.com" in message.to], [])
+
+    @override_settings(ACCOUNT_EMAIL_UNKNOWN_ACCOUNTS=True)
     def test_password_reset_for_an_unknown_address_never_greets_the_visitor(self):
         visitor = User.objects.create_user(username="visitor", password="x", first_name="Vera")
         self.client.force_login(visitor)

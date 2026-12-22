@@ -418,18 +418,21 @@ class SentLogTests(AuctionPromosTestCase):
             {"JOINED"},
         )
 
-    def test_a_promo_does_not_block_or_trigger_the_join_reminder(self):
+    def test_a_promo_is_not_followed_by_a_join_reminder(self):
         auction = self.make_auction(starts=NOW + 5 * DAY)
         self.run_job()
         # Viewing afterwards still starts the join reminder's own row.
         AuctionCampaign.objects.create(auction=auction, user=self.fan, email=self.fan.email)
         self.assertEqual(AuctionCampaign.objects.filter(auction=auction, user=self.fan).count(), 2)
         AuctionCampaign.objects.update(timestamp=NOW - 2 * DAY, email_sent=False)
-        with patch("auctions.management.commands.auctiontos_notifications.mail.send"):
+        AuctionCampaign.objects.filter(kind=AuctionCampaign.KIND_PROMO).update(email_sent=True)
+        with patch("auctions.management.commands.auctiontos_notifications.mail.send") as send:
             call_command("auctiontos_notifications")
         rows = dict(AuctionCampaign.objects.filter(auction=auction).values_list("kind", "email_sent"))
-        # The reminder job picked up the view row and left the promo row alone.
-        self.assertEqual(rows, {AuctionCampaign.KIND_VIEW: True, AuctionCampaign.KIND_PROMO: False})
+        # The reminder job picked up the view row...
+        self.assertEqual(rows, {AuctionCampaign.KIND_VIEW: True, AuctionCampaign.KIND_PROMO: True})
+        # ...without a second email about an auction the promotion already told them about.
+        self.assertNotIn(self.fan.email, [call.args[0] for call in send.call_args_list if call.args])
 
     def test_the_database_stops_a_second_claim(self):
         """Two runs racing: the other one's claim is already in (as far as this run can tell, it isn't)."""

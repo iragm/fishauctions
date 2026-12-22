@@ -143,13 +143,22 @@ class SendTests(Helpers):
         self.assertEqual(kinds, {"fe_quiet": "library"})
 
     @patch(SEND)
-    def test_after_the_library_comes_the_palette(self, send):
+    def test_after_the_library_a_member_who_runs_nothing_hears_no_more(self, send):
         reader = User.objects.create_user("fe_reader", "fe_reader@example.com", "pw")
         _seen(reader, 60)
         FeatureEmail.objects.create(user=reader, kind="library")
         FeatureEmail.objects.filter(user=reader).update(sent_on=timezone.now() - datetime.timedelta(days=200))
         feature_emails.send_feature_emails()
-        self.assertTrue(FeatureEmail.objects.filter(user=reader, kind="palette").exists())
+        self.assertEqual(list(FeatureEmail.objects.filter(user=reader).values_list("kind", flat=True)), ["library"])
+
+    @patch(SEND)
+    def test_an_organizer_who_had_the_library_email_never_gets_the_feature_one(self, send):
+        reader = User.objects.create_user("fe_organizer_reader", "fe_organizer_reader@example.com", "pw")
+        _seen(reader, 60)
+        FeatureEmail.objects.create(user=reader, kind="organizer_library")
+        FeatureEmail.objects.filter(user=reader).update(sent_on=timezone.now() - datetime.timedelta(days=200))
+        feature_emails.send_feature_emails()
+        self.assertFalse(FeatureEmail.objects.filter(user=reader, kind="library").exists())
 
     def test_add_src_keeps_the_fragment_last(self):
         self.assertEqual(feature_emails.add_src("/a/?x=1#lots", "embed"), "/a/?x=1&src=embed#lots")
@@ -188,7 +197,7 @@ class SendTests(Helpers):
     def test_opt_outs_pause_everything(self, send):
         for n in range(feature_emails.WATCH_MIN_SENT):
             user = User.objects.create_user(f"fe_watch{n}", f"fe_watch{n}@example.com", "pw")
-            FeatureEmail.objects.create(user=user, kind="palette")
+            FeatureEmail.objects.create(user=user, kind="library")
         UserData.objects.filter(user__username__in=["fe_watch0", "fe_watch1"]).update(has_unsubscribed=True)
         self.ended_auction()
         self.assertEqual(feature_emails.send_feature_emails(), 0)
@@ -298,13 +307,13 @@ class ResultsTests(Helpers):
     def test_counts_per_kind(self):
         clicker = User.objects.create_user("fe_clicker", "fe_clicker@example.com", "pw")
         quitter = User.objects.create_user("fe_quitter", "fe_quitter@example.com", "pw")
-        FeatureEmail.objects.create(user=clicker, kind="palette")
-        FeatureEmail.objects.create(user=quitter, kind="palette")
+        FeatureEmail.objects.create(user=clicker, kind="library")
+        FeatureEmail.objects.create(user=quitter, kind="library")
         UserData.objects.filter(user=quitter).update(email_me_about_new_features=False)
         from auctions.models import PageView
 
-        PageView.objects.create(user=clicker, source="email_palette", url="/")
+        PageView.objects.create(user=clicker, source="email_library", url="/")
         result = self.run_report("feature_email_results")
-        row = next(row for row in result["by_kind"] if row["kind"] == "palette")
+        row = next(row for row in result["by_kind"] if row["kind"] == "library")
         self.assertEqual((row["sent"], row["clicked"], row["opted_out"]), (2, 1, 1))
         self.assertEqual(result["cap_today"], 1600)

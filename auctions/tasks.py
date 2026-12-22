@@ -290,15 +290,19 @@ def _render_membership_email_html(
     closing_text="",
     wallet_buttons_html="",
     footer=None,
+    message_first=False,
 ):
     html_parts = [f"Hey {escape(_greeting_name(member))},<br><br>"]
+    if message_first:
+        html_parts.append(f"{escape(message_text)}<br><br>")
     if opening_text:
         html_parts.append(escape(opening_text).replace("\n", "<br>"))
         html_parts.append("<br><br>")
     if intro_text:
         html_parts.append(escape(intro_text).replace("\n", "<br>"))
         html_parts.append("<br><br>")
-    html_parts.append(f"{escape(message_text)}<br><br>")
+    if not message_first:
+        html_parts.append(f"{escape(message_text)}<br><br>")
     html_parts.append(link_button(membership_link, "View your membership"))
     if barcode_url:
         html_parts.append(
@@ -372,11 +376,18 @@ def send_club_member_email(member, subject, message_text, email_type="welcome", 
     if include_event:
         next_text, next_html = next_event_fragment(member.club, current_site, include_event=include_event)
 
+    # "Your membership expires in 30 days" comes first, so the club's opening ("You can pay at this
+    # link:") sits right above the button.
+    message_first = email_type == "expiring_soon"
     text_parts = [f"Hey {_greeting_name(member)},", ""]
+    if message_first:
+        text_parts.extend([message_text, ""])
     if opening_text:
         text_parts.extend([opening_text, ""])
     text_parts.extend([intro_text, ""])
-    text_parts.extend([message_text, "", f"View your membership here: {membership_link}"])
+    if not message_first:
+        text_parts.extend([message_text, ""])
+    text_parts.append(f"View your membership here: {membership_link}")
     if barcode_url:
         text_parts.extend(["", f"Membership barcode: {barcode_url}"])
         if google_wallet_url:
@@ -402,6 +413,7 @@ def send_club_member_email(member, subject, message_text, email_type="welcome", 
         closing_text=closing_text,
         wallet_buttons_html=_wallet_buttons_html(google_wallet_url, apple_wallet_url),
         footer=footer,
+        message_first=message_first,
     )
 
     def _send_membership_email():
@@ -922,12 +934,15 @@ def refresh_announcement_opens(self, announcement_pk):
 
 # ignore_result: the highest-volume task; results would pile up in Redis.
 @shared_task(ignore_result=True)
-def send_push_to_user(user_pk, *, title, body, url, category, collapse_key=None, auction_pk=None, invoice_pk=None):
+def send_push_to_user(
+    user_pk, *, title, body, url, category, collapse_key=None, auction_pk=None, invoice_pk=None, held_email_ids=None
+):
     """Push to every enabled device of a user, clearing dead tokens.
 
     Logs one ``PushNotificationSent`` per device. ``collapse_key`` folds chatty categories. If no device
-    is reached the notification is emailed instead, since the caller already marked it delivered.
-    ``PUSH_ONLY_CATEGORIES`` are dropped instead.
+    is reached the notification is emailed instead, since the caller already marked it delivered:
+    ``held_email_ids`` (from ``notifications.notify_user``) are the regular email, held until now and
+    sent; without them a short plain-text email goes. ``PUSH_ONLY_CATEGORIES`` are dropped instead.
     """
     from django.contrib.auth.models import User
 
@@ -937,8 +952,11 @@ def send_push_to_user(user_pk, *, title, body, url, category, collapse_key=None,
     try:
         user = User.objects.get(pk=user_pk)
     except User.DoesNotExist:
+        notifications.settle_held_emails(held_email_ids, pushed=True)
         return 0
 
+    if notifications.held_emails_already_went(held_email_ids):
+        return 0
     devices = MobileDevice.objects.filter(user=user, push_enabled=True).exclude(fcm_token="")
     sent_count = 0
     for device in devices:
@@ -964,7 +982,9 @@ def send_push_to_user(user_pk, *, title, body, url, category, collapse_key=None,
                 invoice_id=invoice_pk,
             )
             sent_count += 1
-    if not sent_count:
+    if held_email_ids is not None:
+        notifications.settle_held_emails(held_email_ids, pushed=bool(sent_count))
+    elif not sent_count:
         _email_undelivered_push(user, title=title, body=body, url=url, category=category)
     return sent_count
 

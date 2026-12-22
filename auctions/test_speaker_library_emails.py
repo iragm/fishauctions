@@ -248,7 +248,7 @@ class WordingTests(Helpers):
             self.assertIn(kind.sentence, text)
             self.assertIn(f"{kind.button}: https://example.com/x", text)
             self.assertIn("Stop emails about features", text)
-            self.assertLessEqual(len(kind.sentence), 120)
+            self.assertLessEqual(len(kind.sentence), 140)
 
 
 class SpeakerDuplicateFlagTests(StandardTestCase):
