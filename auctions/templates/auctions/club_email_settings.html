@@ -205,16 +205,16 @@
 
           <div class="mb-3">Hey {{ preview_name }},</div>
 
+          {# Real letter body plain; only the editor's note beside it stays an aside. #}
+          <div class="mb-3">Your {{ club.name }} membership expires in 30 days.
+            <span class="fst-italic small text-muted">(Or &ldquo;&hellip;expires tomorrow&rdquo; for the day-before reminder.)</span>
+          </div>
+
           <div class="mb-3" data-field="expiring_soon_opening">
             {{ form.expiring_soon_opening }}
             {% if form.expiring_soon_opening.errors %}
               <div class="invalid-feedback d-block">{{ form.expiring_soon_opening.errors|join:" " }}</div>
             {% endif %}
-          </div>
-
-          {# Real letter body plain; only the editor's note beside it stays an aside. #}
-          <div class="mb-3">Your {{ club.name }} membership expires in 30 days.
-            <span class="fst-italic small text-muted">(Or &ldquo;&hellip;expires tomorrow&rdquo; for the day-before reminder.)</span>
           </div>
 
           {% if preview_member_link %}

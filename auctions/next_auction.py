@@ -136,6 +136,16 @@ def _deliverable(user) -> bool:
     return True
 
 
+#: Any other ``FeatureEmail`` this recent and these wait, as club emails do: never two in one week.
+RECENT = timedelta(days=7)
+
+
+def _told_lately(auction, now) -> bool:
+    """Whether the creator had another feature, club or next-auction email in :data:`RECENT`; the hourly
+    run tries again later, inside the email's window."""
+    return FeatureEmail.objects.filter(user_id=auction.created_by_id, sent_on__gte=now - RECENT).exists()
+
+
 def _claim(auction, flag: str) -> bool:
     """Set ``flag``; True only for the run that flipped it."""
     return bool(Auction.objects.filter(pk=auction.pk, **{flag: False}).update(**{flag: True}))
@@ -200,6 +210,8 @@ def send_next_auction_emails(now=None) -> int:
                 continue
             if now < due:
                 continue
+            if now <= due + LATE_LIMIT and _told_lately(auction, now):
+                continue
             if not _claim(auction, "next_auction_email_sent"):
                 continue
             if now > due + LATE_LIMIT or should_skip(auction) or not _deliverable(auction.created_by):
@@ -261,6 +273,8 @@ def send_anniversary_emails(now=None) -> int:
     sent = 0
     for auction in anniversary_candidates(now):
         try:
+            if _told_lately(auction, now):
+                continue
             if not _claim(auction, "anniversary_email_sent"):
                 continue
             if (

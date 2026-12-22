@@ -245,6 +245,11 @@ class Command(BaseCommand):
             send_email = False
         if not campaign.auction.is_online and campaign.auction.started:
             send_email = False
+        if AuctionCampaign.objects.filter(
+            kind=AuctionCampaign.KIND_PROMO, user=campaign.user, auction=campaign.auction
+        ).exists():
+            # The promotion already told them about this auction.
+            send_email = False
         user_has_already_joined = AuctionTOS.objects.filter(user=campaign.user, auction=campaign.auction).first()
         # A row the club added still has a location to pick, which is what the reminder asks for.
         if user_has_already_joined and not user_has_already_joined.needs_pickup_location:

@@ -8,6 +8,7 @@ This module owns the decision and the FCM send; the fan-out to a user's devices 
 ``auctions.tasks.send_push_to_user`` Celery task.
 """
 
+import datetime
 import json
 import logging
 import threading
@@ -113,6 +114,9 @@ def notify_user(user, *, category, title, body, url, send_email, auction_pk=None
 
     from auctions.tasks import send_push_to_user
 
+    # The email is written now and held: the push task deletes it once a device takes the push, and
+    # releases it when none does, so a failed push still arrives as the regular email.
+    held = hold_emails(send_email)
     # After commit, so a push never announces a change that rolls back.
     transaction.on_commit(
         lambda: send_push_to_user.delay(
@@ -124,9 +128,59 @@ def notify_user(user, *, category, title, body, url, send_email, auction_pk=None
             collapse_key=collapse_key,
             auction_pk=auction_pk,
             invoice_pk=invoice_pk,
+            held_email_ids=held,
         )
     )
     return True
+
+
+#: How long a push's email waits for the push task; if the task never says, the email goes anyway.
+HOLD_FOR = datetime.timedelta(hours=1)
+
+
+def hold_emails(send_email):
+    """Run ``send_email`` with every email it queues held back :data:`HOLD_FOR`; their ids.
+
+    One transaction, so post_office's own delivery (``on_commit``) runs after the hold is in place.
+    """
+    from django.utils import timezone
+    from post_office.models import Email
+    from post_office.signals import email_queued
+
+    ids = []
+    # The signal is process-wide: only this thread's emails are ours, never another request's.
+    owner = threading.get_ident()
+
+    def collect(sender, emails, **kwargs):
+        if threading.get_ident() == owner:
+            ids.extend(email.pk for email in emails if email.pk)
+
+    with transaction.atomic():
+        email_queued.connect(collect, dispatch_uid=f"hold_emails_{id(ids)}")
+        try:
+            send_email()
+        finally:
+            email_queued.disconnect(dispatch_uid=f"hold_emails_{id(ids)}")
+        if ids:
+            Email.objects.filter(pk__in=ids).update(scheduled_time=timezone.now() + HOLD_FOR)
+    return ids
+
+
+def settle_held_emails(ids, *, pushed):
+    """After the push: delete its held emails when a device took it, otherwise send them now."""
+    if not ids:
+        return
+    from django.utils import timezone
+    from post_office.models import STATUS, Email
+
+    held = Email.objects.filter(pk__in=ids, status=STATUS.queued)
+    if pushed:
+        held.delete()
+        return
+    if held.update(scheduled_time=timezone.now()):
+        from post_office.tasks import send_queued_mail
+
+        transaction.on_commit(send_queued_mail.delay)
 
 
 def notify_running_total(lot):

@@ -53,6 +53,15 @@ def _deliverable(address):
     return True
 
 
+def _claim(auction, flag):
+    """Set ``flag`` before sending; True only for the run that flipped it, so overlapping runs, or a run
+    stopped between the send and the flag, can't send twice.
+    """
+    claimed = bool(Auction.objects.filter(pk=auction.pk, **{flag: False}).update(**{flag: True}))
+    setattr(auction, flag, True)
+    return claimed
+
+
 def _mark_sent(auction, *flags):
     """Set the sent flags with a queryset update: a full save of a row read at the start of the run
     overwrote concurrent edits and re-ran the auction's pre_save fix-ups.
@@ -110,7 +119,12 @@ class Command(BaseCommand):
         userData = auction.created_by.userdata
 
         # Welcome email: sent 24 hours after auction creation
-        if not auction.welcome_email_sent and auction.welcome_email_due and now >= auction.welcome_email_due:
+        if (
+            not auction.welcome_email_sent
+            and auction.welcome_email_due
+            and now >= auction.welcome_email_due
+            and _claim(auction, "welcome_email_sent")
+        ):
             # Determine subject based on admin checklist completion
             if not (
                 auction.admin_checklist_location_set
@@ -144,10 +158,14 @@ class Command(BaseCommand):
                 auction_pk=auction.pk,
             )
             logger.info("Sent welcome notification to user %s for auction %s", auction.created_by_id, auction.slug)
-            _mark_sent(auction, "welcome_email_sent")
 
         # Invoice email: sent 1 hour after auction end (online auctions only)
-        if not auction.invoice_email_sent and auction.invoice_email_due and now >= auction.invoice_email_due:
+        if (
+            not auction.invoice_email_sent
+            and auction.invoice_email_due
+            and now >= auction.invoice_email_due
+            and _claim(auction, "invoice_email_sent")
+        ):
             notify_user(
                 auction.created_by,
                 category="auction_admin",
@@ -166,10 +184,14 @@ class Command(BaseCommand):
                 auction_pk=auction.pk,
             )
             logger.info("Sent invoice notification to user %s for auction %s", auction.created_by_id, auction.slug)
-            _mark_sent(auction, "invoice_email_sent")
 
         # Follow-up/thanks email: sent 24 hours after auction end (online) or start (in-person)
-        if not auction.followup_email_sent and auction.followup_email_due and now >= auction.followup_email_due:
+        if (
+            not auction.followup_email_sent
+            and auction.followup_email_due
+            and now >= auction.followup_email_due
+            and _claim(auction, "followup_email_sent")
+        ):
             notify_user(
                 auction.created_by,
                 category="auction_admin",
@@ -188,7 +210,6 @@ class Command(BaseCommand):
                 auction_pk=auction.pk,
             )
             logger.info("Sent follow-up notification to user %s for auction %s", auction.created_by_id, auction.slug)
-            _mark_sent(auction, "followup_email_sent")
 
     def _send_discord_notifications(self, now, domain):
         # Only promoted auctions are broadcast to a club's Discord channel, excluded at the DB level

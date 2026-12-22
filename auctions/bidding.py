@@ -10,12 +10,16 @@ from decimal import Decimal, InvalidOperation
 
 from django.conf import settings
 from django.contrib.sites.models import Site
+from django.core.cache import cache
 from django.db import transaction
 from django.utils import timezone
 from post_office import mail
 
 from .consumers import broadcast_bid_result, check_all_permissions
 from .models import Bid, Invoice, Lot, LotHistory, UserInterestCategory, minimum_bid_increment
+
+#: At most one outbid email per person per lot in this many seconds: a bidding war is otherwise one each.
+OUTBID_EMAIL_EVERY = 60 * 60
 
 logger = logging.getLogger(__name__)
 
@@ -348,7 +352,9 @@ def bid_on_lot(lot, user, amount):
                 # Email the old high bidder, best-effort: the bid is saved, so a bad address must
                 # not turn a success into a failure. originalHighBidder is False when every prior
                 # bid is under a since-raised reserve.
-                if originalHighBidder:
+                if originalHighBidder and cache.add(
+                    f"outbid_email:{lot.pk}:{lot.date_posted:%s%f}:{originalHighBidder.pk}", 1, OUTBID_EMAIL_EVERY
+                ):
                     try:
                         current_site = Site.objects.get_current()
                         logger.debug("%s has been outbid!", originalHighBidder.username)

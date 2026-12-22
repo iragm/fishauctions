@@ -10,12 +10,9 @@ Each :class:`Kind` is one email: who it's for, the one sentence and button, and 
   the right permission).
 * **Re-engagement** goes to people who have gone quiet: last seen between :data:`QUIET_AFTER` and
   :data:`QUIET_LIMIT` ago, by the latest of their last sign-in or activity, auction joined and bid. The
-  speaker directory (club staff), the library and the command palette (everyone), and "does your club run
-  an auction?" (members of a club with people here but no auctions). Those quiet kinds go once per quiet
-  spell: not again while the person stays quiet after one of them.
-* **Announcements**: once ``APP_STORE_URL`` is set, the iPhone app, to everyone who joined an in-person
-  auction in the past year, quiet or not. Its button goes straight to the App Store, so its clicks
-  aren't counted.
+  speaker directory (club staff), the library (everyone), and "does your club run an auction?" (members of
+  a club with people here but no auctions). Those quiet kinds go once per quiet spell: not again while the
+  person stays quiet after one of them.
 
 Rules, all here: nothing before ``FEATURE_EMAILS_START``; each kind once per person ever
 (``FeatureEmail``'s unique constraint, claimed before sending); one per person per :data:`SPACING`;
@@ -83,6 +80,11 @@ class Kind:
     tracked: bool = True
     #: Re-engagement kinds: one per quiet spell (see :func:`send_feature_emails`).
     quiet: bool = False
+    #: A second button under the first, and where it goes (a path on the site).
+    second_button: str = ""
+    second_path: str = ""
+    #: Small print under the buttons: why this person got it.
+    fine_print: str = ""
 
 
 def add_src(url: str, src: str) -> str:
@@ -279,11 +281,6 @@ def _library(now, run):
         yield user, "", reverse("library_search")
 
 
-def _palette(now, run):
-    for user in quiet_people(now, run):
-        yield user, "", "/"
-
-
 def _aware_clubs(now, run):
     """Members here of a club that has never made an auction."""
     from auctions.club_health import ClubHealth
@@ -299,18 +296,12 @@ def _aware_clubs(now, run):
             yield user, club.slug, reverse("help_guide", kwargs={"slug": "run-an-in-person-auction"})
 
 
-def _iphone_app(now, run):
-    url = getattr(settings, "APP_STORE_URL", "")
-    if not url:
-        return
-    users = User.objects.filter(
-        is_active=True,
-        auctiontos__auction__is_online=False,
-        auctiontos__auction__date_start__gt=now - datetime.timedelta(days=365),
-    ).distinct()
-    for user in users.select_related("userdata"):
-        yield user, "", url
-
+#: The one library email; ``speaker_library_emails`` sends the same words to organizers, and nobody gets both.
+LIBRARY_SENTENCE = (
+    "Does your club have a collection of old club newsletters, breeder reports, and articles?  "
+    "auction.fish can help you organize them."
+)
+LIBRARY_AI_BUTTON = "Connect an AI agent to read and summarize articles for you"
 
 KINDS = (
     Kind(
@@ -356,27 +347,21 @@ KINDS = (
         _website_embed,
     ),
     Kind(
-        "iphone_app",
-        "The iPhone app is out",
-        "The iPhone app is out.",
-        "Get it",
-        _iphone_app,
-        moment=False,
-        tracked=False,
-    ),
-    Kind(
         "who_runs_your_auction",
         "Does your club run an auction?",
-        "Your club can run its auction night here for free: forward this to whoever organizes it.",
+        "Get your club on auction.fish!  Completely free: create a test auction today.\n\n"
+        "Forward this to whoever runs your club's auctions.",
         "See how it works",
         _aware_clubs,
         moment=False,
         quiet=True,
+        fine_print="You're getting this because you're a member of a club on auction.fish that hasn't run an "
+        "auction here yet.",
     ),
     Kind(
         "speakers",
         "Need a speaker for your club?",
-        "The speaker directory lists people who give talks to aquarium clubs, with their topics.",
+        "auction.fish offers a directory of fish club speakers: find your next one today!",
         "Find a speaker",
         _speakers,
         moment=False,
@@ -385,23 +370,38 @@ KINDS = (
     Kind(
         "library",
         "Old club articles, searchable",
-        "Club newsletters and breeding reports are searchable in the library.",
+        LIBRARY_SENTENCE,
         "Search the library",
         _library,
         moment=False,
         quiet=True,
-    ),
-    Kind(
-        "palette",
-        "Just type what you want",
-        "Press Ctrl+K (or tap the search box) anywhere on the site and type what you want, in plain words.",
-        "Try it",
-        _palette,
-        moment=False,
-        quiet=True,
+        second_button=LIBRARY_AI_BUTTON,
+        second_path="/ai/",
     ),
 )
 BY_KEY = {kind.key: kind for kind in KINDS}
+#: Kinds another email already said: the club-tools email lists these features, and the speaker and
+#: library emails come in two wordings (speaker_library_emails). Whoever had one isn't sent the other.
+COVERED_BY = {
+    "dues": ("club_tools",),
+    "discord_calendar": ("club_tools",),
+    "website_embed": ("club_tools",),
+    "breeder_awards": ("club_tools",),
+    "speakers": ("organizer_speakers",),
+    "organizer_speakers": ("speakers",),
+    "library": ("organizer_library",),
+    "organizer_library": ("library",),
+}
+
+
+def already_said(user, key: str) -> bool:
+    """Whether *user* had an email that already covered kind *key* (:data:`COVERED_BY`)."""
+    from auctions.models import FeatureEmail
+
+    covering = COVERED_BY.get(key)
+    return bool(covering) and FeatureEmail.objects.filter(user=user, kind__in=covering).exists()
+
+
 QUIET_KEYS = [kind.key for kind in KINDS if kind.quiet]
 
 
@@ -452,6 +452,9 @@ def _send(user, kind: Kind, path: str):
         "sentence": kind.sentence,
         "button": kind.button,
         "url": url,
+        "second_button": kind.second_button,
+        "second_url": add_src(f"https://{domain}{kind.second_path}", f"email_{kind.key}") if kind.second_path else "",
+        "fine_print": kind.fine_print,
         "user": user,
         "domain": domain,
         "unsubscribe": str(user.userdata.unsubscribe_link),
@@ -479,7 +482,7 @@ def send_feature_emails(now=None) -> int:
         for user, about, path in kind.recipients(now, run):
             if sent >= cap or time.monotonic() - began > RUN_SECONDS:
                 return sent
-            if (user.pk, kind.key) in had or not _eligible(user, now, recently):
+            if (user.pk, kind.key) in had or not _eligible(user, now, recently) or already_said(user, kind.key):
                 continue
             # A quiet kind once per quiet spell: skip if one went since this person last showed up.
             last_seen = getattr(user, "last_seen", None)
