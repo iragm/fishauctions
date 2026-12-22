@@ -17,13 +17,16 @@ env:
 
 jobs:
   already-tested:
-    # The rolling staging->master PR's head commit is already tested by its push to staging. When
+    # The rolling staging->master PR's head commit is also tested by its push to staging. When
     # merging it into master would give exactly staging's tree (master holds nothing staging lacks
-    # but merge commits), the PR's run skips the test jobs. Every other run, or any doubt, tests.
+    # but merge commits), this waits for that push run and skips the PR's test jobs only if it
+    # passed. A red, missing or unfinished push run, or any doubt, runs the tests here as usual.
     if: github.event_name == 'pull_request' && github.head_ref == 'staging' && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     permissions:
       contents: read
+      actions: read
     outputs:
       skip: ${{ steps.check.outputs.skip }}
     steps:
@@ -32,11 +35,22 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha }}
           fetch-depth: 0
       - id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
-          merged=$(git merge-tree --write-tree "${{ github.event.pull_request.base.sha }}" HEAD) || exit 0
-          if [ "$merged" = "$(git rev-parse 'HEAD^{tree}')" ]; then
-            echo "skip=true" >> "$GITHUB_OUTPUT"
-          fi
+          merged=$(git merge-tree --write-tree "$BASE" HEAD) || exit 0
+          [ "$merged" = "$(git rev-parse 'HEAD^{tree}')" ] || exit 0
+          for i in {1..80}; do
+            run=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/test.yml/runs?head_sha=$HEAD_SHA&event=push&branch=staging&per_page=1" \
+              --jq '.workflow_runs[0] | "\(.status) \(.conclusion)"') || exit 0
+            case "$run" in
+              "completed success") echo "skip=true" >> "$GITHUB_OUTPUT"; exit 0 ;;
+              completed*|""|"null null") echo "Push run: ${run:-none}; testing here"; exit 0 ;;
+            esac
+            sleep 30
+          done
 
   lint:
     name: Lint (ruff via pre-commit)
