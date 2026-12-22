@@ -1601,6 +1601,7 @@ class _OldSite:
         raise ImportProblem(msg)
 
 
+@isolated_cache("site-import")
 class SiteImportTests(WritableMediaRoot, ClubSiteCase):
     def test_a_wordpress_site_comes_over_as_it_was(self):
         from auctions import site_import
