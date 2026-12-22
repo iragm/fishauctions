@@ -442,6 +442,9 @@ def club_site_sso_start(request):
     if not club_sites.signs_in_here(host):
         # A club domain whose DNS doesn't (or no longer) point only here: sign in on the club's own
         # address with us instead, which always can, rather than a page that isn't there.
+        if request.GET.get("silent") == "1":
+            # Only the quiet check: the visitor stays on the club's domain, still signed out.
+            return HttpResponseRedirect(safe_next_url(request, "/"))
         fallback = f"{site.subdomain}.{club_sites.site_domain()}"
         if fallback == host or not club_sites.signs_in_here(fallback):
             raise Http404
@@ -682,7 +685,7 @@ class ClubSitePageView(_SiteEditorMixin, View):
         initial = {}
         if page is None and request.GET.get("kind") == "home":
             initial = {"title": "Home", "path": ""}
-        elif page is None and (request.GET.get("form") or "").isdigit():
+        elif page is None and (request.GET.get("form") or "").isdecimal():
             # "Put it on a new page", from a form that isn't on one yet.
             site_form = SiteForm.objects.filter(site=self.site, pk=int(request.GET["form"])).first()
             if site_form is not None:

@@ -364,6 +364,8 @@ class SignInTests(ClubSiteCase):
                 self.client.get("/a/login/?next=/about/", HTTP_HOST=host)["Location"],
                 f"https://{self.host}/a/login/?next=/about/",
             )
+            # The quiet check never moves a visitor off the club's domain.
+            self.assertEqual(self.client.get("/a/login/?next=/about/&silent=1", HTTP_HOST=host)["Location"], "/about/")
             self.assertEqual(self.client.get(url, {"host": host, "state": "x"}).status_code, 404)
         with mock.patch.object(club_domains, "points_here", return_value=True):
             response = self.client.get(url, {"host": host, "state": "x"})
@@ -3426,6 +3428,7 @@ class SupportProofTests(ClubSiteCase):
         other = ClubSite.objects.create(club=Club.objects.create(name=_label(), site_enabled=True), subdomain=_label())
         theirs = SiteForm.objects.create(site=other, title="Theirs", kind="contact")
         self.assertNotIn("form", self.editor.get(add, {"form": theirs.pk}).context["form"].initial)
+        self.assertEqual(self.editor.get(add, {"form": "²"}).status_code, 200)
 
     def test_a_stale_sign_in_without_cookies_says_so(self):
         response = self.get("/sso/callback/?state=x&code=y", client=Client())
