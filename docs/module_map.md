@@ -261,7 +261,7 @@ this only quotes its opening sentence.
 - **`notifications.py`** (317 lines)
   Email to mobile-push routing.
   `push_configured`, `user_prefers_push`, `user_has_app_push`, `notify_user`, `notify_running_total`, `send_fcm_message`, `send_fcm_data_message`
-- **`palette_actions.py`** (19139 lines)
+- **`palette_actions.py`** (19140 lines)
   The things the command palette's assist, and ``/mcp/``, are allowed to do.
 - **`palette_assist.py`** (2319 lines)
   Natural-language orchestration for the command palette.
@@ -312,8 +312,8 @@ this only quotes its opening sentence.
   `connect_celery`, `task_outcome`, `periodic_tasks`, `rates`, `invariants`
 - **`site_forms.py`** (526 lines)
   Forms on a club's website (``SiteForm``): building one for a visitor, taking what they send, and forgetting it.
-- **`site_import.py`** (971 lines)
-  Bring a club's old WordPress website over to its ``ClubSite``, as it was.
+- **`site_import.py`** (1179 lines)
+  Bring a club's old website over to its ``ClubSite``, as it was: WordPress in full, anything else page by page.
 - **`site_setup.py`** (146 lines)
   `single_club_mode_enabled`, `single_club_name`, `site_paypal_configured`, `get_server_public_ip`, `get_single_club`, `ensure_single_club_membership_for_user`
 - **`social_adapter.py`** (57 lines)
@@ -511,7 +511,7 @@ this only quotes its opening sentence.
 - **`test_club_settings.py`** (743 lines)
   A club's own settings pages: BAP, general settings and email routing.
   `ClubBapSettingsViewTests`, `ClubSettingsViewTests`, `ClubEmailRoutingTests`, `RoutedSenderDisplayNameTests`, `SesSendsTheMessagesOwnFromAddressTests`, `InboundEmailRoutingAPITests`, `AuctionSlugSanitizationTests`, `AuctionEmailSenderTests`, `ClubEmailSettingsFormTests`, `ClubContactEmailPrivacyTests`
-- **`test_club_sites.py`** (3556 lines)
+- **`test_club_sites.py`** (3751 lines)
   Club websites (``auctions/club_sites.py``): routing by host, sign-in across, the editor and its skills.
 - **`test_club_users.py`** (1490 lines)
   Managing people through a club rather than through an auction, and the bid API.

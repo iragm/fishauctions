@@ -26,6 +26,7 @@ from auctions.models import (
     SitePageRevision,
 )
 from auctions.test_mcp_admin import AdminEndpointCase
+from auctions.test_support import isolated_cache
 from auctions.tests import WritableMediaRoot
 
 DOMAIN = "auction.test"
@@ -1797,6 +1798,200 @@ class SiteImportTests(WritableMediaRoot, ClubSiteCase):
         self.assertNotIn("error", result, result)
         self.assertEqual(site_import.last_report(self.site)["state"], "running")
         cache.delete(site_import._lock_key(self.site))
+
+
+class _BuiltSite:
+    """A site made with a site builder, for the importer, without the network: ``pages`` by address."""
+
+    def __init__(self, host, pages):
+        self.base = f"https://{host}"
+        self.pages = {self.base + path: body for path, body in pages.items()}
+        self.fetched = []
+
+    def __call__(self, url, max_bytes=None):
+        from auctions.site_import import ImportProblem
+
+        self.fetched.append(url)
+        if url in self.pages:
+            return self.pages[url].encode(), "text/html; charset=utf-8", url
+        if urlsplit(url).path.endswith((".png", ".jpg")):
+            return _png(), "image/png", url
+        msg = f"{url} answered 404."
+        raise ImportProblem(msg)
+
+    def pages_read(self):
+        return [url for url in self.fetched if url in self.pages]
+
+
+def _page(title, body, head=""):
+    return f"<html><head><title>{title}</title>{head}</head><body>{body}</body></html>"
+
+
+_WIX_HOME = _page(
+    "Home | Fish Club",
+    '<div id="SITE_CONTAINER"><header id="SITE_HEADER"><nav>'
+    '<a href="https://wix.example/about">About</a><a href="/events">Events</a>'
+    '<a href="https://www.facebook.com/club">Facebook</a><a href="https://elsewhere.example/page">Friends</a>'
+    "</nav></header>"
+    '<main id="PAGES_CONTAINER"><h1>Welcome fish keepers</h1><p>We meet monthly at the library.</p>'
+    '<img src="https://static.wixstatic.com/media/abc~mv2.png/v1/fill/w_640,h_480/abc.png"></main>'
+    '<footer id="SITE_FOOTER"><p>Footer words</p></footer><div id="WIX_ADS">Made with a site builder</div>'
+    "<script>window.wix = 1</script></div>",
+)
+_WIX_ABOUT = _page(
+    "About | Fish Club",
+    '<header id="SITE_HEADER"><nav><a href="/about">About</a></nav></header>'
+    '<main id="PAGES_CONTAINER"><h2>About us</h2><p>Founded long ago by people who liked fish.</p>'
+    '<a href="https://wix.example/events">Our events</a></main>',
+)
+#: All a browser-drawn page gives a server: an empty frame and its scripts.
+_WIX_EVENTS = _page("Events | Fish Club", '<div id="SITE_CONTAINER"></div><script src="/app.js"></script>')
+
+_GODADDY_HOME = _page(
+    "Fish Club",
+    '<div id="layout-1"><div data-ux="Header"><nav data-ux="Nav">'
+    '<a href="/about-us">About Us</a><a href="/contact">Contact</a></nav></div>'
+    '<div data-ux="Section"><h1>Fish Club</h1><p>Aquarium hobbyists sharing fish and plants.</p>'
+    '<img src="//img1.wsimg.com/isteam/ip/1234/tank.png/:/rs=w:1200,h:600"></div>'
+    '<div data-ux="Section"><p>Monthly auctions with plenty of rare fish.</p></div>'
+    '<div data-ux="Footer"><p>Powered by the builder</p></div></div>'
+    '<div id="cookie-banner">This website uses cookies.</div>',
+)
+_GODADDY_ABOUT = _page(
+    "About Us",
+    '<div data-ux="Header"><nav><a href="/">Home</a></nav></div>'
+    '<div data-ux="Section"><p>We have kept fish together for decades.</p></div>',
+)
+_GODADDY_CONTACT = _page(
+    "Contact",
+    '<div data-ux="Section"><p>Write to us with any question about fish.</p>'
+    '<form><input name="email"><button>Send</button></form></div>',
+)
+
+_SQUARESPACE_HOME = _page(
+    "Our Club \u2014 Fish",
+    '<div class="sqs-announcement-bar-dropzone">Big announcement</div>'
+    '<header id="header"><nav><a href="/meetings">Meetings</a><a href="/s/newsletter.pdf">Newsletter</a>'
+    '<a href="/cart">Cart</a></nav></header>'
+    '<main id="page"><article><header><h1>Welcome</h1></header><div class="sqs-block-content">'
+    "<p>Squarespace club page words here.</p>"
+    '<img data-image="https://images.squarespace-cdn.com/content/v1/5f/aa/fish.png?format=1500w" src="data:,">'
+    '</div></article></main><footer id="footer-sections"><p>Footer words</p></footer>'
+    '<div class="sqs-cookie-banner-v2">We use cookies</div>',
+    head='<meta property="og:title" content="Home">',
+)
+_SQUARESPACE_MEETINGS = _page(
+    "Meetings \u2014 Our Club", "<main><p>Second Tuesday of every month, seven o'clock.</p></main>"
+)
+
+
+@isolated_cache("site-import-other-builders")
+class SiteImportOtherBuildersTests(WritableMediaRoot, ClubSiteCase):
+    """Sites that aren't WordPress come over page by page from the HTML their server sends."""
+
+    def test_a_wix_site_and_its_empty_browser_drawn_page(self):
+        from auctions import site_import
+        from auctions.models import SiteMedia, SiteMenuLink
+
+        old = _BuiltSite("wix.example", {"/": _WIX_HOME, "/about": _WIX_ABOUT, "/events": _WIX_EVENTS})
+        report = site_import.run(self.site, old.base, self.admin, fetch=old)
+        self.assertEqual(report["state"], "copying", report)
+        self.assertEqual(report["pages"], 2)
+        # Links to other hosts are never read; each page is read once.
+        self.assertFalse([url for url in old.fetched if "elsewhere" in url or "facebook" in url])
+        self.assertEqual(sorted(old.pages_read()), sorted(old.pages))
+        self.assertTrue(any("“Events” came out empty" in problem for problem in report["problems"]), report)
+        self.assertFalse(SitePage.objects.filter(site=self.site, path="events").exists())
+
+        home = SitePage.objects.get(site=self.site, path="")
+        self.assertEqual(home.title, "Welcome")
+        self.assertIn("We meet monthly", home.body)
+        for chrome in ("Footer words", "Made with", "window.wix", "Friends", "<main"):
+            self.assertNotIn(chrome, home.body)
+        about = SitePage.objects.get(site=self.site, path="about")
+        self.assertEqual(about.title, "About")
+        self.assertTrue(about.show_in_menu)
+        self.assertIn('href="/events"', about.body)
+        self.assertIn(("Facebook", "https://www.facebook.com/club"), SiteMenuLink.objects.values_list("label", "url"))
+        # The picture as uploaded, not the resized copy, and copied like a WordPress one.
+        picture = SiteMedia.objects.get(site=self.site)
+        self.assertEqual(picture.source_url, "https://static.wixstatic.com/media/abc~mv2.png")
+        self.assertIn(default_storage.url(picture.name), home.body)
+        self.assertEqual(site_import.copy_media(self.site, fetch=old), 0)
+        self.assertTrue(SiteMedia.objects.get(pk=picture.pk).copied)
+
+    def test_a_godaddy_site_without_a_main_element(self):
+        from auctions import site_import
+        from auctions.models import SiteMedia
+
+        old = _BuiltSite(
+            "godaddy.example", {"/": _GODADDY_HOME, "/about-us": _GODADDY_ABOUT, "/contact": _GODADDY_CONTACT}
+        )
+        report = site_import.run(self.site, old.base, self.admin, fetch=old)
+        self.assertEqual(report["pages"], 3, report)
+        home = SitePage.objects.get(site=self.site, path="")
+        self.assertIn("Aquarium hobbyists", home.body)
+        self.assertIn("plenty of rare fish", home.body)
+        for chrome in ("Powered by", "uses cookies", "About Us"):
+            self.assertNotIn(chrome, home.body)
+        contact = SitePage.objects.get(site=self.site, path="contact")
+        self.assertNotIn("<form", contact.body)
+        self.assertTrue(any("form on “Contact”" in problem for problem in report["problems"]), report)
+        self.assertEqual(
+            list(SiteMedia.objects.filter(site=self.site).values_list("source_url", flat=True)),
+            ["https://img1.wsimg.com/isteam/ip/1234/tank.png"],
+        )
+
+    def test_a_squarespace_site_skips_files_and_the_shop(self):
+        from auctions import site_import
+        from auctions.models import SiteMedia
+
+        old = _BuiltSite("squarespace.example", {"/": _SQUARESPACE_HOME, "/meetings": _SQUARESPACE_MEETINGS})
+        report = site_import.run(self.site, old.base, self.admin, fetch=old)
+        self.assertEqual(report["pages"], 2, report)
+        self.assertFalse([url for url in old.fetched if "cart" in url or url.endswith(".pdf")])
+        home = SitePage.objects.get(site=self.site, path="")
+        self.assertIn("<h1>Welcome</h1>", home.body)
+        for chrome in ("Big announcement", "We use cookies", "Footer words"):
+            self.assertNotIn(chrome, home.body)
+        self.assertEqual(SitePage.objects.get(site=self.site, path="meetings").title, "Meetings")
+        # The newsletter in the menu is copied as a file, never read as a page.
+        self.assertEqual(
+            list(SiteMedia.objects.filter(site=self.site).order_by("pk").values_list("source_url", flat=True)),
+            ["https://images.squarespace-cdn.com/content/v1/5f/aa/fish.png", f"{old.base}/s/newsletter.pdf"],
+        )
+
+    def test_at_most_forty_pages_are_read(self):
+        from auctions import site_import
+
+        links = "".join(f'<a href="/page-{number}">Page {number}</a>' for number in range(60))
+        pages = {"/": _page("Club", f"<nav>{links}</nav><main><p>The home page of the club.</p></main>")}
+        for number in range(60):
+            pages[f"/page-{number}"] = _page(f"Page {number}", f"<main><p>Words of page number {number}.</p></main>")
+        old = _BuiltSite("big.example", pages)
+        report = site_import.run(self.site, old.base, self.admin, fetch=old)
+        self.assertEqual(len(old.pages_read()), site_import.MAX_HTML_PAGES)
+        self.assertEqual(report["pages"], site_import.MAX_HTML_PAGES)
+        self.assertIn(
+            f"Only the first {site_import.MAX_HTML_PAGES} pages were read; 21 more weren't copied.", report["problems"]
+        )
+
+    def test_a_home_page_that_sends_visitors_elsewhere_is_refused(self):
+        from auctions import site_import
+
+        def fetch(url, max_bytes=None):
+            if "/wp-json/" in url:
+                msg = "404"
+                raise site_import.ImportProblem(msg)
+            return (
+                b"<html><body><main>Our page elsewhere</main></body></html>",
+                "text/html",
+                "https://social.example/club",
+            )
+
+        report = site_import.run(self.site, "https://moved.example", self.admin, fetch=fetch)
+        self.assertEqual(report["state"], "failed")
+        self.assertIn("social.example", report["error"])
 
 
 TARGET = "sites.auction.test"

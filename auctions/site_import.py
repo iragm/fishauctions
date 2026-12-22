@@ -1,6 +1,6 @@
-"""Bring a club's old WordPress website over to its ``ClubSite``, as it was.
+"""Bring a club's old website over to its ``ClubSite``, as it was: WordPress in full, anything else page by page.
 
-Reads only what WordPress publishes to anyone (``/wp-json/wp/v2/pages`` and ``posts``, and the home page),
+A WordPress site is read from what WordPress publishes to anyone (``/wp-json/wp/v2/pages`` and ``posts``, and the home page),
 so nothing needs a password. What comes over:
 
 - every published page, at the address it had; the home page's own text when WordPress built it from a theme.
@@ -16,6 +16,13 @@ so nothing needs a password. What comes over:
 Links to the old site become links on the club's own site, and links to this site go under ``/a/``.
 Importing again updates pages by address (keeping their versions, and whether the club unpublished them)
 and the forms it made before; posts already here and the club's own forms are left alone.
+
+Any other site (Wix, GoDaddy, Squarespace, hand-written HTML) is crawled instead (``_HtmlImporter``): the
+home page and the pages its menus link to, on the same host, at most ``MAX_HTML_PAGES``. Each page keeps its
+main content (``<main>``/``<article>``, else the block holding most of the text) without the navigation,
+header, footer, cookie banner or the builder's own chrome, and its pictures, from the site or the builder's
+picture host, are copied like WordPress's. A page whose words the browser draws (much of Wix) comes out empty
+from the server and is reported, never guessed at. No posts or forms come over from these sites.
 
 Every fetch is to a public address (``fetch`` refuses private and local ones, at every redirect), bounded
 in size and time. Files come from the old site's own addresses, or from a ``/wp-content/uploads/`` path
@@ -735,7 +742,10 @@ class _Importer:
         from .models import SiteMedia
 
         self.step("Reading the list of pages")
-        pages = _listing(self.base, "pages", self.fetch)
+        try:
+            pages = _listing(self.base, "pages", self.fetch)
+        except ImportProblem:
+            return _HtmlImporter(self.site, self.base, self.user, self.fetch).run()
         self.step("Reading the list of news posts")
         posts = _listing(self.base, "posts", self.fetch)
         self.learn_hosts(self.other_addresses(pages + posts))
@@ -762,6 +772,204 @@ class _Importer:
         if self.alternates:
             kept = cache.get(_alternates_key(self.site)) or {}
             cache.set(_alternates_key(self.site), {**kept, **self.alternates}, REPORT_SECONDS)
+        self.report["files"] = SiteMedia.objects.filter(site=self.site, copied=False, failed=False).count()
+        return self.report
+
+
+# ------------------------------------------------------------------------------------- any other site
+
+
+#: Pages read from a site that isn't WordPress, the home page included.
+MAX_HTML_PAGES = 40
+#: Where the site builders keep a site's pictures, each with how to get from a resized copy's address to the
+#: picture as uploaded: Wix adds ``/v1/fill/...``, GoDaddy ``/:/rs=w:1200``.
+PLATFORM_MEDIA_HOSTS = {
+    "static.wixstatic.com": "/v1/",
+    "img1.wsimg.com": "/:/",
+    "images.squarespace-cdn.com": None,
+    "static1.squarespace.com": None,
+}
+#: Addresses in a menu that are files or the builder's shop and account pages, not pages to read.
+_NOT_A_PAGE = re.compile(
+    r"\.(?!html?$|php$|aspx?$)[a-z0-9]{2,5}$|^/?(cart|checkout|account|login|search|members-area)(/|$)",
+    re.IGNORECASE,
+)
+#: What isn't a page's own content, whichever builder drew it.
+_CHROME = (
+    "script, style, noscript, template, svg, nav, header, footer, aside, iframe, "
+    "[role=navigation], [role=banner], [role=contentinfo], [aria-hidden=true], "
+    "#WIX_ADS, #SITE_HEADER, #SITE_FOOTER, [data-testid=linkElement][aria-label*=Wix], "
+    ".sqs-announcement-bar-dropzone, .sqs-cookie-banner-v2, #footer-sections, .header-announcement-bar-wrapper, "
+    "[data-ux=Header], [data-ux=HeaderMedia], [data-ux=Footer], [data-aid=FOOTER_SECTION]"
+)
+_COOKIE_WORDS = re.compile(r"cookie|consent|gdpr", re.IGNORECASE)
+#: What the largest text block may be.
+_BLOCKS = {"div", "section", "article", "main"}
+#: Fewer characters than this, and no picture, is an empty page.
+MIN_PAGE_TEXT = 20
+
+
+class _HtmlImporter(_Importer):
+    """A site that isn't WordPress, read from the HTML its server sends, one page at a time."""
+
+    def _copyable(self, url: str) -> str | None:
+        """As for WordPress, and the builder's own picture host too, as the picture was uploaded."""
+        parts = urlsplit(urljoin(self.base + "/", url or ""))
+        host = (parts.hostname or "").lower()
+        if parts.scheme in ("http", "https") and host in PLATFORM_MEDIA_HOSTS:
+            path = parts.path
+            marker = PLATFORM_MEDIA_HOSTS[host]
+            if marker and marker in path:
+                path = path.split(marker)[0]
+            if posixpath.splitext(path)[1].lower() not in COPIED_EXTENSIONS:
+                return None
+            return f"{parts.scheme}://{parts.netloc}{path}"
+        return super()._copyable(url)
+
+    def page_key(self, url: str) -> str | None:
+        """The page ``url`` names on this site, as a path to read once, or ``None`` when it isn't one to read."""
+        url = (url or "").strip()
+        if not url or url.startswith(("#", "mailto:", "tel:", "javascript:")):
+            return None
+        parts = urlsplit(url)
+        if parts.scheme not in ("http", "https") or (parts.hostname or "").lower() not in self.hosts:
+            return None
+        path = "/" + (parts.path or "/").strip("/")
+        if _NOT_A_PAGE.search(path):
+            return None
+        return path
+
+    def menu_links(self, soup, url: str) -> list[str]:
+        """The page addresses the menus on ``soup`` link to, on this site; every link on it when it has none."""
+        menus = soup.select("nav, [role=navigation], header, [data-ux=Nav], [data-ux=NavigationDrawer]")
+        anchors = [anchor for menu in menus for anchor in menu.find_all("a", href=True)] or soup.find_all(
+            "a", href=True
+        )
+        return [urljoin(url, anchor["href"]) for anchor in anchors]
+
+    @staticmethod
+    def title_of(soup) -> str:
+        meta = soup.find("meta", attrs={"property": "og:title"})
+        title = (meta.get("content") if meta else "") or (soup.title.get_text(" ", strip=True) if soup.title else "")
+        # "About | Our Club" and "About - Our Club" are the page's name and then the site's.
+        title = re.split(r"\s+[|\u2013\u2014-]\s+", html.unescape(title or "").strip())[0].strip()
+        if not title:
+            heading = soup.find("h1")
+            title = heading.get_text(" ", strip=True) if heading else ""
+        return title
+
+    @staticmethod
+    def content_of(soup):
+        """The element holding the page's own content, everything around it taken out."""
+        body = soup.body or soup
+        for tag in body.select(_CHROME):
+            # An article's own header holds its heading.
+            if tag.decomposed or (tag.name in ("header", "footer") and tag.find_parent(["main", "article"])):
+                continue
+            tag.decompose()
+        for tag in body.find_all(attrs={"id": _COOKIE_WORDS}) + body.find_all(attrs={"class": _COOKIE_WORDS}):
+            if not tag.decomposed:
+                tag.decompose()
+        articles = body.select("article")
+        found = body.select_one("main, [role=main]") or (articles[0] if len(articles) == 1 else None)
+        if found is not None:
+            return found
+        # The block holding most of the text: down from the body while one child holds nearly all of it.
+        block = body
+        while True:
+            total = len(block.get_text(" ", strip=True))
+            # Only into a container: a paragraph holding most of the words still has its neighbours.
+            children = [child for child in block.find_all(recursive=False) if child.name in _BLOCKS]
+            if not total or not children:
+                return block
+            biggest = max(children, key=lambda child: len(child.get_text(" ", strip=True)))
+            if len(biggest.get_text(" ", strip=True)) < 0.8 * total:
+                return block
+            block = biggest
+
+    def crawl(self) -> list[tuple[str, bytes]]:
+        """``(address, html)`` for the home page and each page the menus reach, breadth first, within the cap."""
+        try:
+            body, _type, final = self.fetch(self.base + "/", max_bytes=MAX_LISTING_BYTES)
+        except ImportProblem as problem:
+            msg = f"{self.base} couldn't be read, so nothing was imported: {problem}"
+            raise ImportProblem(msg) from problem
+        if self.page_key(final) is None:
+            msg = f"{self.base} sends visitors on to {urlsplit(final).hostname}: import from that address instead."
+            raise ImportProblem(msg)
+        read = [(final, body)]
+        seen = {"/"}
+        queue = []
+        skipped = 0
+        position = 0
+        while position < len(read):
+            url, page = read[position]
+            position += 1
+            for link in self.menu_links(BeautifulSoup(page, "html.parser"), url):
+                key = self.page_key(link)
+                if key is None or key in seen:
+                    continue
+                seen.add(key)
+                queue.append(link)
+            while queue and len(read) < MAX_HTML_PAGES:
+                link = queue.pop(0)
+                self.step(f"Reading {self.page_key(link)}")
+                try:
+                    page_body, content_type, page_final = self.fetch(link, max_bytes=MAX_LISTING_BYTES)
+                except ImportProblem as problem:
+                    self.problem(f"{link} wasn't copied: {problem}")
+                    continue
+                if content_type and "html" not in content_type.lower():
+                    continue
+                if self.page_key(page_final) is None:
+                    self.problem(f"{link} wasn't copied: it goes to another website.")
+                    continue
+                read.append((page_final, page_body))
+            if len(read) >= MAX_HTML_PAGES:
+                skipped += len(queue)
+                queue = []
+        if skipped:
+            self.problem(f"Only the first {MAX_HTML_PAGES} pages were read; {skipped} more weren't copied.")
+        return read
+
+    def run(self) -> dict:
+        from .models import SiteMedia, SitePage
+
+        pages = self.crawl()
+        home_soup = BeautifulSoup(pages[0][1], "html.parser")
+        rows = []
+        for url, body in pages:
+            soup = BeautifulSoup(body, "html.parser")
+            path, problem = self.page_path(url)
+            title = self.title_of(soup) or path or "Page"
+            if problem:
+                self.problem(f"“{title}” wasn't copied: its address {url} can't be used here.")
+                continue
+            content = self.content_of(soup)
+            if len(content.get_text(" ", strip=True)) < MIN_PAGE_TEXT and content.find("img") is None:
+                self.problem(
+                    f"“{title}” came out empty: its words are drawn in the browser, so copy them across by hand."
+                )
+                continue
+            if content.find("form") is not None:
+                self.problem(f"A form on “{title}” wasn't copied: add it again with the form tool.")
+                for form in content.find_all("form"):
+                    form.decompose()
+            for image in content.find_all("img"):
+                # Squarespace and GoDaddy name the picture in an attribute of their own until it scrolls in.
+                for attribute in ("data-image", "data-srclazy", "data-lazy-src"):
+                    named = image.attrs.pop(attribute, None)
+                    if named and not image.get("data-src"):
+                        image["data-src"] = named
+            if not path:
+                existing = SitePage.objects.filter(site=self.site, path="").first()
+                title = existing.title if existing else self.site.club.name
+            rows.append(
+                {"title": title, "link": url, "slug": path.rsplit("/", 1)[-1], "content": content.decode_contents()}
+            )
+        with transaction.atomic():
+            self.import_pages(rows)
+            self.import_menu(home_soup)
         self.report["files"] = SiteMedia.objects.filter(site=self.site, copied=False, failed=False).count()
         return self.report
 

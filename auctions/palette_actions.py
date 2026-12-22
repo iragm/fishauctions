@@ -9288,7 +9288,7 @@ def remove_site_menu_link(request, params: dict[str, Any]) -> dict[str, Any]:
 
 
 def import_club_site(request, params: dict[str, Any]) -> dict[str, Any]:
-    """Queue bringing the club's old WordPress site over (``auctions/site_import.py``)."""
+    """Queue bringing the club's old website over (``auctions/site_import.py``)."""
     from . import site_import
 
     club, site, problem = _club_site_or_problem(request, params, club_editors_only=True)
@@ -15140,8 +15140,9 @@ register(
     Action(
         name="import_club_site",
         description=(
-            "Bring a club's old WordPress website over to its website here: pages at the same addresses, "
-            "posts, WPForms forms, the menu, and the pictures and PDFs they use. Pages already at those "
+            "Bring a club's old website over to its website here: pages at the same addresses, the menu, and "
+            "the pictures and PDFs they use; from WordPress also posts and WPForms forms. Wix, GoDaddy and "
+            "Squarespace pages whose words are drawn in the browser come out empty and are listed. Pages already at those "
             "addresses are replaced, keeping their earlier versions; posts already here are left as they are. "
             "It runs for a few minutes; club_site shows how it went."
         ),
@@ -15150,7 +15151,7 @@ register(
         destructive=True,
         resolver=import_club_site,
         confirm_template="Import a website",
-        examples=["copy our old wordpress site over"],
+        examples=["copy our old wordpress site over", "import our wix site"],
         needs=NEEDS_CLUB_ADMIN,
     )
 )

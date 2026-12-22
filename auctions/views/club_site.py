@@ -1200,7 +1200,7 @@ class ClubSiteFormAnswersView(_SiteEditorMixin, View):
 
 
 class ClubSiteImportView(_SiteEditorMixin, View):
-    """Bring the club's old WordPress site over, and how the last import went."""
+    """Bring the club's old website over, and how the last import went."""
 
     club_editors_only = True
 

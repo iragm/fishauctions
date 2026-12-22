@@ -2,7 +2,7 @@
 {% block title %}Website &mdash; {{ club.name }}{% endblock %}
 {% block content %}
 {% comment %}The website's settings as rows, like club Setup. The words on a page are changed on the page itself (Edit, on the website); each row here opens its own page. A note above the rows names each page most club sites want and this one lacks, with a link that adds it. Import drops to the end once a site has been imported.{% endcomment %}
-<div class="help-note"><i class="bi bi-lightbulb-fill"></i><div>We offer free websites for clubs. You purchase a domain, or use <a href="{{ site_url }}" target="_blank" rel="noopener">{{ site_address }}</a>, and edit your content here.{% if can_manage and not imported %} Got an existing WordPress site? <a href="{% url 'club_site_import' club.slug %}">Import it here</a>.{% endif %}</div></div>
+<div class="help-note"><i class="bi bi-lightbulb-fill"></i><div>We offer free websites for clubs. You purchase a domain, or use <a href="{{ site_url }}" target="_blank" rel="noopener">{{ site_address }}</a>, and edit your content here.{% if can_manage and not imported %} Got an existing website? <a href="{% url 'club_site_import' club.slug %}">Import it here</a>.{% endif %}</div></div>
 {% if missing %}
 <div class="alert alert-warning text-dark py-2">
   <ul class="list-unstyled mb-0">
@@ -17,8 +17,8 @@
   </a>
   {% if can_manage and not imported %}
   <a class="list-group-item list-group-item-action d-flex align-items-center gap-2" href="{% url 'club_site_import' club.slug %}">
-    <i class="bi bi-wordpress fs-5"></i>
-    <span><strong>Import a WordPress site</strong><br><small class="text-muted">Copies your old site's pages, news and pictures here to start from</small></span>
+    <i class="bi bi-box-arrow-in-down fs-5"></i>
+    <span><strong>Import a website</strong><br><small class="text-muted">Copies your old site's pages, news and pictures here to start from</small></span>
   </a>
   {% endif %}
   {% if can_manage %}
@@ -60,8 +60,8 @@
   {% endif %}
   {% if can_manage and imported %}
   <a class="list-group-item list-group-item-action d-flex align-items-center gap-2" href="{% url 'club_site_import' club.slug %}">
-    <i class="bi bi-wordpress fs-5"></i>
-    <span><strong>Import a WordPress site</strong><br><small class="text-muted">Bring your old site's pages over again</small></span>
+    <i class="bi bi-box-arrow-in-down fs-5"></i>
+    <span><strong>Import a website</strong><br><small class="text-muted">Bring your old site's pages over again</small></span>
   </a>
   {% endif %}
 </div>

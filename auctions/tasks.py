@@ -515,7 +515,7 @@ def purge_square_offsite_payments(self):
 
 @shared_task(bind=True, ignore_result=True)
 def import_club_site(self, site_pk, base, user_pk):
-    """Bring a club's old WordPress site over (auctions/site_import.py), then copy its files in batches."""
+    """Bring a club's old website over (auctions/site_import.py), then copy its files in batches."""
     from django.contrib.auth.models import User
 
     from auctions import site_import
