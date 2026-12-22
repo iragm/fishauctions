@@ -2204,13 +2204,15 @@ def _speaker_and_claimant(params: dict[str, Any]):
 
 
 def _claim_problem(params: dict[str, Any]) -> str:
-    speaker, user, _claim, problem = _speaker_and_claimant(params)
+    from auctions.models import SpeakerClaim
+
+    speaker, user, claim, problem = _speaker_and_claimant(params)
     if problem:
         return problem
     if speaker.user_id and speaker.user_id != user.pk:
         return "That speaker already belongs to another account."
-    if user.is_staff or user.is_superuser:
-        return "Staff accounts aren't linked through a proposal."
+    if claim.status == SpeakerClaim.STATUS_DECLINED:
+        return "That request was declined."
     return ""
 
 
@@ -2224,6 +2226,32 @@ def link_speaker_to_account(request, params: dict[str, Any]) -> dict[str, Any]:
     if problem:
         return _error(problem)
     speaker, user, _claim, _problem = _speaker_and_claimant(params)
+    speaker_duplicates.link_speaker_to_account(speaker, user)
+    return _ok(f"{speaker.slug} is now {user.username}'s speaker profile.")
+
+
+def _speaker_account_problem(params: dict[str, Any]) -> str:
+    """``set_speaker_account``'s refusal, or ``""``. Unlike a claim, nobody has to have asked."""
+    speaker, user = _speaker(params, "speaker"), _account(params, "account")
+    if speaker is None:
+        return "There is no live speaker by that slug."
+    if user is None:
+        return "There is no active account by that number or username."
+    if speaker.user_id and speaker.user_id != user.pk:
+        return "That speaker already belongs to another account."
+    return ""
+
+
+def set_speaker_account(request, params: dict[str, Any]) -> dict[str, Any]:
+    """Give a speaker page to an account directly, as an approved claim would; its own profile merged in."""
+    from auctions import speaker_duplicates
+
+    if not request.user.is_superuser:
+        raise PermissionDenied
+    problem = _speaker_account_problem(params)
+    if problem:
+        return _error(problem)
+    speaker, user = _speaker(params, "speaker"), _account(params, "account")
     speaker_duplicates.link_speaker_to_account(speaker, user)
     return _ok(f"{speaker.slug} is now {user.username}'s speaker profile.")
 
@@ -3465,6 +3493,20 @@ APPROVAL_ONLY: dict[str, Action] = {
             resolver=link_speaker_to_account,
         ),
         Action(
+            name="set_speaker_account",
+            description=(
+                'Give a speaker page to an account when nobody pressed "This is me": the same as approving '
+                "a claim, and any profile the account already had is merged into it."
+            ),
+            params={
+                "speaker": "string, required. The slug of the speaker page.",
+                "account": "string, required. The account's number or username.",
+            },
+            danger=DANGER_CONFIRM,
+            confirm_template="Give a speaker page to an account",
+            resolver=set_speaker_account,
+        ),
+        Action(
             name="decline_speaker_claim",
             description='Turn down a "This is me" request that isn\'t them. The page is left as it is.',
             params={
@@ -3606,6 +3648,7 @@ PROPOSAL_CHECKS = {
     "merge_accounts": lambda arguments: _merge_pair(arguments)[2],
     "merge_speakers": lambda arguments: _speaker_pair(arguments)[2],
     "link_speaker_to_account": _claim_problem,
+    "set_speaker_account": _speaker_account_problem,
     "decline_speaker_claim": lambda arguments: _speaker_and_claimant(arguments)[3],
     "add_speaker": lambda arguments: _speaker_changes(arguments)[3],
     "update_speaker": _update_speaker_problem,

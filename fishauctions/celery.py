@@ -168,6 +168,11 @@ app.conf.beat_schedule = {
         "task": "auctions.tasks.speaker_library_emails",
         "schedule": crontab(hour=10, minute=25),
     },
+    # "This is me" claims on speaker pages, each put up for approval once
+    "propose_speaker_claims": {
+        "task": "auctions.tasks.propose_speaker_claims",
+        "schedule": crontab(hour=7, minute=15),
+    },
     # Once per club: monthly auctions after a big one, then the club tools (auctions/club_emails.py)
     "club_emails": {
         "task": "auctions.tasks.club_emails",
