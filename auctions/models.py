@@ -3774,6 +3774,8 @@ class SiteFormSubmission(models.Model):
     name = models.CharField(max_length=200, blank=True, default="")
     email = models.CharField(max_length=255, blank=True, default="")
     answers = models.JSONField(default=list, blank=True)
+    #: Places an event sign-up takes: a family signs up together under one email.
+    people = models.PositiveSmallIntegerField(default=1)
     member = models.ForeignKey(
         ClubMember, null=True, blank=True, on_delete=models.SET_NULL, related_name="site_form_submissions"
     )

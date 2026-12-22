@@ -6,8 +6,9 @@ answer depends on the form's kind:
 - contact and other: kept, and emailed to the club.
 - join: only for someone signed in; makes them a member the way the club page's Join does, then the view
   sends them to pay dues if the club charges them.
-- event sign-up: kept, emailed to the club, refused once ``capacity`` is reached; with a ``price`` it opens
-  an invoice the view sends them to pay.
+- event sign-up: kept, emailed to the club, for up to ``MAX_PEOPLE`` people under one email, each taking a
+  place, refused once ``capacity`` is reached; with a ``price`` (each) it opens an invoice the view sends
+  them to pay.
 - mailing list: kept once per address. The address gets one email asking it to confirm; once it does,
   it joins the club's Mailchimp or Brevo list (``confirm``, ``add_to_list``) if the club has one.
 
@@ -36,6 +37,8 @@ KEEP_DAYS = 730
 SENDS_PER_HOUR = 10
 MAX_CHOICES = 50
 MAX_NOTIFY = 5
+#: The most people one event sign-up can be for.
+MAX_PEOPLE = 10
 #: Minutes an unpaid event sign-up holds its place while the person pays.
 HOLD_MINUTES = 30
 HONEYPOT = "website_address"
@@ -90,6 +93,10 @@ class VisitorForm(forms.Form):
         super().__init__(*args, **kwargs)
         self.site_form = site_form
         self.questions = list(site_form.fields.all())
+        if site_form.kind == site_form.KIND_EVENT:
+            self.fields["people"] = forms.IntegerField(
+                label="How many people", min_value=1, max_value=MAX_PEOPLE, initial=1, required=False
+            )
         for question in self.questions:
             self.fields[_key(question)] = _django_field(question)
         # Left empty by people; filled in by most bots.
@@ -192,9 +199,19 @@ def holding_places(site_form):
 
 def spaces_left(site_form):
     """Places left on an event sign-up, or ``None`` with no limit. An unpaid place frees up after a while."""
+    from django.db.models import Sum
+
     if not site_form.capacity:
         return None
-    return max(site_form.capacity - holding_places(site_form).count(), 0)
+    taken = holding_places(site_form).aggregate(taken=Sum("people"))["taken"] or 0
+    return max(site_form.capacity - taken, 0)
+
+
+def people_signed_up(site_form) -> int:
+    """How many people an event's sign-ups are for, every answer kept."""
+    from django.db.models import Sum
+
+    return site_form.submissions.aggregate(people=Sum("people"))["people"] or 0
 
 
 def takes_payment(club) -> bool:
@@ -240,6 +257,7 @@ def submit(site_form, visitor: VisitorForm, user=None):
     data = visitor.cleaned_data
     email = data["email"].strip()
     name = data["name"].strip()
+    people = data.get("people") or 1
     with transaction.atomic():
         # Locked, so two people can't take the last place.
         site_form = SiteForm.objects.select_for_update().select_related("site__club").get(pk=site_form.pk)
@@ -248,10 +266,14 @@ def submit(site_form, visitor: VisitorForm, user=None):
             msg = "This form is closed."
             raise Refused(msg)
         if site_form.kind == SiteForm.KIND_EVENT and holding_places(site_form).filter(email__iexact=email).exists():
-            msg = "That email is already signed up."
+            msg = "That email is already signed up. To change how many people are coming, ask the club."
             raise Refused(msg)
-        if site_form.kind == SiteForm.KIND_EVENT and spaces_left(site_form) == 0:
+        left = spaces_left(site_form) if site_form.kind == SiteForm.KIND_EVENT else None
+        if left == 0:
             msg = "It's full."
+            raise Refused(msg)
+        if left is not None and people > left:
+            msg = f"Only {left} place{'s' if left != 1 else ''} left."
             raise Refused(msg)
         if site_form.kind == SiteForm.KIND_MAILING:
             if _confirms_sent(site_form.site) >= CONFIRMS_PER_DAY:
@@ -299,8 +321,9 @@ def submit(site_form, visitor: VisitorForm, user=None):
             invoice = Invoice.objects.create(
                 club=club, buyer=user, status="UNPAID", renewal_needed=False, memo=f"{name} <{email}>"[:500]
             )
+            notes = site_form.title if people == 1 else f"{site_form.title[:130]} ({people} people)"
             InvoiceAdjustment.objects.create(
-                invoice=invoice, adjustment_type="ADD", amount=site_form.price, notes=site_form.title[:150]
+                invoice=invoice, adjustment_type="ADD", amount=site_form.price * people, notes=notes[:150]
             )
             invoice.recalculate()
         submission = SiteFormSubmission.objects.create(
@@ -309,6 +332,7 @@ def submit(site_form, visitor: VisitorForm, user=None):
             name=name,
             email=email,
             answers=visitor.answers(),
+            people=people,
             member=member,
             invoice=invoice,
         )
@@ -467,11 +491,13 @@ def _tell_the_club(submission_pk: int) -> None:
     if not to:
         return
     lines = [f"Name: {submission.name}", f"Email: {submission.email}"]
+    if site_form.kind == site_form.KIND_EVENT:
+        lines.append(f"People: {submission.people}")
     lines += [f"{row['label']}: {row['value']}" for row in submission.answers]
     if submission.invoice_id:
         lines.append("Payment: asked for online; the form's answers page shows when it's paid.")
     elif site_form.kind == site_form.KIND_EVENT and site_form.price:
-        lines.append(f"Payment: ${site_form.price}, to pay at the event.")
+        lines.append(f"Payment: ${site_form.price * submission.people}, to pay at the event.")
     try:
         mail.send(
             to,

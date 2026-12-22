@@ -9635,23 +9635,27 @@ def read_site_form_answers(request, params: dict[str, Any]) -> dict[str, Any]:
         return problem
     answers = site_form.submissions.select_related("invoice")
     total = answers.count()
+    event = site_form.kind == SiteForm.KIND_EVENT
     rows = [
         {
             "sent": user_time(request.user, answer.created_on),
             "name": answer.name,
             "email": answer.email,
             "answers": answer.answers,
+            **({"people": answer.people} if event else {}),
             "payment": site_forms.paid_label(answer) or None,
         }
         for answer in answers[:LIST_LIMIT]
     ]
+    people = site_forms.people_signed_up(site_form) if event else None
     return {
         "found": True,
         "club": club.name,
         "form": site_form.title,
         "total": total,
+        **({"people": people} if event else {}),
         "answers": rows,
-        "summary": f"{total} answer(s) to {site_form.title}.",
+        "summary": f"{total} answer(s) to {site_form.title}" + (f", for {people} people." if event else "."),
         "followups": [
             {
                 "label": "All answers",

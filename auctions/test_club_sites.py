@@ -1358,6 +1358,52 @@ class WebsiteFormTests(ClubSiteCase):
             self.assertEqual(self.send({"email": "next@example.com"}).status_code, 302)
         self.assertEqual(self.answers().count(), 3)
 
+    def test_a_family_signs_up_together_under_one_email(self):
+        from post_office.models import Email
+
+        from auctions import site_forms
+
+        self.form.kind = "event"
+        self.form.capacity = 5
+        self.form.save()
+        page = self.get("/contact/")
+        self.assertContains(page, "How many people")
+        self.assertContains(page, f'max="{site_forms.MAX_PEOPLE}"')
+        self.assertContains(self.send({"people": "6"}), "Only 5 places left.")
+        self.assertContains(self.send({"people": str(site_forms.MAX_PEOPLE + 1)}), "less than or equal to")
+        self.assertEqual(self.send({"people": "4"}).status_code, 302)
+        self.assertEqual(self.answers().get().people, 4)
+        self.assertEqual(site_forms.spaces_left(self.form), 1)
+        self.assertIn("People: 4", Email.objects.filter(to=["board@example.com"]).latest("pk").message)
+        # A second sign-up under the same email is still refused, pointing at the count.
+        self.assertContains(self.send({"people": "1"}), "To change how many people are coming, ask the club.")
+        self.assertContains(self.send({"email": "pat@example.com", "people": "2"}), "Only 1 place left.")
+        # Left out, it's one person.
+        self.assertEqual(self.send({"email": "pat@example.com", "people": ""}).status_code, 302)
+        self.assertEqual(site_forms.spaces_left(self.form), 0)
+
+        self.client.force_login(self.admin)
+        url = reverse("club_site_form_answers", kwargs={"slug": self.club.slug, "pk": self.form.pk})
+        listing = self.client.get(url)
+        self.assertContains(listing, "2 answers for 5 people")
+        self.assertContains(listing, "4 people")
+        csv_rows = self.client.get(url, {"download": 1}).content.decode().splitlines()
+        self.assertEqual(csv_rows[0].split(",")[:4], ["Sent", "Name", "Email", "People"])
+        self.assertIn(",4,", csv_rows[2] if "sam@" in csv_rows[2] else csv_rows[1])
+
+    def test_a_paid_family_sign_up_pays_for_everyone(self):
+        self.form.kind = "event"
+        self.form.price = 15
+        self.form.save()
+        with mock.patch("auctions.site_forms.takes_payment", return_value=True):
+            self.send({"people": "3"})
+        self.assertEqual(self.answers().get().invoice.net, -45)
+
+    def test_other_forms_ask_no_count(self):
+        self.assertNotContains(self.get("/contact/"), "How many people")
+        self.send({"people": "4"})
+        self.assertEqual(self.answers().get().people, 1)
+
     def test_a_paid_sign_up_reaches_the_clubs_books(self):
         from auctions.models import ClubMoney
 
@@ -1451,6 +1497,17 @@ class WebsiteFormSkillTests(SkillTests):
         self.assertIsNone(SitePage.objects.get(site=self.site, path="join").form)
         self.assertNotIn("error", self.run_skill("remove_site_form", {"form": "Join us"}))
         self.assertFalse(SiteForm.objects.filter(site=self.site).exists())
+
+    def test_an_agent_reads_how_many_people_signed_up(self):
+        from auctions.models import SiteForm, SiteFormSubmission
+
+        event = SiteForm.objects.create(site=self.site, title="Picnic", kind=SiteForm.KIND_EVENT, capacity=20)
+        SiteFormSubmission.objects.create(form=event, name="A", email="a@example.com", people=3)
+        SiteFormSubmission.objects.create(form=event, name="B", email="b@example.com")
+        read = self.run_skill("read_site_form_answers", {"form": "Picnic"})
+        self.assertEqual(read["people"], 4)
+        self.assertEqual(sorted(row["people"] for row in read["answers"]), [1, 3])
+        self.assertEqual(self.run_skill("read_site_form", {"form": "Picnic"})["places_left"], 16)
 
 
 def _png() -> bytes:

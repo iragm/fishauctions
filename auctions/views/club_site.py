@@ -1144,7 +1144,13 @@ class ClubSiteFormAnswersView(_SiteEditorMixin, View):
         if request.GET.get("download"):
             return self._csv(site_form, answers)
         rows = [(answer, site_forms.paid_label(answer)) for answer in answers[: self.shown]]
-        context = self._context(site_form=site_form, rows=rows, total=answers.count(), keep_days=site_forms.KEEP_DAYS)
+        context = self._context(
+            site_form=site_form,
+            rows=rows,
+            total=answers.count(),
+            people=site_forms.people_signed_up(site_form) if site_form.kind == SiteForm.KIND_EVENT else None,
+            keep_days=site_forms.KEEP_DAYS,
+        )
         return render(request, "auctions/club_site/form_answers.html", context)
 
     def post(self, request, slug, pk):
@@ -1174,11 +1180,19 @@ class ClubSiteFormAnswersView(_SiteEditorMixin, View):
         response = HttpResponse(content_type="text/csv")
         response["Content-Disposition"] = f'attachment; filename="form-{site_form.pk}.csv"'
         writer = csv.writer(response)
-        header = ["Sent", "Name", "Email", *(label for label, _nth in columns), "Payment"]
+        event = site_form.kind == SiteForm.KIND_EVENT
+        header = [
+            "Sent",
+            "Name",
+            "Email",
+            *(["People"] if event else []),
+            *(label for label, _nth in columns),
+            "Payment",
+        ]
         writer.writerow([csv_cell(cell) for cell in header])
         for answer in answers:
             values = dict(keyed(answer.answers))
-            cells = [answer.created_on.isoformat(), answer.name, answer.email]
+            cells = [answer.created_on.isoformat(), answer.name, answer.email, *([answer.people] if event else [])]
             cells += [values.get(column, "") for column in columns]
             cells.append(site_forms.paid_label(answer))
             writer.writerow([csv_cell(cell) for cell in cells])

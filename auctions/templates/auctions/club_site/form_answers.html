@@ -8,17 +8,17 @@
     {% if total %}<a href="?download=1" class="btn btn-sm btn-primary"><i class="bi bi-download"></i> Download</a>{% endif %}
   </div>
 </div>
-<p class="text-muted small">{{ total }} answer{{ total|pluralize }}, each deleted {{ keep_days }} days after it arrives.</p>
+<p class="text-muted small">{{ total }} answer{{ total|pluralize }}{% if people is not None %} for {{ people }} {{ people|pluralize:"person,people" }}{% endif %}, each deleted {{ keep_days }} days after it arrives.</p>
 {% for answer, paid in rows %}
 <div class="card mb-2"><div class="card-body">
   <div class="d-flex justify-content-between flex-wrap gap-2">
-    <div><strong>{{ answer.name }}</strong> <a href="mailto:{{ answer.email }}">{{ answer.email }}</a>{% if paid %} <span class="badge {% if paid == 'Paid' %}bg-success{% else %}bg-warning text-dark{% endif %}">{{ paid }}</span>{% endif %}</div>
+    <div><strong>{{ answer.name }}</strong> <a href="mailto:{{ answer.email }}">{{ answer.email }}</a>{% if people is not None %} <span class="badge bg-secondary">{{ answer.people }} {{ answer.people|pluralize:"person,people" }}</span>{% endif %}{% if paid %} <span class="badge {% if paid == 'Paid' %}bg-success{% else %}bg-warning text-dark{% endif %}">{{ paid }}</span>{% endif %}</div>
     <span class="text-muted small">{{ answer.created_on }}</span>
   </div>
   {% for row in answer.answers %}<div><span class="text-muted">{{ row.label }}:</span> {{ row.value|linebreaksbr }}</div>{% endfor %}
   <form method="post" class="mt-2" data-confirm="This can't be undone." data-confirm-title="Delete this answer?" data-confirm-ok="Delete" data-confirm-variant="danger">
     {% csrf_token %}<input type="hidden" name="action" value="delete"><input type="hidden" name="answer" value="{{ answer.pk }}">
-    <button type="submit" class="btn btn-sm btn-outline-danger">Delete</button>
+    <button type="submit" class="btn btn-sm btn-danger">Delete</button>
   </form>
 </div></div>
 {% empty %}
