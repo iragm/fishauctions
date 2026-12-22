@@ -556,7 +556,7 @@ this only quotes its opening sentence.
 - **`test_email_layout.py`** (218 lines)
   The HTML email layout: every seeded template and allauth's mail render on it, greet the same way,
   `render`, `LayoutTests`, `ClubHeaderTests`, `AllauthEmailTests`, `AllauthFlowTests`
-- **`test_email_review_fixes.py`** (274 lines)
+- **`test_email_review_fixes.py`** (276 lines)
   Fixes from the December 2026 review of every email: nothing sent twice, nothing at the wrong moment, and
   `MembershipReminderTests`, `AuctionEmailClaimTests`, `JoinReminderKeyTests`, `NextAuctionSpacingTests`, `CoveredByTests`, `FeatureEmailTemplateTests`, `OutbidThrottleTests`, `PushFallbackTests`, `BannedUserEmailTests`
 - **`test_email_send_sites.py`** (386 lines)
