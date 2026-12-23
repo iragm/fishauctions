@@ -38,7 +38,7 @@ from django.db import connection
 from django.db.models import Count, Exists, Max, OuterRef, Q
 from django.utils import timezone
 
-from auctions import species_images
+from auctions import species_images, species_synonyms
 from auctions.models import (
     Auction,
     BapAward,
@@ -745,12 +745,16 @@ def record_synonym(species, name):
 
 def dismiss_duplicate(species):
     """ "These two are not the same species": clears the flag on both sides, since some species really
-    share a designated name. Returns the other half, or ``None``."""
+    share a designated name. Returns the other half, or ``None``. An unflagged species is a row of the
+    renamed section, kept apart instead (:func:`~auctions.species_synonyms.keep_apart`)."""
     other = species.possible_duplicate
     Species.objects.filter(pk=species.pk).update(possible_duplicate=None)
     if other:
         Species.objects.filter(pk=other.pk).update(possible_duplicate=None)
-    return other
+        return other
+    # Not flagged: a row of the renamed section, so it is kept apart from what its name now means.
+    renamed = species_synonyms.keep_apart(species)
+    return renamed[0] if renamed else None
 
 
 def merge(keep, duplicate):

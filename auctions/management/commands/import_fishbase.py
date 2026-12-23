@@ -248,7 +248,11 @@ class Command(BaseCommand):
 
             created, updated = self._save(species_rows, common_rows, DATABASES[database])
             if synonyms:
-                added, renamed = species_synonyms.import_fishbase_synonyms(synonyms)
+                accepted = {
+                    normalize_species_name(f"{row['genus']} {row['species']}"): code
+                    for code, row in self._species_rows(species_table, DATABASES[database]).items()
+                }
+                added, renamed = species_synonyms.import_fishbase_synonyms(synonyms, accepted=accepted)
                 self.stdout.write(f"  {added} old names added, {renamed} of them names a species row still carries")
             total_created += created
             total_updated += updated
