@@ -775,7 +775,7 @@ Nothing has been dropped -- see the git history of this file if a fact looks mis
                     <tr>
                         <td class="text-nowrap"><b>Seller:</b></td><td>{% if lot.donation %} A donation from {% endif %}{% if lot.user %}<a href="{% url 'userpage' slug=lot.user %}">{{ lot.user }}</a> (<a href="{% url 'user_lots' %}?user={{lot.user}}{% if lot.auction %}&auction={{auction.slug}}{% endif %}">All lots from {{ lot.user }}</a>){% if not lot.auction %}
                             <span class='badge text-dark bg-light'>Lots sold: {{ lot.user.userdata.lots_sold }}</span> <span class='badge text-dark bg-success'>+{{ lot.user.userdata.positive_feedback_as_seller }}</span> <span class='badge bg-danger'>-{{ lot.user.userdata.negative_feedback_as_seller }}</span>
-                            {% endif %}{% else %}Bidder number {{lot.auctiontos_seller}}{% endif %}</td>
+                            {% endif %}{% else %}Bidder number {{lot.auctiontos_seller}}{% endif %}{% if seller_bap_level %} <span class="badge bg-info text-dark"><i class="bi bi-award"></i> {{ seller_bap_level }}</span>{% endif %}</td>
                     </tr>
                     {% if not lot.auction %}
                     <tr>

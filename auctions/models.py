@@ -2012,6 +2012,22 @@ class ClubMember(CachedPropertiesMixin, ContactRecord):
         return "Membership"
 
     @cached_property
+    def bap_level(self):
+        """The name of the highest BAP level this member has reached, or "".
+
+        A club's BAP levels are its Discord roles that have a point threshold; the lot page shows the
+        seller's as a badge. Nothing when the club has no breeder award program.
+        """
+        if not self.club.enable_breeder_award_program or not self.bap_points:
+            return ""
+        level = (
+            self.club.discord_roles.filter(bap_points_for_role__gt=0, bap_points_for_role__lte=self.bap_points)
+            .order_by("-bap_points_for_role")
+            .first()
+        )
+        return level.role_name if level else ""
+
+    @cached_property
     def discord_role(self):
         """The ClubDiscordRole this member should have: manual override > None if unconfigured > unpaid role
         if expired > highest BAP/HAP threshold met > paid role > unpaid role > None.
