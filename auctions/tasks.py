@@ -1406,6 +1406,29 @@ def backup_database(self, reason="weekly"):
     backups.run(reason)
 
 
+# Redelivered if the worker dies mid-run (a deploy recreates it): the import is safe to run again.
+@shared_task(
+    bind=True, ignore_result=True, soft_time_limit=3600, time_limit=3660, acks_late=True, reject_on_worker_lost=True
+)
+def import_fishbase(self, only_curated=False):
+    """``manage.py import_fishbase`` unattended, from the newest FishBase snapshot: monthly, or from an
+    approved admin proposal. On the documents worker, which runs one task at a time, so it never holds up
+    endauctions. Renames keep their old names (``species_synonyms``), so a new snapshot needs no person.
+
+    ``--strict``, because nobody reads a warning here: a table that didn't download fails the run.
+    ``--keep-legacy``, because folding hand-added rows away moves lots and wants a person's dry run."""
+    from django.core.cache import cache
+
+    from auctions.mcp.admin_species import _IMPORT_KEY
+
+    options = ["--only-curated"] if only_curated else ["--snapshot", "latest"]
+    try:
+        call_command("import_fishbase", "--strict", "--keep-legacy", *options)
+    except Exception:
+        cache.delete(_IMPORT_KEY)  # so a failed run can be asked for again straight away
+        raise
+
+
 @shared_task(bind=True, ignore_result=True)
 def refresh_help_stats(self):
     """Count the numbers the help guides quote (``help_stats.refresh``). Daily, or when a guide finds none."""

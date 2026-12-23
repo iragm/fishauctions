@@ -3754,6 +3754,8 @@ def _steps(raw: Any) -> tuple[list[dict[str, Any]], str]:
         if problem:
             return [], f"Step {number}: {problem}"
         steps.append({"tool": action.name, "arguments": arguments})
+    if len(steps) > 1 and any(step["tool"] == "import_fishbase" for step in steps):
+        return [], "import_fishbase rewrites the whole species list: propose it alone."
     if all(step["tool"] == "save_transcription" for step in steps):
         limit = MAX_TRANSCRIPTION_CHARACTERS
     elif species_only:

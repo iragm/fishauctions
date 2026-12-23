@@ -29,6 +29,7 @@ app.conf.task_routes = {
     "auctions.tasks.process_document_batch": {"queue": DOCUMENTS_QUEUE},
     # Minutes long; on the main worker's two slots it would hold up endauctions.
     "auctions.tasks.backup_database": {"queue": DOCUMENTS_QUEUE},
+    "auctions.tasks.import_fishbase": {"queue": DOCUMENTS_QUEUE},
 }
 
 
@@ -120,6 +121,11 @@ app.conf.beat_schedule = {
     "backup_database": {
         "task": "auctions.tasks.backup_database",
         "schedule": crontab(day_of_week=0, hour=3, minute=30),
+    },
+    # The species list from the newest FishBase snapshot and the curated list, monthly (owner, 2026-12-23).
+    "import_fishbase": {
+        "task": "auctions.tasks.import_fishbase",
+        "schedule": crontab(day_of_month=2, hour=4, minute=40),
     },
     # Where the MCP tools let agents down this week (auctions/mcp/problems.py), Mondays at 5:30 AM,
     # before the weekly blocker review reads tool_problems.
