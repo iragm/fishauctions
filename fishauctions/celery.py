@@ -29,6 +29,7 @@ app.conf.task_routes = {
     "auctions.tasks.process_document_batch": {"queue": DOCUMENTS_QUEUE},
     # Minutes long; on the main worker's two slots it would hold up endauctions.
     "auctions.tasks.backup_database": {"queue": DOCUMENTS_QUEUE},
+    "auctions.tasks.import_fishbase": {"queue": DOCUMENTS_QUEUE},
 }
 
 

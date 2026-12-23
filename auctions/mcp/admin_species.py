@@ -19,7 +19,8 @@ from typing import Any
 from django.core.exceptions import PermissionDenied
 from django.db.models import F
 
-from auctions import palette_actions, species_admin, species_synonyms
+from auctions import palette_actions, site_checks, species_admin, species_synonyms
+from auctions.fishbase import FISHBASE_VERSION
 from auctions.palette_actions import DANGER_CONFIRM, DANGER_SAFE, Action, _error, _int, _need, _ok, _str
 
 untrusted_short = palette_actions.untrusted_short
@@ -274,6 +275,8 @@ def _summary() -> dict[str, Any]:
         "duplicate_pairs": len(species_admin.duplicate_pairs(limit=1000)),
         "renamed_duplicates": species_synonyms.renamed_duplicates().count(),
         "backlog_by_verdict": species_admin.backlog(),
+        "fishbase_pinned": FISHBASE_VERSION,
+        "last_import": site_checks.task_outcome("auctions.tasks.import_fishbase") or None,
     }
 
 
@@ -784,6 +787,33 @@ def remember_not_a_species(request, params: dict[str, Any]) -> dict[str, Any]:
     return _ok(summary)
 
 
+#: One asked-for import per hour: it rewrites the whole list, so a loop of approvals mustn't stack them.
+IMPORT_COOLDOWN_SECONDS = 60 * 60
+_IMPORT_KEY = "admin_mcp:species_import_requested"
+
+
+def import_fishbase(request, params: dict[str, Any]) -> dict[str, Any]:
+    """Queue ``manage.py import_fishbase`` (the pinned FishBase snapshot and the curated list, or only the
+    curated list) on the documents worker. Runs for minutes; the summary's ``last_import`` says how it went."""
+    from django.core.cache import cache
+    from django.db import transaction
+    from django.utils import timezone
+
+    from auctions.tasks import import_fishbase as task
+
+    _superuser(request)
+    only_curated = bool(palette_actions._flag(params, "only_curated"))
+    if not cache.add(_IMPORT_KEY, timezone.now().isoformat(), IMPORT_COOLDOWN_SECONDS):
+        return _error(f"An import was asked for at {cache.get(_IMPORT_KEY)}; one an hour.")
+    try:
+        transaction.on_commit(lambda: task.delay(only_curated=only_curated))
+    except Exception:
+        cache.delete(_IMPORT_KEY)
+        raise
+    what = "the curated list" if only_curated else f"FishBase {FISHBASE_VERSION} and the curated list"
+    return _ok(f"Import of {what} queued; species_dashboard's summary shows when it finished or failed.")
+
+
 def _common_name(params: dict[str, Any]):
     """``(species, name, "")`` for a species that carries that exact common or alternate name, else a reason."""
     species, problem = _species(params)
@@ -957,6 +987,19 @@ APPROVAL_ONLY: list[Action] = [
         idempotent=True,
         confirm_template="Remember as not a species",
         resolver=remember_not_a_species,
+    ),
+    Action(
+        name="import_fishbase",
+        description=(
+            "Re-import the species list from the pinned FishBase snapshot and the curated list, as after a "
+            "deploy that moves the pin: renamed species keep their old names, and species still listed "
+            "under an old name show up in species_dashboard's renamed section. Takes minutes, in the background."
+        ),
+        params={"only_curated": "boolean, optional, default false. true reloads only the curated list, no download."},
+        danger=DANGER_CONFIRM,
+        idempotent=True,
+        confirm_template="Import the species list",
+        resolver=import_fishbase,
     ),
     Action(
         name="forget_species_common_name",
@@ -1250,6 +1293,10 @@ def describe_step(tool: str, arguments: dict[str, Any]) -> str | None:
         return f"{_species_text(arguments)} on lots{where} named {_names_text(names)}{category}{taught}."
     if tool == "remember_not_a_species":
         return f"Not a species, never looked up again: {_names_text(names)}."
+    if tool == "import_fishbase":
+        if palette_actions._flag(arguments, "only_curated"):
+            return "Reload the curated species list (plants, inverts, strains) in the background."
+        return f"Re-import the species list from FishBase {FISHBASE_VERSION} and the curated list, in the background."
     if tool == "forget_species_common_name":
         return (
             f"Take the common name {untrusted_short(_str(arguments, 'name'))} off {_species_text(arguments)}; "

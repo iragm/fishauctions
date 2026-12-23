@@ -1366,6 +1366,22 @@ class SpeciesUpkeepTests(AdminEndpointCase):
         self.assertEqual(proposal.status, AgentProposal.STATUS_APPLIED, proposal.results)
         return proposal
 
+    def test_an_approved_import_queues_the_import_once_an_hour(self):
+        from django.core.cache import cache
+
+        cache.delete(admin_species._IMPORT_KEY)
+        self.assertFalse(self.propose("import_fishbase", {})["isError"])
+        with mock.patch("auctions.tasks.import_fishbase.delay") as queued:
+            with self.captureOnCommitCallbacks(execute=True):
+                self.approve()
+        queued.assert_called_once_with(only_curated=False)
+        with mock.patch("auctions.tasks.import_fishbase.delay") as queued:
+            again = admin_species.import_fishbase(mock.Mock(user=self.owner), {"only_curated": True})
+        self.assertIn("one an hour", again["error"])
+        queued.assert_not_called()
+        summary = self.data(self.call("species_dashboard", {}))
+        self.assertTrue(summary["fishbase_pinned"].startswith("v"))
+
     def writes_during(self, name, arguments):
         with CaptureQueriesContext(connection) as captured:
             result = self.call(name, arguments)

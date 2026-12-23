@@ -1406,6 +1406,13 @@ def backup_database(self, reason="weekly"):
     backups.run(reason)
 
 
+@shared_task(bind=True, ignore_result=True, soft_time_limit=3600, time_limit=3660)
+def import_fishbase(self, only_curated=False):
+    """``manage.py import_fishbase`` from an approved admin proposal (``import_fishbase`` step). On the
+    documents worker, which runs one task at a time, so it never holds up endauctions."""
+    call_command("import_fishbase", *(["--only-curated"] if only_curated else []))
+
+
 @shared_task(bind=True, ignore_result=True)
 def refresh_help_stats(self):
     """Count the numbers the help guides quote (``help_stats.refresh``). Daily, or when a guide finds none."""
