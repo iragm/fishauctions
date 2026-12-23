@@ -115,11 +115,12 @@ def _gaps(limit, offset, verdict=None):
     # Filtered, every name is read anyway, so the whole list is kept and counted.
     # Unfiltered, the queue the gaps page shows: names that need a person, most lots first.
     if verdict is None:
-        rows = species_admin.needs_a_person(limit=offset + limit)
+        rows = species_admin.needs_a_person(limit=limit, offset=offset)
+        total = None
     else:
         rows = species_admin.gap_rows(limit=None, verdict=verdict)
-    total = len(rows) if verdict else None
-    rows = rows[offset : offset + limit]
+        total = len(rows)
+        rows = rows[offset : offset + limit]
     return [
         {
             "lot_name": untrusted_short(row["lot_name"]),

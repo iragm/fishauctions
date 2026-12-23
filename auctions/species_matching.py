@@ -695,9 +695,20 @@ def search_matches(text, limit=MAX_SUGGESTIONS, category=None, user=None, club=N
         elif has_genus:
             scored[species.pk] = (WEAK_SCORE, species)
 
+    # Rule 1b: an old scientific name in the text counts as the genus and epithet of the species it became,
+    # or every lot written "Corydoras sterbai juveniles" stops matching the day FishBase renames the fish.
+    # A species still listed under that name answers first, as in exact_matches.
+    phrases = _phrases(normalized)
+    if phrases and not any(score == STRONG_SCORE for score, _ in scored.values()):
+        for synonym in (
+            SpeciesSynonym.objects.filter(name_normalized__in=phrases, species__variety="")
+            .filter(_visible(user, club, prefix="species__"))
+            .select_related("species")[: LLM_SHORTLIST_SIZE * 2]
+        ):
+            scored.setdefault(synonym.species_id, (STRONG_SCORE, synonym.species))
+
     # Rule 2: every 2-to-5-word run looked up by equality; icontains returns thousands for "tetra".
     # Single-word names are left to later rules ("Bolivian ram" is not "Ram").
-    phrases = _phrases(normalized)
     named_after_it = {}
     seen = {}
     if phrases:
@@ -781,6 +792,13 @@ def _shortlist(words, normalized, user=None, club=None, reading=""):
         _trade_first(visible_common_names(user, club).filter(name_normalized__in=phrases), "species__").select_related(
             "species"
         )
+    )
+
+    # An old scientific name in the text: the species it became, whose epithet may no longer be spelt alike.
+    add(
+        SpeciesSynonym.objects.filter(name_normalized__in=phrases, species__variety="")
+        .filter(_visible(user, club, prefix="species__"))
+        .select_related("species")
     )
 
     # Nominal species only, and long words only (MIN_EPITHET_LETTERS): a short epithet match is

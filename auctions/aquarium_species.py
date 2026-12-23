@@ -95,6 +95,8 @@ class Result:
     adopted: int = 0
     #: Old scientific names newly attached from the ``formerly`` column.
     formerly: int = 0
+    #: Rows whose scientific name has since become an old name, read as the species' name now.
+    renamed: int = 0
     skipped: list[str] = field(default_factory=list)
 
 
@@ -218,6 +220,12 @@ def load(path=DATA_FILE, *, dry_run=False):
 
     named = set()
     for row in rows:
+        if row.scientific_name:
+            # The CSV names a fish as it was written; FishBase may have renamed it since.
+            current = species_synonyms.current_name(row.scientific_name)
+            if current != row.scientific_name:
+                row.scientific_name = current
+                result.renamed += 1
         key = (row.scientific_name.lower(), row.variety.lower())
         species = existing.get(key)
         # Only a row this list owns is a row this list may rewrite.

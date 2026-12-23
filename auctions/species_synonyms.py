@@ -15,7 +15,7 @@ from __future__ import annotations
 from django.db.models import Count, Exists, OuterRef
 from django.utils import timezone
 
-from .models import Species, SpeciesSynonym, normalize_species_name
+from .models import Species, SpeciesSearchCache, SpeciesSynonym, normalize_species_name
 
 #: FishBase's ``Status`` for a name that is a synonym of a valid species. "misapplied name" and
 #: "ambiguous synonym" are deliberately not here: they don't say which species a name now belongs to.
@@ -39,6 +39,46 @@ def record(species, name, source, *, renamed_on=None):
     if row:
         return row, False
     return SpeciesSynonym.objects.create(species=species, name=name[:255], source=source, renamed_on=renamed_on), True
+
+
+def follow_rename(species, old_name, source):
+    """After *species* was renamed in place from *old_name*: keep the old name, move its strains to the new
+    genus and epithet (keeping theirs too), and forget remembered answers that put the new name anywhere
+    else, so lots typed with it are looked up again. Returns how many strains moved."""
+    record(species, old_name, source, renamed_on=timezone.localdate())
+    SpeciesSynonym.objects.filter(
+        species=species, name_normalized=normalize_species_name(species.scientific_name)
+    ).delete()
+    moved = 0
+    for strain in species.varieties.all():
+        old_strain = strain.scientific_name
+        if (strain.genus, strain.species) == (species.genus, species.species):
+            continue
+        strain.genus, strain.species = species.genus, species.species
+        strain.save()
+        record(strain, old_strain, source, renamed_on=timezone.localdate())
+        moved += 1
+    SpeciesSearchCache.objects.exclude(species=species).filter(
+        search_text=normalize_species_name(species.scientific_name)
+    ).delete()
+    return moved
+
+
+def current_name(name):
+    """The scientific name a nominal species carries now for *name*: *name* itself while a species is
+    called that, else the one species it is an old name of, else *name*. How the curated CSV keeps finding
+    its rows after FishBase renames a fish."""
+    if Species.objects.filter(scientific_name__iexact=name, variety="").exists():
+        return name
+    owners = {
+        row.species_id: row.species
+        for row in SpeciesSynonym.objects.filter(
+            name_normalized=normalize_species_name(name), species__variety="", species__is_hybrid=False
+        ).select_related("species")
+    }
+    if len(owners) == 1:
+        return next(iter(owners.values())).scientific_name
+    return name
 
 
 def synonym_rows(table_rows):
