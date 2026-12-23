@@ -180,7 +180,9 @@ class Command(BaseCommand):
         try:
             self._handle(**options)
         finally:
-            cache.delete(RUNNING_KEY)
+            # Only our own: a run that outlived its lock must not free one somebody else holds now.
+            if cache.get(RUNNING_KEY) == mark:
+                cache.delete(RUNNING_KEY)
 
     def _handle(self, **options):
         if options["purge"]:

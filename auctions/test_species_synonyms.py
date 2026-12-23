@@ -265,6 +265,22 @@ class UnattendedImportTests(StandardTestCase):
         finally:
             cache.delete(import_fishbase.RUNNING_KEY)
 
+    def test_a_run_never_frees_a_lock_someone_else_holds(self):
+        from django.core.cache import cache
+        from django.core.management import call_command
+
+        from auctions.management.commands import import_fishbase
+
+        def taken_over(**options):
+            cache.set(import_fishbase.RUNNING_KEY, "later other-run", 60)
+
+        try:
+            with mock.patch.object(Command, "_handle", side_effect=taken_over):
+                call_command("import_fishbase", "--only-curated", stdout=StringIO())
+            self.assertEqual(cache.get(import_fishbase.RUNNING_KEY), "later other-run")
+        finally:
+            cache.delete(import_fishbase.RUNNING_KEY)
+
     def test_strict_fails_when_a_table_will_not_download(self):
         import httpx
 

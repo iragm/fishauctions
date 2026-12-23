@@ -1406,7 +1406,8 @@ def backup_database(self, reason="weekly"):
     backups.run(reason)
 
 
-# Redelivered if the worker dies mid-run (a deploy recreates it): the import is safe to run again.
+# Redelivered if the worker dies mid-run (a deploy recreates it): the import is safe to run again. The broker's
+# visibility_timeout (fishauctions/celery.py) is past time_limit, so a live run is never handed out twice.
 @shared_task(
     bind=True, ignore_result=True, soft_time_limit=3600, time_limit=3660, acks_late=True, reject_on_worker_lost=True
 )
