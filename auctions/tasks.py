@@ -1423,7 +1423,7 @@ def import_fishbase(self, only_curated=False):
 
     options = ["--only-curated"] if only_curated else ["--snapshot", "latest"]
     try:
-        call_command("import_fishbase", "--strict", "--keep-legacy", *options)
+        call_command("import_fishbase", "--strict", "--keep-legacy", "--run-id", self.request.id or "", *options)
     except Exception:
         cache.delete(_IMPORT_KEY)  # so a failed run can be asked for again straight away
         raise

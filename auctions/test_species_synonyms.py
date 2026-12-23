@@ -247,6 +247,24 @@ class UnattendedImportTests(StandardTestCase):
         finally:
             cache.delete(import_fishbase.RUNNING_KEY)
 
+    def test_a_rerun_of_the_same_task_takes_its_lock_back(self):
+        from django.core.cache import cache
+        from django.core.management import CommandError, call_command
+
+        from auctions.management.commands import import_fishbase
+
+        # A worker killed mid-run left its lock; the redelivered task carries the same id.
+        cache.set(import_fishbase.RUNNING_KEY, "2026-12-23T15:36:34 task-1", 60)
+        try:
+            with mock.patch.object(Command, "_handle") as ran:
+                call_command("import_fishbase", "--only-curated", "--run-id", "task-1", stdout=StringIO())
+            ran.assert_called_once()
+            cache.set(import_fishbase.RUNNING_KEY, "2026-12-23T15:36:34 task-1", 60)
+            with self.assertRaises(CommandError):
+                call_command("import_fishbase", "--only-curated", "--run-id", "task-2", stdout=StringIO())
+        finally:
+            cache.delete(import_fishbase.RUNNING_KEY)
+
     def test_strict_fails_when_a_table_will_not_download(self):
         import httpx
 

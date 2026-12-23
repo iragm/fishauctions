@@ -866,7 +866,7 @@ this only quotes its opening sentence.
 - **`test_species_search.py`** (188 lines)
   Lot searches that know species by every name, and the lot form's one-click add of a missing species.
   `LotSearchBySpeciesTests`, `SpeciesQuickCreateTests`
-- **`test_species_synonyms.py`** (408 lines)
+- **`test_species_synonyms.py`** (426 lines)
   Old scientific names: the FishBase import, matching by them, the "formerly" window and the duplicate read.
   `SynonymImportTests`, `RenameInPlaceTests`, `UnattendedImportTests`, `MatchingByOldNameTests`, `FormerlyDisplayTests`, `RenamedDuplicatesReadTests`
 - **`test_square.py`** (1311 lines)
@@ -1061,7 +1061,7 @@ The library: documents people upload, read into text, and searched from ``/libra
 - **`import_clubs.py`** (63 lines)
   Import a curated CSV of aquarium clubs.  See auctions/club_import.py for why this is a CSV.
   `Command`
-- **`import_fishbase.py`** (618 lines)
+- **`import_fishbase.py`** (629 lines)
   Load the species picklist from a pinned FishBase snapshot, plus the curated aquarium list.
   `loaded_snapshot`, `Command`
 - **`import_nec_speakers.py`** (415 lines)
