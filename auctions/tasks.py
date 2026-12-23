@@ -290,15 +290,19 @@ def _render_membership_email_html(
     closing_text="",
     wallet_buttons_html="",
     footer=None,
+    message_first=False,
 ):
     html_parts = [f"Hey {escape(_greeting_name(member))},<br><br>"]
+    if message_first:
+        html_parts.append(f"{escape(message_text)}<br><br>")
     if opening_text:
         html_parts.append(escape(opening_text).replace("\n", "<br>"))
         html_parts.append("<br><br>")
     if intro_text:
         html_parts.append(escape(intro_text).replace("\n", "<br>"))
         html_parts.append("<br><br>")
-    html_parts.append(f"{escape(message_text)}<br><br>")
+    if not message_first:
+        html_parts.append(f"{escape(message_text)}<br><br>")
     html_parts.append(link_button(membership_link, "View your membership"))
     if barcode_url:
         html_parts.append(
@@ -372,11 +376,18 @@ def send_club_member_email(member, subject, message_text, email_type="welcome", 
     if include_event:
         next_text, next_html = next_event_fragment(member.club, current_site, include_event=include_event)
 
+    # "Your membership expires in 30 days" comes first, so the club's opening ("You can pay at this
+    # link:") sits right above the button.
+    message_first = email_type == "expiring_soon"
     text_parts = [f"Hey {_greeting_name(member)},", ""]
+    if message_first:
+        text_parts.extend([message_text, ""])
     if opening_text:
         text_parts.extend([opening_text, ""])
     text_parts.extend([intro_text, ""])
-    text_parts.extend([message_text, "", f"View your membership here: {membership_link}"])
+    if not message_first:
+        text_parts.extend([message_text, ""])
+    text_parts.append(f"View your membership here: {membership_link}")
     if barcode_url:
         text_parts.extend(["", f"Membership barcode: {barcode_url}"])
         if google_wallet_url:
@@ -402,6 +413,7 @@ def send_club_member_email(member, subject, message_text, email_type="welcome", 
         closing_text=closing_text,
         wallet_buttons_html=_wallet_buttons_html(google_wallet_url, apple_wallet_url),
         footer=footer,
+        message_first=message_first,
     )
 
     def _send_membership_email():
@@ -513,9 +525,10 @@ def purge_square_offsite_payments(self):
     purge()
 
 
-@shared_task(bind=True, ignore_result=True)
+@shared_task(bind=True, ignore_result=True, soft_time_limit=900, time_limit=960)
 def import_club_site(self, site_pk, base, user_pk):
-    """Bring a club's old WordPress site over (auctions/site_import.py), then copy its files in batches."""
+    """Bring a club's old website over (auctions/site_import.py), then copy its files in batches. A site
+    read page by page stops reading at ``site_import.HTML_IMPORT_SECONDS``, well inside the soft limit."""
     from django.contrib.auth.models import User
 
     from auctions import site_import
@@ -636,10 +649,13 @@ def watch_club_domains(self):
 
 @shared_task(bind=True, ignore_result=True)
 def purge_site_form_answers(self):
-    """Forget what visitors sent through club website forms, past retention (auctions/site_forms.py)."""
-    from auctions import site_forms
+    """Forget what visitors sent through club website forms, past retention (auctions/site_forms.py), and
+    website pages deleted longer ago than they can be restored (``club_sites.DELETED_PAGE_DAYS``)."""
+    from auctions import club_sites, site_forms
 
-    site_forms.purge_old()
+    # Each on its own, so one failing doesn't keep the other from running.
+    _safely("purge_site_form_answers", site_forms.purge_old)
+    _safely("purge_deleted_site_pages", club_sites.purge_deleted_pages)
 
 
 @shared_task(bind=True, ignore_result=True)
@@ -918,12 +934,15 @@ def refresh_announcement_opens(self, announcement_pk):
 
 # ignore_result: the highest-volume task; results would pile up in Redis.
 @shared_task(ignore_result=True)
-def send_push_to_user(user_pk, *, title, body, url, category, collapse_key=None, auction_pk=None, invoice_pk=None):
+def send_push_to_user(
+    user_pk, *, title, body, url, category, collapse_key=None, auction_pk=None, invoice_pk=None, held_email_ids=None
+):
     """Push to every enabled device of a user, clearing dead tokens.
 
     Logs one ``PushNotificationSent`` per device. ``collapse_key`` folds chatty categories. If no device
-    is reached the notification is emailed instead, since the caller already marked it delivered.
-    ``PUSH_ONLY_CATEGORIES`` are dropped instead.
+    is reached the notification is emailed instead, since the caller already marked it delivered:
+    ``held_email_ids`` (from ``notifications.notify_user``) are the regular email, held until now and
+    sent; without them a short plain-text email goes. ``PUSH_ONLY_CATEGORIES`` are dropped instead.
     """
     from django.contrib.auth.models import User
 
@@ -933,8 +952,11 @@ def send_push_to_user(user_pk, *, title, body, url, category, collapse_key=None,
     try:
         user = User.objects.get(pk=user_pk)
     except User.DoesNotExist:
+        notifications.settle_held_emails(held_email_ids, pushed=True)
         return 0
 
+    if notifications.held_emails_already_went(held_email_ids):
+        return 0
     devices = MobileDevice.objects.filter(user=user, push_enabled=True).exclude(fcm_token="")
     sent_count = 0
     for device in devices:
@@ -960,7 +982,9 @@ def send_push_to_user(user_pk, *, title, body, url, category, collapse_key=None,
                 invoice_id=invoice_pk,
             )
             sent_count += 1
-    if not sent_count:
+    if held_email_ids is not None:
+        notifications.settle_held_emails(held_email_ids, pushed=bool(sent_count))
+    elif not sent_count:
         _email_undelivered_push(user, title=title, body=body, url=url, category=category)
     return sent_count
 
@@ -1382,6 +1406,29 @@ def backup_database(self, reason="weekly"):
     backups.run(reason)
 
 
+# Redelivered if the worker dies mid-run (a deploy recreates it): the import is safe to run again.
+@shared_task(
+    bind=True, ignore_result=True, soft_time_limit=3600, time_limit=3660, acks_late=True, reject_on_worker_lost=True
+)
+def import_fishbase(self, only_curated=False):
+    """``manage.py import_fishbase`` unattended, from the newest FishBase snapshot: monthly, or from an
+    approved admin proposal. On the documents worker, which runs one task at a time, so it never holds up
+    endauctions. Renames keep their old names (``species_synonyms``), so a new snapshot needs no person.
+
+    ``--strict``, because nobody reads a warning here: a table that didn't download fails the run.
+    ``--keep-legacy``, because folding hand-added rows away moves lots and wants a person's dry run."""
+    from django.core.cache import cache
+
+    from auctions.mcp.admin_species import _IMPORT_KEY
+
+    options = ["--only-curated"] if only_curated else ["--snapshot", "latest"]
+    try:
+        call_command("import_fishbase", "--strict", "--keep-legacy", *options)
+    except Exception:
+        cache.delete(_IMPORT_KEY)  # so a failed run can be asked for again straight away
+        raise
+
+
 @shared_task(bind=True, ignore_result=True)
 def refresh_help_stats(self):
     """Count the numbers the help guides quote (``help_stats.refresh``). Daily, or when a guide finds none."""
@@ -1413,6 +1460,14 @@ def speaker_library_emails(self):
     from auctions.speaker_library_emails import send_speaker_library_emails
 
     _safely("speaker and library emails", send_speaker_library_emails)
+
+
+@shared_task(bind=True, ignore_result=True)
+def propose_speaker_claims(self):
+    """Put each new "This is me" on a speaker page up for approval (auctions/speaker_duplicates.py). Daily."""
+    from auctions.speaker_duplicates import propose_open_claims
+
+    _safely("speaker page requests", propose_open_claims)
 
 
 @shared_task(bind=True, ignore_result=True)

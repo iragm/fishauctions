@@ -13,8 +13,9 @@ import xml.etree.ElementTree as ET
 
 import httpx
 
-#: The snapshot the species table is built from. Bump deliberately, then re-run the import.
-FISHBASE_VERSION = "v25.04"
+#: The snapshot a manual import (and the tests) load by default. The monthly task loads the newest one
+#: (``--snapshot latest``): renames keep their old names, so a new snapshot needs no person.
+FISHBASE_VERSION = "v26.06"
 
 #: The two databases on the mirror, keyed by path segment, mapped to the ``Species.source`` value.
 DATABASES = {

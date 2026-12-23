@@ -29,6 +29,7 @@ app.conf.task_routes = {
     "auctions.tasks.process_document_batch": {"queue": DOCUMENTS_QUEUE},
     # Minutes long; on the main worker's two slots it would hold up endauctions.
     "auctions.tasks.backup_database": {"queue": DOCUMENTS_QUEUE},
+    "auctions.tasks.import_fishbase": {"queue": DOCUMENTS_QUEUE},
 }
 
 
@@ -80,7 +81,7 @@ app.conf.beat_schedule = {
         "task": "auctions.tasks.watch_club_domains",
         "schedule": 86400.0,  # Run every 24 hours
     },
-    # Answers sent through club website forms (auctions/site_forms.py) past retention.
+    # Answers sent through club website forms (auctions/site_forms.py) past retention, and deleted website pages.
     "purge_site_form_answers": {
         "task": "auctions.tasks.purge_site_form_answers",
         "schedule": 86400.0,  # Run every 24 hours
@@ -120,6 +121,11 @@ app.conf.beat_schedule = {
     "backup_database": {
         "task": "auctions.tasks.backup_database",
         "schedule": crontab(day_of_week=0, hour=3, minute=30),
+    },
+    # The species list from the newest FishBase snapshot and the curated list, monthly (owner, 2026-12-23).
+    "import_fishbase": {
+        "task": "auctions.tasks.import_fishbase",
+        "schedule": crontab(day_of_month=2, hour=4, minute=40),
     },
     # Where the MCP tools let agents down this week (auctions/mcp/problems.py), Mondays at 5:30 AM,
     # before the weekly blocker review reads tool_problems.
@@ -167,6 +173,11 @@ app.conf.beat_schedule = {
     "speaker_library_emails": {
         "task": "auctions.tasks.speaker_library_emails",
         "schedule": crontab(hour=10, minute=25),
+    },
+    # "This is me" claims on speaker pages, each put up for approval once
+    "propose_speaker_claims": {
+        "task": "auctions.tasks.propose_speaker_claims",
+        "schedule": crontab(hour=7, minute=15),
     },
     # Once per club: monthly auctions after a big one, then the club tools (auctions/club_emails.py)
     "club_emails": {

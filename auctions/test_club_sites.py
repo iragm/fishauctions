@@ -1,5 +1,6 @@
 """Club websites (``auctions/club_sites.py``): routing by host, sign-in across, the editor and its skills."""
 
+import datetime
 import json
 import uuid
 from unittest import mock
@@ -25,6 +26,7 @@ from auctions.models import (
     SitePageRevision,
 )
 from auctions.test_mcp_admin import AdminEndpointCase
+from auctions.test_support import isolated_cache
 from auctions.tests import WritableMediaRoot
 
 DOMAIN = "auction.test"
@@ -146,7 +148,10 @@ class PublicSiteTests(ClubSiteCase):
         club_sites.save_page(self.site, self.admin, title="Secret", path="secret", body="<p>s</p>", members_only=True)
         self.client.force_login(self.member)
         with mock.patch.object(Club, "charges_dues", new_callable=mock.PropertyMock, return_value=True):
-            self.assertEqual(self.get("/secret/").status_code, 404)
+            lapsed = self.get("/secret/")
+            # Not a missing page: where to renew, without the page's words.
+            self.assertContains(lapsed, "This page is for members.", status_code=403)
+            self.assertNotContains(lapsed, "<p>s</p>", status_code=403)
             ClubMember.objects.filter(user=self.member).update(membership_last_paid=timezone.localdate())
             self.assertEqual(self.get("/secret/").status_code, 200)
 
@@ -174,7 +179,7 @@ class PublicSiteTests(ClubSiteCase):
         self.assertEqual(response.status_code, 302)
         self.assertTrue(response["Location"].startswith("/a/login/"))
         self.client.force_login(self.outsider)
-        self.assertEqual(self.get("/secret/").status_code, 404)
+        self.assertContains(self.get("/secret/"), "This page is for members.", status_code=403)
         self.assertNotContains(self.get("/"), "Secret")
         self.client.force_login(self.member)
         self.assertContains(self.get("/secret/"), "<p>s</p>")
@@ -318,7 +323,10 @@ class SignInTests(ClubSiteCase):
         start = self._start(attacker)
         back = urlsplit(main_client.get(f"{start.path}?{start.query}")["Location"])
         self._start(victim)
-        self.assertEqual(self.get(f"{back.path}?{back.query}", client=victim).status_code, 400)
+        # The victim is sent back to sign in again, still signed out.
+        again = self.get(f"{back.path}?{back.query}", client=victim)
+        self.assertEqual(again.status_code, 302)
+        self.assertTrue(again["Location"].startswith("/a/login/"))
         self.assertNotIn("_auth_user_id", victim.session)
 
     def test_a_code_is_good_only_on_its_own_host(self):
@@ -353,7 +361,13 @@ class SignInTests(ClubSiteCase):
         url = reverse("club_site_authorize")
         with mock.patch.object(club_domains, "points_here", return_value=False):
             self.assertEqual(self.client.get("/", HTTP_HOST=host).status_code, 200)
-            self.assertEqual(self.client.get("/a/login/", HTTP_HOST=host).status_code, 404)
+            # Signing in there moves to the club's address here, which always can.
+            self.assertEqual(
+                self.client.get("/a/login/?next=/about/", HTTP_HOST=host)["Location"],
+                f"https://{self.host}/a/login/?next=/about/",
+            )
+            # The quiet check never moves a visitor off the club's domain.
+            self.assertEqual(self.client.get("/a/login/?next=/about/&silent=1", HTTP_HOST=host)["Location"], "/about/")
             self.assertEqual(self.client.get(url, {"host": host, "state": "x"}).status_code, 404)
         with mock.patch.object(club_domains, "points_here", return_value=True):
             response = self.client.get(url, {"host": host, "state": "x"})
@@ -504,6 +518,69 @@ class SkillTests(ClubSiteCase):
     def test_a_site_that_is_off_has_no_skills(self):
         club_sites.set_enabled(self.club, False)
         self.assertIn("isn't turned on", self.run_skill("club_site", {})["error"])
+
+
+class DeletedPageTests(SkillTests):
+    """Deleting a page hides it everywhere and keeps it to restore for ``DELETED_PAGE_DAYS``."""
+
+    def setUp(self):
+        super().setUp()
+        self.page = club_sites.save_page(self.site, self.admin, title="Swap", path="swap", body="<p>Fish</p>")
+        club_sites.save_page(self.site, self.admin, page=self.page, title="Swap", path="swap-meet", body="<p>Fish</p>")
+        self.client.force_login(self.admin)
+        edit = reverse("club_site_page_edit", kwargs={"slug": self.club.slug, "pk": self.page.pk})
+        self.client.post(edit, {"action": "delete"})
+        self.pages_url = reverse("club_site_pages", kwargs={"slug": self.club.slug})
+
+    def test_a_deleted_page_is_gone_from_the_site_and_the_editor(self):
+        self.assertIsNotNone(SitePage.all_objects.get(pk=self.page.pk).deleted_at)
+        self.assertEqual(self.get("/swap-meet/").status_code, 404)
+        # Nor does its old address lead to it.
+        self.assertEqual(self.get("/swap/").status_code, 404)
+        self.assertNotIn("Swap", [item["label"] for item in club_sites.menu(self.site)])
+        self.assertNotIn("/swap-meet/", [row["path"] for row in self.run_skill("club_site", {})["pages"]])
+        self.assertIn("error", self.run_skill("read_site_page", {"page": "Swap"}))
+        history = reverse("club_site_page_history", kwargs={"slug": self.club.slug, "pk": self.page.pk})
+        self.assertEqual(self.client.get(history).status_code, 404)
+        listing = self.client.get(self.pages_url).content.decode()
+        self.assertIn("Deleted pages", listing)
+        self.assertIn(f'name="restore" value="{self.page.pk}"', listing)
+
+    def test_restoring_puts_it_back_with_its_history(self):
+        self.client.post(self.pages_url, {"restore": self.page.pk})
+        self.assertEqual(self.get("/swap-meet/").status_code, 200)
+        self.assertEqual(self.get("/swap/")["Location"].rstrip("/").rsplit("/", 1)[-1], "swap-meet")
+        self.assertEqual(SitePage.objects.get(pk=self.page.pk).revisions.count(), 2)
+        self.assertNotIn("Deleted pages", self.client.get(self.pages_url).content.decode())
+        self.assertTrue(
+            ClubHistory.objects.filter(club=self.club, action__startswith="Restored the website page").exists()
+        )
+
+    def test_an_agent_deletes_and_restores_by_title(self):
+        self.client.post(self.pages_url, {"restore": self.page.pk})
+        result = self.run_skill("remove_site_page", {"page": "Swap"})
+        self.assertIn(f"{club_sites.DELETED_PAGE_DAYS} days", result["summary"])
+        self.assertEqual(self.run_skill("club_site", {})["deleted_pages"][0]["title"], "Swap")
+        result = self.run_skill("restore_site_page", {"page": "Swap"})
+        self.assertNotIn("error", result, result)
+        self.assertTrue(SitePage.objects.filter(pk=self.page.pk).exists())
+
+    def test_the_tools_say_how_long_a_page_waits(self):
+        for name in ("remove_site_page", "restore_site_page"):
+            self.assertIn(f"{club_sites.DELETED_PAGE_DAYS} days", palette_actions.ACTIONS[name].description)
+
+    def test_another_page_at_its_address_replaces_it(self):
+        club_sites.save_page(self.site, self.admin, title="New swap", path="swap-meet", body="")
+        self.assertFalse(SitePage.all_objects.filter(pk=self.page.pk).exists())
+
+    def test_old_deleted_pages_are_purged(self):
+        later = timezone.now() + datetime.timedelta(days=club_sites.DELETED_PAGE_DAYS + 1)
+        self.assertTrue(club_sites.deleted_pages(self.site).filter(pk=self.page.pk).exists())
+        self.assertEqual(club_sites.purge_deleted_pages(now=later), 1)
+        self.assertFalse(SitePage.all_objects.filter(pk=self.page.pk).exists())
+        self.assertFalse(SitePageRevision.objects.filter(page_id=self.page.pk).exists())
+        # And a page restored from too long ago can't be.
+        self.assertEqual(self.client.post(self.pages_url, {"restore": self.page.pk}).status_code, 404)
 
 
 class EnableThroughProposalTests(AdminEndpointCase):
@@ -1120,7 +1197,7 @@ class WebsiteFormTests(ClubSiteCase):
         # Only on its own site, and only a link this site signed.
         other = ClubSite.objects.create(club=Club.objects.create(name=_label(), site_enabled=True), subdomain=_label())
         self.assertEqual(self.client.post(path, HTTP_HOST=f"{other.subdomain}.{DOMAIN}").status_code, 404)
-        self.assertEqual(self.client.post("/sso/confirm/nonsense/", HTTP_HOST=self.host).status_code, 404)
+        self.assertContains(self.client.post("/sso/confirm/nonsense/", HTTP_HOST=self.host), "expired")
         self.assertEqual(site_forms.confirm(site_forms.confirm_token(answer)[:-2] + "xx"), None)
 
     def test_a_sign_up_can_ask_again_but_a_flood_stops(self):
@@ -1279,8 +1356,57 @@ class WebsiteFormTests(ClubSiteCase):
             self.assertEqual(site_forms.spaces_left(self.form), 0)
             self.answers().update(created_on=timezone.now() - timedelta(minutes=site_forms.HOLD_MINUTES + 1))
             self.assertEqual(site_forms.spaces_left(self.form), 2)
+            # Counted as places are: the abandoned unpaid ones aren't people signed up.
+            self.assertEqual(site_forms.people_signed_up(self.form), 0)
             self.assertEqual(self.send({"email": "next@example.com"}).status_code, 302)
         self.assertEqual(self.answers().count(), 3)
+        self.assertEqual(site_forms.people_signed_up(self.form), 1)
+
+    def test_a_family_signs_up_together_under_one_email(self):
+        from post_office.models import Email
+
+        from auctions import site_forms
+
+        self.form.kind = "event"
+        self.form.capacity = 5
+        self.form.save()
+        page = self.get("/contact/")
+        self.assertContains(page, "How many people")
+        self.assertContains(page, f'max="{site_forms.MAX_PEOPLE}"')
+        self.assertContains(self.send({"people": "6"}), "Only 5 places left.")
+        self.assertContains(self.send({"people": str(site_forms.MAX_PEOPLE + 1)}), "less than or equal to")
+        self.assertEqual(self.send({"people": "4"}).status_code, 302)
+        self.assertEqual(self.answers().get().people, 4)
+        self.assertEqual(site_forms.spaces_left(self.form), 1)
+        self.assertIn("People: 4", Email.objects.filter(to=["board@example.com"]).latest("pk").message)
+        # A second sign-up under the same email is still refused, pointing at the count.
+        self.assertContains(self.send({"people": "1"}), "To change how many people are coming, ask the club.")
+        self.assertContains(self.send({"email": "pat@example.com", "people": "2"}), "Only 1 place left.")
+        # Left out, it's one person.
+        self.assertEqual(self.send({"email": "pat@example.com", "people": ""}).status_code, 302)
+        self.assertEqual(site_forms.spaces_left(self.form), 0)
+
+        self.client.force_login(self.admin)
+        url = reverse("club_site_form_answers", kwargs={"slug": self.club.slug, "pk": self.form.pk})
+        listing = self.client.get(url)
+        self.assertContains(listing, "2 answers for 5 people")
+        self.assertContains(listing, "4 people")
+        csv_rows = self.client.get(url, {"download": 1}).content.decode().splitlines()
+        self.assertEqual(csv_rows[0].split(",")[:4], ["Sent", "Name", "Email", "People"])
+        self.assertIn(",4,", csv_rows[2] if "sam@" in csv_rows[2] else csv_rows[1])
+
+    def test_a_paid_family_sign_up_pays_for_everyone(self):
+        self.form.kind = "event"
+        self.form.price = 15
+        self.form.save()
+        with mock.patch("auctions.site_forms.takes_payment", return_value=True):
+            self.send({"people": "3"})
+        self.assertEqual(self.answers().get().invoice.net, -45)
+
+    def test_other_forms_ask_no_count(self):
+        self.assertNotContains(self.get("/contact/"), "How many people")
+        self.send({"people": "4"})
+        self.assertEqual(self.answers().get().people, 1)
 
     def test_a_paid_sign_up_reaches_the_clubs_books(self):
         from auctions.models import ClubMoney
@@ -1376,6 +1502,17 @@ class WebsiteFormSkillTests(SkillTests):
         self.assertNotIn("error", self.run_skill("remove_site_form", {"form": "Join us"}))
         self.assertFalse(SiteForm.objects.filter(site=self.site).exists())
 
+    def test_an_agent_reads_how_many_people_signed_up(self):
+        from auctions.models import SiteForm, SiteFormSubmission
+
+        event = SiteForm.objects.create(site=self.site, title="Picnic", kind=SiteForm.KIND_EVENT, capacity=20)
+        SiteFormSubmission.objects.create(form=event, name="A", email="a@example.com", people=3)
+        SiteFormSubmission.objects.create(form=event, name="B", email="b@example.com")
+        read = self.run_skill("read_site_form_answers", {"form": "Picnic"})
+        self.assertEqual(read["people"], 4)
+        self.assertEqual(sorted(row["people"] for row in read["answers"]), [1, 3])
+        self.assertEqual(self.run_skill("read_site_form", {"form": "Picnic"})["places_left"], 16)
+
 
 def _png() -> bytes:
     from io import BytesIO
@@ -1467,6 +1604,7 @@ class _OldSite:
         raise ImportProblem(msg)
 
 
+@isolated_cache("site-import")
 class SiteImportTests(WritableMediaRoot, ClubSiteCase):
     def test_a_wordpress_site_comes_over_as_it_was(self):
         from auctions import site_import
@@ -1666,6 +1804,474 @@ class SiteImportTests(WritableMediaRoot, ClubSiteCase):
         cache.delete(site_import._lock_key(self.site))
 
 
+class _BuiltSite:
+    """A site made with a site builder, for the importer, without the network: ``pages`` by address, and
+    ``redirects`` from one address to another."""
+
+    def __init__(self, host, pages, redirects=None):
+        self.base = f"https://{host}"
+        self.pages = {self.base + path: body for path, body in pages.items()}
+        self.redirects = {self.base + old: self.base + new for old, new in (redirects or {}).items()}
+        self.fetched = []
+
+    def __call__(self, url, max_bytes=None, html_only=False):
+        from auctions.site_import import ImportProblem, NotAPage
+
+        self.fetched.append(url)
+        final = self.redirects.get(url, url)
+        if final in self.pages:
+            return self.pages[final].encode(), "text/html; charset=utf-8", final
+        if urlsplit(url).path.endswith((".png", ".jpg")):
+            if html_only:
+                msg = f"{url} isn't a page."
+                raise NotAPage(msg)
+            return _png(), "image/png", url
+        msg = f"{url} answered 404."
+        raise ImportProblem(msg, status=404)
+
+    def pages_read(self):
+        return [url for url in self.fetched if url in self.pages]
+
+
+def _page(title, body, head=""):
+    return f"<html><head><title>{title}</title>{head}</head><body>{body}</body></html>"
+
+
+_WIX_HOME = _page(
+    "Home | Fish Club",
+    '<div id="SITE_CONTAINER"><header id="SITE_HEADER"><nav>'
+    '<a href="https://wix.example/about">About</a><a href="/events">Events</a>'
+    '<a href="https://www.facebook.com/club">Facebook</a><a href="https://elsewhere.example/page">Friends</a>'
+    "</nav></header>"
+    '<main id="PAGES_CONTAINER"><h1>Welcome fish keepers</h1><p>We meet monthly at the library.</p>'
+    '<img src="https://static.wixstatic.com/media/abc~mv2.png/v1/fill/w_640,h_480/abc.png"></main>'
+    '<footer id="SITE_FOOTER"><p>Footer words</p></footer><div id="WIX_ADS">Made with a site builder</div>'
+    "<script>window.wix = 1</script></div>",
+)
+_WIX_ABOUT = _page(
+    "About | Fish Club",
+    '<header id="SITE_HEADER"><nav><a href="/about">About</a></nav></header>'
+    '<main id="PAGES_CONTAINER"><h2>About us</h2><p>Founded long ago by people who liked fish.</p>'
+    '<a href="https://wix.example/events">Our events</a></main>',
+)
+#: All a browser-drawn page gives a server: an empty frame and its scripts.
+_WIX_EVENTS = _page("Events | Fish Club", '<div id="SITE_CONTAINER"></div><script src="/app.js"></script>')
+
+_GODADDY_HOME = _page(
+    "Fish Club",
+    '<div id="layout-1"><div data-ux="Header"><nav data-ux="Nav">'
+    '<a href="/about-us">About Us</a><a href="/contact">Contact</a></nav></div>'
+    '<div data-ux="Section"><h1>Fish Club</h1><p>Aquarium hobbyists sharing fish and plants.</p>'
+    '<img src="//img1.wsimg.com/isteam/ip/1234/tank.png/:/rs=w:1200,h:600"></div>'
+    '<div data-ux="Section"><p>Monthly auctions with plenty of rare fish.</p></div>'
+    '<div data-ux="Footer"><p>Powered by the builder</p></div></div>'
+    '<div id="cookie-banner">This website uses cookies.</div>',
+)
+_GODADDY_ABOUT = _page(
+    "About Us",
+    '<div data-ux="Header"><nav><a href="/">Home</a></nav></div>'
+    '<div data-ux="Section"><p>We have kept fish together for decades.</p></div>',
+)
+_GODADDY_CONTACT = _page(
+    "Contact",
+    '<div data-ux="Section"><p>Write to us with any question about fish.</p>'
+    '<form><input name="email"><button>Send</button></form></div>',
+)
+
+_SQUARESPACE_HOME = _page(
+    "Our Club \u2014 Fish",
+    '<div class="sqs-announcement-bar-dropzone">Big announcement</div>'
+    '<header id="header"><nav><a href="/meetings">Meetings</a><a href="/s/newsletter.pdf">Newsletter</a>'
+    '<a href="/cart">Cart</a></nav></header>'
+    '<main id="page"><article><header><h1>Welcome</h1></header><div class="sqs-block-content">'
+    "<p>Squarespace club page words here.</p>"
+    '<img data-image="https://images.squarespace-cdn.com/content/v1/5f/aa/fish.png?format=1500w" src="data:,">'
+    '</div></article></main><footer id="footer-sections"><p>Footer words</p></footer>'
+    '<div class="sqs-cookie-banner-v2">We use cookies</div>',
+    head='<meta property="og:title" content="Home">',
+)
+_SQUARESPACE_MEETINGS = _page(
+    "Meetings \u2014 Our Club", "<main><p>Second Tuesday of every month, seven o'clock.</p></main>"
+)
+
+
+@isolated_cache("site-import-other-builders")
+class SiteImportOtherBuildersTests(WritableMediaRoot, ClubSiteCase):
+    """Sites that aren't WordPress come over page by page from the HTML their server sends."""
+
+    def test_a_wix_site_and_its_empty_browser_drawn_page(self):
+        from auctions import site_import
+        from auctions.models import SiteMedia, SiteMenuLink
+
+        old = _BuiltSite("wix.example", {"/": _WIX_HOME, "/about": _WIX_ABOUT, "/events": _WIX_EVENTS})
+        report = site_import.run(self.site, old.base, self.admin, fetch=old)
+        self.assertEqual(report["state"], "copying", report)
+        self.assertEqual(report["pages"], 2)
+        # Links to other hosts are never read; each page is read once.
+        self.assertFalse([url for url in old.fetched if "elsewhere" in url or "facebook" in url])
+        self.assertEqual(sorted(old.pages_read()), sorted(old.pages))
+        self.assertTrue(any("“Events” came out empty" in problem for problem in report["problems"]), report)
+        self.assertFalse(SitePage.objects.filter(site=self.site, path="events").exists())
+
+        home = SitePage.objects.get(site=self.site, path="")
+        self.assertEqual(home.title, "Welcome")
+        self.assertIn("We meet monthly", home.body)
+        for chrome in ("Footer words", "Made with", "window.wix", "Friends", "<main"):
+            self.assertNotIn(chrome, home.body)
+        about = SitePage.objects.get(site=self.site, path="about")
+        self.assertEqual(about.title, "About")
+        self.assertTrue(about.show_in_menu)
+        self.assertIn('href="/events"', about.body)
+        self.assertIn(("Facebook", "https://www.facebook.com/club"), SiteMenuLink.objects.values_list("label", "url"))
+        # The picture as uploaded, not the resized copy, and copied like a WordPress one.
+        picture = SiteMedia.objects.get(site=self.site)
+        self.assertEqual(picture.source_url, "https://static.wixstatic.com/media/abc~mv2.png")
+        self.assertIn(default_storage.url(picture.name), home.body)
+        self.assertEqual(site_import.copy_media(self.site, fetch=old), 0)
+        self.assertTrue(SiteMedia.objects.get(pk=picture.pk).copied)
+
+    def test_a_godaddy_site_without_a_main_element(self):
+        from auctions import site_import
+        from auctions.models import SiteMedia
+
+        old = _BuiltSite(
+            "godaddy.example", {"/": _GODADDY_HOME, "/about-us": _GODADDY_ABOUT, "/contact": _GODADDY_CONTACT}
+        )
+        report = site_import.run(self.site, old.base, self.admin, fetch=old)
+        self.assertEqual(report["pages"], 3, report)
+        home = SitePage.objects.get(site=self.site, path="")
+        self.assertIn("Aquarium hobbyists", home.body)
+        self.assertIn("plenty of rare fish", home.body)
+        for chrome in ("Powered by", "uses cookies", "About Us"):
+            self.assertNotIn(chrome, home.body)
+        contact = SitePage.objects.get(site=self.site, path="contact")
+        self.assertNotIn("<form", contact.body)
+        self.assertTrue(any("form on “Contact”" in problem for problem in report["problems"]), report)
+        self.assertEqual(
+            list(SiteMedia.objects.filter(site=self.site).values_list("source_url", flat=True)),
+            ["https://img1.wsimg.com/isteam/ip/1234/tank.png"],
+        )
+
+    def test_a_squarespace_site_skips_files_and_the_shop(self):
+        from auctions import site_import
+        from auctions.models import SiteMedia
+
+        old = _BuiltSite("squarespace.example", {"/": _SQUARESPACE_HOME, "/meetings": _SQUARESPACE_MEETINGS})
+        report = site_import.run(self.site, old.base, self.admin, fetch=old)
+        self.assertEqual(report["pages"], 2, report)
+        self.assertFalse([url for url in old.fetched if "cart" in url or url.endswith(".pdf")])
+        home = SitePage.objects.get(site=self.site, path="")
+        self.assertIn("<h1>Welcome</h1>", home.body)
+        for chrome in ("Big announcement", "We use cookies", "Footer words"):
+            self.assertNotIn(chrome, home.body)
+        self.assertEqual(SitePage.objects.get(site=self.site, path="meetings").title, "Meetings")
+        # The newsletter in the menu is copied as a file, never read as a page.
+        self.assertEqual(
+            list(SiteMedia.objects.filter(site=self.site).order_by("pk").values_list("source_url", flat=True)),
+            ["https://images.squarespace-cdn.com/content/v1/5f/aa/fish.png", f"{old.base}/s/newsletter.pdf"],
+        )
+
+    def test_at_most_forty_pages_are_read(self):
+        from auctions import site_import
+
+        links = "".join(f'<a href="/page-{number}">Page {number}</a>' for number in range(60))
+        pages = {"/": _page("Club", f"<nav>{links}</nav><main><p>The home page of the club.</p></main>")}
+        for number in range(60):
+            pages[f"/page-{number}"] = _page(f"Page {number}", f"<main><p>Words of page number {number}.</p></main>")
+        old = _BuiltSite("big.example", pages)
+        report = site_import.run(self.site, old.base, self.admin, fetch=old)
+        self.assertEqual(len(old.pages_read()), site_import.MAX_HTML_PAGES)
+        self.assertEqual(report["pages"], site_import.MAX_HTML_PAGES)
+        self.assertIn(
+            f"Only the first {site_import.MAX_HTML_PAGES} pages were read; 21 more weren't copied.", report["problems"]
+        )
+
+    def test_a_home_page_that_sends_visitors_elsewhere_is_refused(self):
+        from auctions import site_import
+
+        def fetch(url, max_bytes=None, html_only=False):
+            if "/wp-json/" in url:
+                msg = "404"
+                raise site_import.ImportProblem(msg, status=404)
+            return (
+                b"<html><body><main>Our page elsewhere</main></body></html>",
+                "text/html",
+                "https://social.example/club",
+            )
+
+        report = site_import.run(self.site, "https://moved.example", self.admin, fetch=fetch)
+        self.assertEqual(report["state"], "failed")
+        self.assertIn("social.example", report["error"])
+
+
+@isolated_cache("site-import-review")
+class SiteImportLimitsTests(WritableMediaRoot, ClubSiteCase):
+    """What a crawl of a site that isn't WordPress may cost, and what it may take out of a page."""
+
+    def test_dead_links_count_against_the_cap(self):
+        from auctions import site_import
+
+        links = "".join(f'<a href="/gone-{number}">Gone {number}</a>' for number in range(500))
+        old = _BuiltSite(
+            "dead.example", {"/": _page("Club", f"<nav>{links}</nav><main><p>The home page words.</p></main>")}
+        )
+        report = site_import.run(self.site, old.base, self.admin, fetch=old)
+        tried = [url for url in old.fetched if "/wp-json/" not in url]
+        self.assertEqual(len(tried), site_import.MAX_HTML_FETCHES)
+        self.assertEqual(report["pages"], 1, report)
+        self.assertTrue(any(problem.startswith("Only the first 80 addresses") for problem in report["problems"]))
+
+    def test_what_was_read_is_saved_when_time_runs_out(self):
+        from auctions import site_import
+
+        links = "".join(f'<a href="/page-{number}">Page {number}</a>' for number in range(20))
+        pages = {"/": _page("Club", f"<nav>{links}</nav><main><p>The home page of the club.</p></main>")}
+        for number in range(20):
+            pages[f"/page-{number}"] = _page(f"Page {number}", f"<main><p>Words of page number {number}.</p></main>")
+        old = _BuiltSite("slow.example", pages)
+        clock = [0.0]
+
+        def slow(url, **kwargs):
+            clock[0] += 100
+            return old(url, **kwargs)
+
+        with mock.patch("auctions.site_import._now", side_effect=lambda: clock[0]):
+            report = site_import.run(self.site, old.base, self.admin, fetch=slow)
+        self.assertEqual(report["state"], "done", report)
+        self.assertGreater(report["pages"], 1)
+        self.assertLess(report["pages"], 21)
+        self.assertEqual(SitePage.objects.filter(site=self.site, path__startswith="page-").count(), report["pages"] - 1)
+        self.assertTrue(any(problem.startswith("Time ran out") for problem in report["problems"]), report)
+
+    def test_each_page_is_parsed_once_and_files_are_never_read_as_pages(self):
+        from bs4 import BeautifulSoup
+
+        from auctions import site_import
+
+        old = _BuiltSite(
+            "once.example",
+            {
+                "/": _page(
+                    "Club",
+                    '<nav><a href="/about">About</a><a href="/flyer.png">Flyer</a></nav><main><p>The words of the home page of the club.</p></main>',
+                ),
+                "/about": _page("About", "<main><p>About the club and its fish.</p></main>"),
+            },
+        )
+        with mock.patch("auctions.site_import.BeautifulSoup", wraps=BeautifulSoup) as parse:
+            report = site_import.run(self.site, old.base, self.admin, fetch=old)
+        self.assertEqual(report["pages"], 2, report)
+        self.assertEqual(len([call for call in parse.call_args_list if isinstance(call.args[0], bytes)]), 2)
+
+    def test_fetch_checks_the_content_type_before_reading(self):
+        from auctions import site_import
+
+        class Response:
+            status = 200
+            headers = {"Content-Type": "application/pdf"}
+
+            def stream(self, size):
+                msg = "the body was read"
+                raise AssertionError(msg)
+                yield b""
+
+            def close(self):
+                pass
+
+        with (
+            mock.patch("auctions.site_import._public_address", return_value="93.184.216.34"),
+            mock.patch("auctions.site_import._through_proxy", return_value=False),
+            mock.patch("auctions.site_import._open", return_value=Response()),
+        ):
+            with self.assertRaises(site_import.NotAPage):
+                site_import.fetch("https://files.example/flyer", html_only=True)
+
+    def test_a_cookie_class_or_hidden_wrapper_never_takes_the_page(self):
+        from bs4 import BeautifulSoup
+
+        from auctions import site_import
+
+        body = (
+            '<div id="wrapper" class="cookie-consent-active"><div id="cookie-notice">We use cookies here</div>'
+            '<div class="cookiesaver-box">Saver words stay</div>'
+            '<div aria-hidden="true"><main><p>The real words of the page are right here.</p>'
+            '<iframe src="https://www.youtube.com/embed/abc"></iframe></main></div></div>'
+        )
+        old = _BuiltSite("cookies.example", {"/": _page("Club", body)})
+        report = site_import.run(self.site, old.base, self.admin, fetch=old)
+        self.assertEqual(report["pages"], 1, report)
+        home = SitePage.objects.get(site=self.site, path="")
+        self.assertIn("The real words", home.body)
+        self.assertNotIn("We use cookies", home.body)
+        # An embed is kept as WordPress's are, for clean_body to judge.
+        self.assertIn("youtube.com/embed/abc", home.body)
+        # Whole words only: a class merely containing "cookie" isn't a banner.
+        wrapper = _page(
+            "Club",
+            '<div class="cookiesaver-box"><p>Saver words stay on the page.</p></div><div><p>Other words.</p></div>',
+        )
+        content = site_import._HtmlImporter.content_of(BeautifulSoup(wrapper, "html.parser"))
+        self.assertIn("Saver words", content.get_text())
+
+    def test_the_menu_comes_from_the_same_menus_as_the_pages(self):
+        from auctions import site_import
+
+        old = _BuiltSite(
+            "nav.example",
+            {
+                "/": _page(
+                    "Club",
+                    '<div data-ux="Nav"><a href="/about-us">About Us</a><a href="https://www.facebook.com/club">Facebook</a></div>'
+                    '<div data-ux="NavigationDrawer"><a href="/about-us">About Us</a></div>'
+                    "<main><p>The home page of the club, with words.</p></main>",
+                ),
+                "/about-us": _page("About Us", "<main><p>We have kept fish together for decades.</p></main>"),
+            },
+        )
+        report = site_import.run(self.site, old.base, self.admin, fetch=old)
+        self.assertEqual(report["pages"], 2, report)
+        self.assertTrue(SitePage.objects.get(site=self.site, path="about-us").show_in_menu)
+        self.assertEqual(report["menu"], 2)
+
+    def test_srcset_spares_are_kept_for_copying(self):
+        from django.core.cache import cache as the_cache
+
+        from auctions import site_import
+
+        picture = (
+            '<img src="https://static.wixstatic.com/media/a.png/v1/fill/w_10/a.png" '
+            'srcset="https://static.wixstatic.com/media/b.png 2x">'
+        )
+        old = _BuiltSite(
+            "spares.example", {"/": _page("Club", f"<main><p>Words of the home page.</p>{picture}</main>")}
+        )
+        site_import.run(self.site, old.base, self.admin, fetch=old)
+        self.assertEqual(
+            the_cache.get(site_import._alternates_key(self.site)),
+            {"https://static.wixstatic.com/media/a.png": ["https://static.wixstatic.com/media/b.png"]},
+        )
+
+    def test_a_free_wix_site_is_read_from_its_own_folder(self):
+        from auctions import site_import
+
+        self.assertEqual(
+            site_import.wordpress_base("someone.wixsite.com/fishclub/about")[0], "https://someone.wixsite.com/fishclub"
+        )
+        self.assertEqual(site_import.wordpress_base("club.example/about")[0], "https://club.example")
+        old = _BuiltSite(
+            "someone.wixsite.com",
+            {
+                "/fishclub/": _page(
+                    "Fish Club",
+                    '<nav><a href="/fishclub/about">About</a><a href="/otherclub/page">Theirs</a></nav>'
+                    '<main><p>Welcome to the fish club home page.</p><a href="/fishclub/about">Read about us</a></main>',
+                ),
+                "/fishclub/about": _page("About", "<main><p>About the fish club and its people.</p></main>"),
+                "/otherclub/page": _page("Theirs", "<main><p>Somebody else's site entirely.</p></main>"),
+            },
+        )
+        base, _problem = site_import.wordpress_base("someone.wixsite.com/fishclub")
+        report = site_import.run(self.site, base, self.admin, fetch=old)
+        self.assertEqual(report["pages"], 2, report)
+        self.assertNotIn(f"{old.base}/otherclub/page", old.fetched)
+        self.assertTrue(SitePage.objects.get(site=self.site, path="about").show_in_menu)
+        home = SitePage.objects.get(site=self.site, path="")
+        self.assertIn('href="/about"', home.body)
+        self.assertFalse(SitePage.objects.filter(site=self.site, path__startswith="fishclub").exists())
+
+    def test_a_redirect_never_reads_a_page_twice(self):
+        from auctions import site_import
+
+        old = _BuiltSite(
+            "moved.example",
+            {
+                "/": _page(
+                    "Club",
+                    '<nav><a href="/about-us">About</a><a href="/about">About too</a></nav><main><p>The words of the home page of the club.</p></main>',
+                ),
+                "/about": _page("About", "<main><p>About the club and its fish.</p></main>"),
+            },
+            redirects={"/about-us": "/about"},
+        )
+        report = site_import.run(self.site, old.base, self.admin, fetch=old)
+        self.assertEqual(report["pages"], 2, report)
+        self.assertNotIn(f"{old.base}/about", old.fetched)
+        self.assertEqual(SitePage.objects.get(site=self.site, path="about").revisions.count(), 1)
+
+    def test_a_wordpress_that_fails_or_refuses_is_never_crawled(self):
+        from auctions import site_import
+
+        for status in (None, 403):
+
+            def fetch(url, max_bytes=None, html_only=False, status=status):
+                if "/wp-json/" in url:
+                    msg = "Couldn't reach wp.example." if status is None else f"{url} answered {status}."
+                    raise site_import.ImportProblem(msg, status=status)
+                msg = f"crawled {url}"
+                raise AssertionError(msg)
+
+            report = site_import.run(self.site, "https://wp.example", self.admin, fetch=fetch)
+            self.assertEqual(report["state"], "failed", report)
+            self.assertIn("nothing was imported", report["error"])
+        self.assertEqual(SitePage.objects.get(site=self.site, path="").body, "<p>Hello fish</p>")
+
+
+class SiteReviewFixTests(SkillTests):
+    """Restoring pages and the nightly purge, as the review of feature requests #121-#123 left them."""
+
+    def setUp(self):
+        super().setUp()
+        self.pages_url = reverse("club_site_pages", kwargs={"slug": self.club.slug})
+        self.client.force_login(self.admin)
+
+    def test_a_bad_version_restores_nothing(self):
+        page = club_sites.save_page(self.site, self.admin, title="Swap", path="swap", body="<p>Fish</p>")
+        club_sites.delete_page(page)
+        result = self.run_skill("restore_site_page", {"page": "Swap", "version": 999999})
+        self.assertIn("error", result)
+        self.assertIsNotNone(SitePage.all_objects.get(pk=page.pk).deleted_at)
+
+    def test_which_page_is_asked_before_a_deleted_one_is_restored(self):
+        for title, path in (("Spring show", "spring-show"), ("Spring sale", "spring-sale"), ("Spring", "spring")):
+            club_sites.save_page(self.site, self.admin, title=title, path=path, body="")
+        deleted = SitePage.objects.get(site=self.site, path="spring")
+        club_sites.delete_page(deleted)
+        result = self.run_skill("restore_site_page", {"page": "Spring"})
+        self.assertIn("more_info_needed", result)
+        self.assertIsNotNone(SitePage.all_objects.get(pk=deleted.pk).deleted_at)
+
+    def test_a_second_board_page_comes_back_as_an_ordinary_page(self):
+        board = club_sites.save_page(self.site, self.admin, title="Board", path="board", body="")
+        SitePage.objects.filter(pk=board.pk).update(kind=SitePage.KIND_BOARD)
+        club_sites.delete_page(SitePage.objects.get(pk=board.pk))
+        other = club_sites.save_page(self.site, self.admin, title="Officers", path="officers", body="")
+        SitePage.objects.filter(pk=other.pk).update(kind=SitePage.KIND_BOARD)
+        response = self.client.post(self.pages_url, {"restore": board.pk}, follow=True)
+        self.assertContains(response, "came back as an ordinary page")
+        self.assertEqual(SitePage.objects.get(pk=board.pk).kind, SitePage.KIND_PAGE)
+        self.assertEqual(SitePage.objects.filter(site=self.site, kind=SitePage.KIND_BOARD).count(), 1)
+
+    def test_a_restore_that_isnt_a_number_is_not_found(self):
+        self.assertEqual(self.client.post(self.pages_url, {"restore": "abc"}).status_code, 404)
+
+    def test_one_purge_failing_doesnt_skip_the_other(self):
+        from auctions import tasks
+
+        with (
+            mock.patch("auctions.site_forms.purge_old", side_effect=RuntimeError("down")),
+            mock.patch("auctions.club_sites.purge_deleted_pages") as purge_pages,
+            self.assertLogs("auctions.tasks", level="ERROR"),
+        ):
+            tasks.purge_site_form_answers.apply()
+        purge_pages.assert_called_once()
+
+    def test_a_price_is_per_person(self):
+        from auctions.club_site_forms import SiteFormForm
+
+        self.assertIn("Per person", str(SiteFormForm(site=self.site).fields["price"].help_text))
+        self.assertIn("per person", palette_actions.ACTIONS["save_site_form"].params["price"])
+
+
 TARGET = "sites.auction.test"
 CLOUDFLARE = {"CLOUDFLARE_ZONE_ID": "zone", "CLOUDFLARE_SAAS_API_TOKEN": "token", "CLUB_SITE_CNAME_TARGET": TARGET}
 
@@ -1762,7 +2368,7 @@ class DomainTests(_DomainCase):
             status_code=301,
             fetch_redirect_response=False,
         )
-        self.assertNotEqual(self.get("/sso/callback/").status_code, 302)
+        self.assertNotIn(self.domain, self.get("/sso/callback/").get("Location", ""))
         self.assertEqual(self.client.post(self.url, {"action": "check", "domain": "abc"}).status_code, 404)
         # Once the domain points elsewhere, the subdomain stops sending visitors there.
         from auctions import club_domains
@@ -3372,3 +3978,52 @@ class RoundFiveReviewTests(ClubSiteCase):
         self.assertNotIn("bap-chart", html)
         self.assertNotIn("clubSidebar", html)
         self.assertIn('id="meetings"', html)
+
+
+class SupportProofTests(ClubSiteCase):
+    """The problems a club would otherwise write in about, said where they happen."""
+
+    def setUp(self):
+        super().setUp()
+        self.editor = Client()
+        self.editor.force_login(self.admin)
+
+    def test_a_form_says_what_elsewhere_stops_it_working(self):
+        from auctions import site_forms
+        from auctions.models import SiteForm
+
+        join = SiteForm.objects.create(site=self.site, title="Join us", kind="join")
+        contact = SiteForm.objects.create(site=self.site, title="Contact", kind="contact")
+        mailing = SiteForm.objects.create(site=self.site, title="News", kind="mailing")
+        self.assertIn("Joining is turned off", site_forms.warnings(join)[0][0])
+        self.assertIn("Mailchimp or Brevo", site_forms.warnings(mailing)[0][0])
+        listing = self.editor.get(reverse("club_site_forms", kwargs={"slug": self.club.slug}))
+        self.assertContains(listing, "Joining is turned off")
+        self.assertContains(listing, reverse("club_edit", kwargs={"slug": self.club.slug}))
+        edit = self.editor.get(reverse("club_site_form_edit", kwargs={"slug": self.club.slug, "pk": mailing.pk}))
+        self.assertContains(edit, "Mailchimp or Brevo")
+        self.assertEqual(site_forms.warnings(contact), [])
+        Club.objects.filter(pk=self.club.pk).update(allow_joining=True)
+        join.refresh_from_db()
+        self.assertEqual(site_forms.warnings(join), [])
+
+    def test_a_form_not_on_a_page_can_start_one(self):
+        from auctions.models import SiteForm
+
+        site_form = SiteForm.objects.create(site=self.site, title="Spring Swap Sign-up", kind="contact")
+        add = reverse("club_site_page_add", kwargs={"slug": self.club.slug})
+        self.assertContains(
+            self.editor.get(reverse("club_site_forms", kwargs={"slug": self.club.slug})), f"{add}?form={site_form.pk}"
+        )
+        form = self.editor.get(add, {"form": site_form.pk}).context["form"]
+        self.assertEqual(form.initial["path"], "spring-swap-sign-up")
+        self.assertEqual(form.initial["form"], site_form)
+        # Another club's form is never offered.
+        other = ClubSite.objects.create(club=Club.objects.create(name=_label(), site_enabled=True), subdomain=_label())
+        theirs = SiteForm.objects.create(site=other, title="Theirs", kind="contact")
+        self.assertNotIn("form", self.editor.get(add, {"form": theirs.pk}).context["form"].initial)
+        self.assertEqual(self.editor.get(add, {"form": "²"}).status_code, 200)
+
+    def test_a_stale_sign_in_without_cookies_says_so(self):
+        response = self.get("/sso/callback/?state=x&code=y", client=Client())
+        self.assertContains(response, "cookies", status_code=400)

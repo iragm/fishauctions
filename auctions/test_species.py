@@ -5302,6 +5302,25 @@ class SpeciesNeedsAPersonTests(StandardTestCase):
         self.assertIn("organism", rows[0]["reasons"])
         self.assertEqual(rows[0]["guesses"][0], self.tetra)
 
+    def test_a_page_deep_in_the_queue_is_the_same_slice_and_reuses_the_guesses(self):
+        from unittest import mock
+
+        for index in range(6):
+            self.make_lots(f"Mystery fish {index}", 6 - index)
+            SpeciesSearchCache.objects.create(search_text=f"mystery fish {index}", species=None, source="user")
+        self.make_lots("Black neon tetra", 1)
+        SpeciesSearchCache.objects.create(search_text="black neon tetra", species=None, source="user")
+        self.make_lots("Never looked up fish", 1)
+        whole = [(row["lot_name"], row["reasons"]) for row in self.species_admin.needs_a_person()]
+        page = [(row["lot_name"], row["reasons"]) for row in self.species_admin.needs_a_person(limit=1, offset=1)]
+        self.assertEqual(page, whole[1:2])
+        real = self.species_admin.guesses
+        with mock.patch.object(self.species_admin, "guesses", side_effect=real) as counted:
+            again = [(row["lot_name"], row["reasons"]) for row in self.species_admin.needs_a_person(limit=1, offset=1)]
+        self.assertEqual(again, page)
+        # Only the page's own row is worked out again; the rows above it come from the cache.
+        self.assertEqual(counted.call_count, 1)
+
     def test_a_collector_number_comes_back(self):
         self.make_lots("L128 pleco", 2)
         SpeciesSearchCache.objects.create(search_text="l128 pleco", species=None, source="user")

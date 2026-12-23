@@ -1366,6 +1366,41 @@ class SpeciesUpkeepTests(AdminEndpointCase):
         self.assertEqual(proposal.status, AgentProposal.STATUS_APPLIED, proposal.results)
         return proposal
 
+    def test_an_approved_import_queues_the_import_once_an_hour(self):
+        from django.core.cache import cache
+
+        cache.delete(admin_species._IMPORT_KEY)
+        self.assertFalse(self.propose("import_fishbase", {})["isError"])
+        with mock.patch("auctions.tasks.import_fishbase.delay") as queued:
+            with self.captureOnCommitCallbacks(execute=True):
+                self.approve()
+        queued.assert_called_once_with(only_curated=False)
+        with mock.patch("auctions.tasks.call_command") as command:
+            from auctions.tasks import import_fishbase
+
+            import_fishbase.run()
+        self.assertIn("latest", command.call_args.args)
+        with mock.patch("auctions.tasks.import_fishbase.delay") as queued:
+            again = admin_species.import_fishbase(mock.Mock(user=self.owner), {"only_curated": True})
+        self.assertIn("one an hour", again["error"])
+        queued.assert_not_called()
+        summary = self.data(self.call("species_dashboard", {}))
+        self.assertIn("fishbase_loaded", summary)
+
+    def test_an_import_is_proposed_alone(self):
+        result = self.call(
+            "propose_change",
+            {
+                "summary": "Import and approve",
+                "steps": [
+                    {"tool": "import_fishbase", "arguments": {}},
+                    {"tool": "remember_not_a_species", "arguments": {"lot_names": ["Heater"]}},
+                ],
+            },
+        )
+        self.assertTrue(result["isError"])
+        self.assertIn("alone", result["content"][0]["text"])
+
     def writes_during(self, name, arguments):
         with CaptureQueriesContext(connection) as captured:
             result = self.call(name, arguments)

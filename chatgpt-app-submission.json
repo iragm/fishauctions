@@ -608,7 +608,7 @@
         "destructiveHint": true
       },
       "justifications": {
-        "read_only_justification": "Changes data on this site: bring a club's old WordPress website over to its website here.",
+        "read_only_justification": "Changes data on this site: bring a club's old website over to its website here.",
         "open_world_justification": "Stays inside this site's own auctions and clubs, scoped to what the signed-in user may already see or do there.",
         "destructive_justification": "It copies another website into a club's public website, replacing pages already at the same addresses; their earlier versions are kept."
       }
@@ -1261,9 +1261,9 @@
         "destructiveHint": true
       },
       "justifications": {
-        "read_only_justification": "Changes data on this site: delete one page of a club's website, and its saved versions.",
+        "read_only_justification": "Changes data on this site: delete one page of a club's website.",
         "open_world_justification": "Stays inside this site's own auctions and clubs, scoped to what the signed-in user may already see or do there.",
-        "destructive_justification": "It deletes a page of a club's public website with every saved version of it."
+        "destructive_justification": "It takes a page off a club's public website; restore_site_page brings it back, with its saved versions, for 30 days, after which it is deleted for good."
       }
     },
     "remove_site_post": {
@@ -1373,7 +1373,7 @@
         "destructiveHint": false
       },
       "justifications": {
-        "read_only_justification": "Changes data on this site: put a website page back the way one of its saved versions had it.",
+        "read_only_justification": "Changes data on this site: bring back a website page deleted in the last 30 days, or put a page back the way one of its saved versions had it.",
         "open_world_justification": "Stays inside this site's own auctions and clubs, scoped to what the signed-in user may already see or do there.",
         "destructive_justification": "It deletes nothing and takes no payment, and whatever it adds or changes can be corrected afterwards, on the website or with another tool here."
       }
@@ -1700,6 +1700,19 @@
         "read_only_justification": "Only looks up and returns data (suggest an opening bid for the lots in an auction that nobody has priced); the one thing it records is which auction the account last asked about, so the next request can leave it out.",
         "open_world_justification": "Stays inside this site's own auctions and clubs, scoped to what the signed-in user may already see or do there.",
         "destructive_justification": "It only reads, so it deletes, overwrites and sends nothing."
+      }
+    },
+    "tag_speaker": {
+      "annotations": {
+        "readOnlyHint": false,
+        "openWorldHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true
+      },
+      "justifications": {
+        "read_only_justification": "Changes data on this site: put one of the user's own tags on a speaker in the directory, or take it off.",
+        "open_world_justification": "Stays inside this site's own auctions and clubs, scoped to what the signed-in user may already see or do there.",
+        "destructive_justification": "It deletes nothing and takes no payment, and whatever it adds or changes can be corrected afterwards, on the website or with another tool here."
       }
     },
     "undo_check_in": {

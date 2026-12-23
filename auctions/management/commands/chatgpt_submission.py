@@ -128,7 +128,10 @@ _DESTROYS = {
         "restore_site_page puts one back."
     ),
     "set_club_site": "It changes the address a club's website answers on, so links to the old one stop working.",
-    "remove_site_page": "It deletes a page of a club's public website with every saved version of it.",
+    "remove_site_page": (
+        "It takes a page off a club's public website; restore_site_page brings it back, with its saved "
+        "versions, for 30 days, after which it is deleted for good."
+    ),
     "save_site_post": "It overwrites a news post on a club's public website.",
     "save_site_officer": "It overwrites a person's entry on a club website's public board page, including whether their email shows.",
     "save_site_menu_link": "It overwrites a link in a club website's public menu.",

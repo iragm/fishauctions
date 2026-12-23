@@ -4,13 +4,14 @@ import datetime
 import tempfile
 from io import StringIO
 from pathlib import Path
+from unittest import mock
 
 from django.utils import timezone
 
 from auctions import aquarium_species, species_synonyms
 from auctions.management.commands.import_fishbase import Command
-from auctions.models import FORMERLY_SHOWN_YEARS, Species, SpeciesSynonym
-from auctions.species_matching import exact_matches, suggest_species
+from auctions.models import FORMERLY_SHOWN_YEARS, Species, SpeciesCommonName, SpeciesSearchCache, SpeciesSynonym
+from auctions.species_matching import _shortlist, exact_matches, keywords, normalize, search_matches, suggest_species
 from auctions.test_mcp_admin import AdminEndpointCase
 from auctions.test_species import make_species
 from auctions.tests import StandardTestCase
@@ -134,6 +135,170 @@ class SynonymImportTests(StandardTestCase):
             result = aquarium_species.load(path)
         self.assertEqual(result.formerly, 2)
         self.assertEqual(self.pulcher.synonyms.filter(source="curated", renamed_on=timezone.localdate()).count(), 2)
+
+
+class RenameInPlaceTests(StandardTestCase):
+    """FishBase renames a fish between snapshots: its strains, the curated CSV and the matcher follow."""
+
+    FIELDS = {
+        "genus": "Hoplisoma",
+        "species": "sterbai",
+        "common_name": "Sterba's cory",
+        "freshwater": True,
+        "brackish": False,
+        "saltwater": False,
+        "family": "",
+        "order": "",
+        "aquarium_use": "",
+        "source": "fishbase",
+    }
+
+    def setUp(self):
+        super().setUp()
+        self.sterbai = make_species("Corydoras", "sterbai", "Sterba's cory", speccode=7)
+        self.albino = Species.objects.create(
+            genus="Corydoras", species="sterbai", variety="Albino", parent=self.sterbai, source="aquarium"
+        )
+        # The new name was remembered as no species before the list knew it.
+        SpeciesSearchCache.objects.create(search_text="hoplisoma sterbai", species=None, source="llm")
+        Command(stdout=StringIO())._save({7: dict(self.FIELDS)}, {}, "fishbase")
+        self.sterbai.refresh_from_db()
+
+    def test_strains_follow_and_show_their_parents_old_name(self):
+        self.albino.refresh_from_db()
+        self.assertEqual(self.albino.scientific_name, "Hoplisoma sterbai")
+        self.assertEqual(self.albino.formerly_line, "formerly Corydoras sterbai")
+        self.assertFalse(self.albino.synonyms.exists(), "a strain is never what an old name is now called")
+
+    def test_a_remembered_no_for_the_new_name_is_forgotten(self):
+        self.assertFalse(SpeciesSearchCache.objects.filter(search_text="hoplisoma sterbai").exists())
+
+    def test_the_curated_list_still_finds_its_rows_under_the_old_name(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "list.csv"
+            path.write_text(
+                "scientific_name,variety,common_names,family,order,kind,habitat\n"
+                "Corydoras sterbai,Albino,albino sterbai,,,fish,fresh\n"
+                "Corydoras sterbai,,sterbai cory,,,,\n",
+                encoding="utf-8",
+            )
+            result = aquarium_species.load(path)
+        self.assertEqual(result.skipped, [])
+        self.assertEqual(result.renamed, 2)
+        self.assertEqual(Species.objects.exclude(variety="").count(), 1, "no second albino strain")
+        self.assertTrue(SpeciesCommonName.objects.filter(species=self.sterbai, name="sterbai cory").exists())
+
+    def test_an_old_name_inside_a_longer_lot_name_still_matches(self):
+        self.assertEqual(search_matches("Corydoras sterbai juveniles x6"), [self.sterbai])
+        text = "Corydoras sterbai juveniles"
+        shortlist = _shortlist(set(keywords(text)), normalize(text))
+        self.assertIn(self.sterbai.pk, [species.pk for species in shortlist])
+
+    def test_an_epithet_respelt_in_the_same_genus_still_matches(self):
+        panda = make_species("Hoplisoma", "pandum", "Panda cory")
+        SpeciesSynonym.objects.create(species=panda, name="Hoplisoma panda", source="fishbase")
+        self.assertEqual(search_matches("Hoplisoma panda juveniles"), [panda])
+
+    def test_the_lot_form_lookup_reads_an_old_name_as_listed(self):
+        self.assertEqual(suggest_species("Corydoras sterbai juveniles", use_llm=False)[0], [self.sterbai])
+
+    def test_a_strain_an_earlier_import_left_under_the_old_name_is_found_not_added(self):
+        Species.objects.filter(pk=self.albino.pk).update(genus="Corydoras", scientific_name="Corydoras sterbai")
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "list.csv"
+            path.write_text(
+                "scientific_name,variety,common_names,family,order,kind,habitat\n"
+                "Corydoras sterbai,Albino,albino sterbai,,,fish,fresh\n",
+                encoding="utf-8",
+            )
+            aquarium_species.load(path)
+        self.assertEqual(list(Species.objects.exclude(variety="").values_list("pk", flat=True)), [self.albino.pk])
+
+    def test_a_moved_strain_is_found_while_another_row_keeps_the_old_name(self):
+        make_species("Corydoras", "sterbai", "Old row", source="admin")
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "list.csv"
+            path.write_text(
+                "scientific_name,variety,common_names,family,order,kind,habitat\n"
+                "Corydoras sterbai,Albino,albino sterbai,,,fish,fresh\n",
+                encoding="utf-8",
+            )
+            aquarium_species.load(path)
+        self.assertEqual(list(Species.objects.exclude(variety="").values_list("pk", flat=True)), [self.albino.pk])
+        self.albino.refresh_from_db()
+        self.assertEqual(self.albino.parent, self.sterbai)
+
+    def test_a_species_still_listed_under_the_old_name_answers_first(self):
+        old = make_species("Corydoras", "sterbai", "Old row", source="admin")
+        self.assertEqual(search_matches("Corydoras sterbai juveniles"), [old])
+
+
+class UnattendedImportTests(StandardTestCase):
+    def test_only_one_import_runs_at_a_time(self):
+        from django.core.cache import cache
+        from django.core.management import CommandError, call_command
+
+        from auctions.management.commands import import_fishbase
+
+        cache.set(import_fishbase.RUNNING_KEY, "earlier", 60)
+        try:
+            with self.assertRaises(CommandError):
+                call_command("import_fishbase", "--only-curated", stdout=StringIO())
+        finally:
+            cache.delete(import_fishbase.RUNNING_KEY)
+
+    def test_strict_fails_when_a_table_will_not_download(self):
+        import httpx
+
+        command = Command(stdout=StringIO())
+        command.strict = True
+        with mock.patch.object(Command, "_read", side_effect=httpx.ConnectError("down")):
+            with self.assertRaises(httpx.HTTPError):
+                command._families(None, "v1", "fb")
+
+    def test_strict_refuses_a_snapshot_missing_a_column(self):
+        from django.core.management import CommandError
+
+        command = Command(stdout=StringIO())
+        command.strict = True
+        table = mock.Mock(column_names=["SpecCode"], num_rows=1)
+        with self.assertRaises(CommandError):
+            command._column(table, "Genus")
+
+    def test_an_older_snapshot_than_the_one_loaded_is_refused(self):
+        from django.core.management import CommandError, call_command
+
+        from auctions.management.commands import import_fishbase
+        from auctions.models import ChunkedJobState
+
+        ChunkedJobState.objects.create(name=import_fishbase.LOADED_JOB, cursor=2701)
+        self.assertEqual(import_fishbase.loaded_snapshot(), "v27.01")
+        with self.assertRaises(CommandError):
+            call_command("import_fishbase", "--snapshot", "v26.06", stdout=StringIO())
+
+    def test_latest_falls_back_when_the_mirror_cannot_be_listed(self):
+        from auctions.fishbase import FISHBASE_VERSION
+        from auctions.management.commands import import_fishbase
+
+        command = Command(stdout=StringIO(), stderr=StringIO())
+        with mock.patch.object(import_fishbase, "available_versions", side_effect=OSError("down")):
+            self.assertEqual(command._snapshot("latest"), FISHBASE_VERSION)
+        with mock.patch.object(import_fishbase, "available_versions", return_value=[]):
+            self.assertEqual(command._snapshot("latest"), FISHBASE_VERSION)
+        with mock.patch.object(import_fishbase, "available_versions", return_value=["v26.06", "v27.01"]):
+            self.assertEqual(command._snapshot("latest"), "v27.01")
+
+    def test_a_row_merged_away_while_it_runs_is_not_brought_back(self):
+        gone = make_species("Gymnocorymbus", "ternetzi", "Black tetra", speccode=3)
+        stale = Species.objects.get(pk=gone.pk)
+        Species.objects.filter(pk=gone.pk).delete()
+        fields = {"genus": "Gymnocorymbus", "species": "ternetzi", "common_name": "Black widow tetra"}
+        command = Command(stdout=StringIO())
+        # The import read the row before a merge deleted it.
+        with mock.patch.object(Command, "_existing", return_value={3: stale}):
+            _created, updated = command._save({3: fields}, {}, "fishbase")
+        self.assertEqual(updated, 0)
+        self.assertFalse(Species.objects.filter(pk=gone.pk).exists())
 
 
 class MatchingByOldNameTests(StandardTestCase):

@@ -2452,10 +2452,15 @@ class ClubMember(CachedPropertiesMixin, ContactRecord):
             min_reminder = timezone.now() + datetime.timedelta(days=30)
             if new_reminder is not None and (previous_reminder_due is None or new_reminder < previous_reminder_due):
                 new_reminder = max(new_reminder, min_reminder)
-            if new_reminder_30_days is not None and (
-                previous_reminder_30_days_due is None or new_reminder_30_days < previous_reminder_30_days_due
+            if (
+                new_reminder_30_days is not None
+                and (previous_reminder_30_days_due is None or new_reminder_30_days < previous_reminder_30_days_due)
+                and new_reminder_30_days < timezone.now() + datetime.timedelta(days=7)
             ):
-                new_reminder_30_days = max(new_reminder_30_days, min_reminder)
+                # Due now or within the week of a payment or change: pushed back, it would say "30 days"
+                # with fewer left, or land the same night as "expires tomorrow". The final one is enough.
+                # Further out, it goes on its real date, when it's true.
+                new_reminder_30_days = None
             self.membership_expiration_reminder_due = new_reminder
             self.membership_expiration_reminder_30_days_due = new_reminder_30_days
         if self.membership_carried_by_id:
@@ -3566,11 +3571,22 @@ class ClubMailRoute(models.Model):
         return self.local_part
 
 
+class LiveSitePageManager(models.Manager):
+    """Pages that aren't deleted: the default, so ``site.pages`` and every lookup skip a deleted page."""
+
+    def get_queryset(self):
+        return super().get_queryset().filter(deleted_at__isnull=True)
+
+
 class SitePage(models.Model):
     """One page of a club's site, at a path the club picked. The home page's path is empty.
 
     A page of a kind other than ``page`` shows its body and then something the site keeps for it: the
     club's events, its board, its sponsors or its news. Turning one of those off is unpublishing it.
+
+    Deleting one sets ``deleted_at`` (``club_sites.delete_page``): it keeps its address and history for
+    ``club_sites.DELETED_PAGE_DAYS`` so it can be restored, and is gone for good after that, or as soon as
+    another page takes its address.
     """
 
     KIND_PAGE = "page"
@@ -3596,6 +3612,10 @@ class SitePage(models.Model):
     menu_order = models.PositiveIntegerField(default=0)
     form = models.ForeignKey("SiteForm", null=True, blank=True, on_delete=models.SET_NULL, related_name="pages")
     updated_on = models.DateTimeField(auto_now=True)
+    deleted_at = models.DateTimeField(null=True, blank=True)
+
+    objects = LiveSitePageManager()
+    all_objects = models.Manager()
 
     class Meta:
         unique_together = (("site", "path"),)
@@ -3759,6 +3779,8 @@ class SiteFormSubmission(models.Model):
     name = models.CharField(max_length=200, blank=True, default="")
     email = models.CharField(max_length=255, blank=True, default="")
     answers = models.JSONField(default=list, blank=True)
+    #: Places an event sign-up takes: a family signs up together under one email.
+    people = models.PositiveSmallIntegerField(default=1)
     member = models.ForeignKey(
         ClubMember, null=True, blank=True, on_delete=models.SET_NULL, related_name="site_form_submissions"
     )
@@ -8669,7 +8691,9 @@ class AuctionTOS(InvalidatesRelatedCache, CachedPropertiesMixin, models.Model):
 
     @cached_property
     def trying_to_avoid_ban(self):
-        """We track IPs in userdata, so we can do a quick check for this"""
+        """The user an admin of this auction banned who shares this user's last IP address, or None.
+
+        We track IPs in userdata, so this is a quick check."""
         if self.user:
             userData = self.user.userdata
             if userData.last_ip_address:
@@ -8680,9 +8704,8 @@ class AuctionTOS(InvalidatesRelatedCache, CachedPropertiesMixin, models.Model):
                         banned_user=other_user.user, user__pk__in=self.auction.auction_admins_user_pks
                     ).first()
                     if banned:
-                        url = reverse("userpage", kwargs={"slug": other_user.user.username})
-                        return f"<a href='{url}'>{other_user.user.username}</a>"
-        return False
+                        return other_user.user
+        return None
 
     @cached_property
     def number_of_userbans(self):
@@ -14825,8 +14848,8 @@ class AuctionCampaign(CachedPropertiesMixin, models.Model):
     timestamp = models.DateTimeField(auto_now_add=True)
     promo_key = models.CharField(max_length=50, null=True, blank=True, unique=True, editable=False)
     promo_key.help_text = (
-        "auction:user on promo rows, empty on the rest: the database, not a read-then-write, is what stops "
-        "two runs of auction_promos telling the same person twice."
+        "auction:user on promo rows and view:auction:user on join-reminder rows: the database, not a "
+        "read-then-write, is what stops two runs (or two page views) making a second email."
     )
     source = models.CharField(max_length=200, blank=True, null=True, default="")
     result = models.CharField(
@@ -14881,6 +14904,11 @@ class AuctionCampaign(CachedPropertiesMixin, models.Model):
     @staticmethod
     def promo_key_for(auction, user):
         return f"{auction.pk}:{user.pk}"
+
+    @staticmethod
+    def view_key_for(auction, user):
+        """``promo_key`` on a join-reminder row: unique, so two page views at once can't make two reminders."""
+        return f"view:{auction.pk}:{user.pk}"
 
     @cached_property
     def link(self):

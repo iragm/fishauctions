@@ -1,0 +1,6 @@
+{% extends "auctions/club_site/base.html" %}
+{% block title %}{{ club.name }}{% endblock %}
+{% block content %}
+{% comment %}A members-only page or post, asked for by someone signed in who isn't a member, or whose membership has lapsed.{% endcomment %}
+<p>This page is for members. {% if chrome.membership_url %}<a href="{{ chrome.membership_url }}">Membership</a>{% endif %}</p>
+{% endblock %}

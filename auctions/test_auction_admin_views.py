@@ -596,9 +596,27 @@ class ViewLotTests(StandardTestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.context["object"].pk, self.in_person_lot.pk)
 
-    def test_the_same_lot_number_in_another_auction_is_a_404(self):
+    def test_a_lot_number_its_auction_no_longer_has_lands_on_the_auctions_lots(self):
+        # Removed or renumbered after something linked to it (feature request #119).
         url = reverse("lot_in_auction", kwargs={"slug": self.online_auction.slug, "custom_lot_number": "101-1"})
+        self.client.logout()
+        response = self.client.get(url, follow=True)
+        self.assertEqual(response.redirect_chain[0][0], self.online_auction.view_lot_link)
+        self.assertEqual(response.status_code, 200)
+
+    def test_a_removed_lot_by_its_own_address_is_still_a_404(self):
+        # /lots/<pk>/<slug>/ carries the lot's slug, which may match some auction's.
+        Lot.objects.filter(pk=self.open_lot.pk).update(is_deleted=True)
+        url = reverse("lot_by_pk_and_slug", kwargs={"pk": self.open_lot.pk, "slug": self.online_auction.slug})
         self.assertEqual(self.client.get(url).status_code, 404)
+
+    def test_a_lot_number_in_an_auction_that_doesnt_exist_is_a_404(self):
+        url = reverse("lot_in_auction", kwargs={"slug": "no-such-auction", "custom_lot_number": "101-1"})
+        self.assertEqual(self.client.get(url).status_code, 404)
+
+    def test_the_lot_fragment_stays_empty_for_a_missing_number(self):
+        url = reverse("htmx_lot", kwargs={"slug": self.online_auction.slug, "custom_lot_number": "999"})
+        self.assertNotEqual(self.client.get(url).status_code, 302)
 
     # lot_pages.py: a non-numeric latitude cookie reaches distance_to(), which raises TypeError.
     def test_a_garbage_location_cookie_does_not_break_the_page(self):

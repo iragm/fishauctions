@@ -28,17 +28,43 @@ import logging
 import re
 
 import httpx
-from django.core.management.base import BaseCommand
-from django.db import transaction
+from django.core.cache import cache
+from django.core.management.base import BaseCommand, CommandError
+from django.db import DatabaseError, transaction
 from django.db.models import Count
 from django.utils import timezone
 
 from auctions import aquarium_species, species_synonyms
 from auctions.fishbase import DATABASES, DEFAULT_DATABASES, FISHBASE_VERSION, available_versions, parquet_url
-from auctions.models import Lot, Species, SpeciesCommonName, normalize_species_name
+from auctions.models import ChunkedJobState, Lot, Species, SpeciesCommonName, normalize_species_name
 from auctions.species_categories import assign_categories
 
 logger = logging.getLogger(__name__)
+
+#: Held while an import runs, so a second (the monthly task, an approved proposal, a terminal) waits.
+RUNNING_KEY = "import_fishbase:running"
+RUNNING_SECONDS = 2 * 60 * 60
+#: The snapshot the last full import loaded, kept as ``ChunkedJobState(name=LOADED_JOB).cursor`` (vYY.MM as
+#: YYMM), in the database, since a flushed cache would forget it.
+LOADED_JOB = "import_fishbase:loaded"
+
+
+def _version_number(version):
+    """``v26.06`` -> ``2606``; 0 for anything else."""
+    match = re.fullmatch(r"v(\d{2})\.(\d{2})", version or "")
+    return int(match.group(1) + match.group(2)) if match else 0
+
+
+def loaded_snapshot():
+    """The FishBase snapshot the last full import loaded, like ``v26.06``, or ``None``."""
+    state = ChunkedJobState.objects.filter(name=LOADED_JOB).first()
+    if not state or not state.cursor:
+        return None
+    return f"v{state.cursor // 100:02d}.{state.cursor % 100:02d}"
+
+
+#: What Species.save() rebuilds from the fields an import sets.
+DERIVED_FIELDS = {"scientific_name", "common_name_normalized", "trade_rank", "genus", "species", "variety"}
 
 #: Only these become searchable names; FishBase's 300+ languages would bloat English search.
 DEFAULT_LANGUAGES = ("English",)
@@ -67,7 +93,7 @@ class Command(BaseCommand):
         parser.add_argument(
             "--snapshot",
             default=FISHBASE_VERSION,
-            help=f"Snapshot to load (default: the pinned {FISHBASE_VERSION}).",
+            help=f"Snapshot to load (default: the pinned {FISHBASE_VERSION}; latest: the newest on the mirror).",
         )
         parser.add_argument(
             "--languages",
@@ -83,6 +109,16 @@ class Command(BaseCommand):
             ),
         )
         parser.add_argument("--dry-run", action="store_true", help="Parse and report, but write nothing.")
+        parser.add_argument(
+            "--allow-older",
+            action="store_true",
+            help="Load a snapshot older than the one loaded last (it puts renamed species' old names back).",
+        )
+        parser.add_argument(
+            "--strict",
+            action="store_true",
+            help="Fail instead of warning when a table can't be downloaded (for unattended runs).",
+        )
         parser.add_argument("--limit", type=int, default=0, help="Only import this many species (for testing).")
         parser.add_argument(
             "--skip-curated",
@@ -125,6 +161,17 @@ class Command(BaseCommand):
         if options["check_version"]:
             self._check_version()
             return
+        self.strict = options["strict"]
+        # One import at a time: two would each add the same new SpecCodes.
+        if not cache.add(RUNNING_KEY, timezone.now().isoformat(), RUNNING_SECONDS):
+            message = f"An import has been running since {cache.get(RUNNING_KEY)}; try again when it ends."
+            raise CommandError(message)
+        try:
+            self._handle(**options)
+        finally:
+            cache.delete(RUNNING_KEY)
+
+    def _handle(self, **options):
         if options["purge"]:
             self._purge(options["purge"], dry_run=options["dry_run"])
             return
@@ -144,15 +191,20 @@ class Command(BaseCommand):
         try:
             import pyarrow.parquet as parquet
         except ImportError:
-            self.stderr.write(
-                self.style.ERROR(
-                    "pyarrow is needed to read the FishBase parquet files.  It is in requirements.in; "
-                    "run `pip install pyarrow` if this environment predates that."
-                )
+            message = (
+                "pyarrow is needed to read the FishBase parquet files.  It is in requirements.in; "
+                "run `pip install pyarrow` if this environment predates that."
             )
+            if self.strict:
+                raise CommandError(message) from None
+            self.stderr.write(self.style.ERROR(message))
             return
 
-        version = options["snapshot"]
+        version = self._snapshot(options["snapshot"])
+        loaded = loaded_snapshot()
+        if loaded and _version_number(version) < _version_number(loaded) and not options["allow_older"]:
+            message = f"{loaded} is loaded; {version} is older and would undo its renames. Pass --allow-older."
+            raise CommandError(message)
         languages = {name.strip() for name in options["languages"].split(",") if name.strip()}
         databases = [name.strip() for name in options["databases"].split(",") if name.strip() in DATABASES]
         if not databases:
@@ -196,6 +248,30 @@ class Command(BaseCommand):
             self._merge_legacy(dry_run=False)
         self._assign_categories(dry_run=False)
         self._recompute_trade_ranks(dry_run=False)
+        if _version_number(version):
+            ChunkedJobState.objects.update_or_create(
+                name=LOADED_JOB, defaults={"cursor": _version_number(version), "finished": timezone.now()}
+            )
+        # Lumped or renamed species still listed under their old name: a person merges those, so say so where
+        # site_health reads it.
+        stale = species_synonyms.renamed_duplicates().count()
+        if stale:
+            logger.warning("%s species are still listed under an old name; species_dashboard renamed", stale)
+
+    def _snapshot(self, asked):
+        """The snapshot to load: *asked*, or for ``latest`` the newest on the mirror. If the listing can't be
+        read, the newer of the one loaded last and the pin, so a mirror hiccup never stops the run."""
+        if asked != "latest":
+            return asked
+        try:
+            versions = available_versions()
+        except Exception:  # a mirror that is down or answers oddly: fall back, below
+            versions = []
+        if versions:
+            return versions[-1]
+        fallback = max(filter(None, (loaded_snapshot(), FISHBASE_VERSION)), key=_version_number)
+        self.stderr.write(self.style.WARNING(f"  couldn't list the mirror's snapshots; loading {fallback}"))
+        return fallback
 
     def _load_curated(self, *, dry_run):
         """The plants, invertebrates, live foods and cultivars FishBase doesn't carry."""
@@ -203,7 +279,7 @@ class Command(BaseCommand):
         result = aquarium_species.load(dry_run=dry_run)
         self.stdout.write(
             f"  {result.created} added, {result.updated} updated, {result.adopted} taught names only, "
-            f"{result.common_names} common names added"
+            f"{result.common_names} common names added, {result.renamed} rows read under a species' newer name"
         )
         for skipped in result.skipped:
             self.stdout.write(self.style.WARNING(f"  skipped {skipped}"))
@@ -328,8 +404,8 @@ class Command(BaseCommand):
         if newest != FISHBASE_VERSION:
             self.stdout.write(
                 self.style.WARNING(
-                    f"{newest} is newer.  Bump FISHBASE_VERSION deliberately and re-run the import; "
-                    "it is pinned so a new snapshot can't change the species list on its own."
+                    f"{newest} is newer.  The monthly task loads it (--snapshot latest); bump FISHBASE_VERSION "
+                    "to make it the default for manual runs and tests."
                 )
             )
         else:
@@ -344,10 +420,13 @@ class Command(BaseCommand):
             response.raise_for_status()
         return parquet.read_table(io.BytesIO(response.content))
 
-    @staticmethod
-    def _column(table, name):
-        """A column as a Python list, or a list of Nones when the snapshot doesn't carry it."""
+    def _column(self, table, name):
+        """A column as a Python list, or a list of Nones when the snapshot doesn't carry it: an error under
+        ``--strict``, where nobody would notice a renamed column blanking every row."""
         if name not in table.column_names:
+            if getattr(self, "strict", False):
+                message = f"This snapshot has no {name} column; the import would blank it on every row."
+                raise CommandError(message)
             return [None] * table.num_rows
         return table.column(name).to_pylist()
 
@@ -356,6 +435,8 @@ class Command(BaseCommand):
         try:
             table = self._read(parquet, "families", version, database)
         except httpx.HTTPError:
+            if self.strict:
+                raise
             self.stdout.write(self.style.WARNING("  no families table in this snapshot; family/order left blank"))
             return {}
         codes = self._column(table, "FamCode")
@@ -374,6 +455,8 @@ class Command(BaseCommand):
         try:
             table = self._read(parquet, "synonyms", version, database)
         except httpx.HTTPError:
+            if self.strict:
+                raise
             self.stdout.write(self.style.WARNING("  no synonyms table in this snapshot; old names not recorded"))
             return []
         columns = ("SpecCode", "SynGenus", "SynSpecies", "Status", "TaxonLevel", "Misspelling")
@@ -452,6 +535,11 @@ class Command(BaseCommand):
             names = ", ".join(name for name, _, _ in common_rows.get(code, [])[:4])
             self.stdout.write(f"  {row['genus']} {row['species']} — {names or 'no common names'}")
 
+    @staticmethod
+    def _existing(source):
+        """``{speccode: species}`` for the rows this source already has."""
+        return {species.speccode: species for species in Species.objects.filter(source=source, speccode__isnull=False)}
+
     @transaction.atomic
     def _save(self, species_rows, common_rows, source):
         """Upsert species by (source, SpecCode), then replace their common names wholesale.
@@ -462,9 +550,7 @@ class Command(BaseCommand):
         Replacing the names keeps a re-import from accumulating names the source has removed, and the whole
         set for one species is a handful of rows.
         """
-        existing = {
-            species.speccode: species for species in Species.objects.filter(source=source, speccode__isnull=False)
-        }
+        existing = self._existing(source)
         created = updated = 0
         to_create = []
         for code, fields in species_rows.items():
@@ -473,19 +559,26 @@ class Command(BaseCommand):
                 to_create.append(Species(speccode=code, scientific_name="", **fields))
                 created += 1
                 continue
-            changed = False
+            changed = set()
             old_name = species.scientific_name
             for field, value in fields.items():
                 if getattr(species, field) != value:
                     setattr(species, field, value)
-                    changed = True
+                    changed.add(field)
             if changed:
-                # Not bulk_update: save() rebuilds scientific_name from genus and species.
-                species.save()
+                # Not bulk_update: save() rebuilds scientific_name from genus and species. Only the columns
+                # FishBase owns, so an admin's edit or merge made while this runs is neither undone nor
+                # brought back: a row merged away meanwhile is skipped.
+                try:
+                    with transaction.atomic():  # a savepoint, so the miss doesn't spoil the whole import
+                        species.save(update_fields=changed | DERIVED_FIELDS)
+                except DatabaseError:
+                    continue
                 updated += 1
                 if old_name and old_name != species.scientific_name and not species.variety:
-                    # FishBase renamed it in place: keep the old name for matching, and show it for a while.
-                    species_synonyms.record(species, old_name, "fishbase", renamed_on=timezone.localdate())
+                    # FishBase renamed it in place: keep the old name for matching, show it for a while, and
+                    # take the strains along, or the curated list would add them again under the new name.
+                    species_synonyms.follow_rename(species, old_name, "fishbase")
         for index in range(0, len(to_create), BATCH_SIZE):
             batch = to_create[index : index + BATCH_SIZE]
             for species in batch:

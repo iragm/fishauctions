@@ -698,8 +698,10 @@ class NotifyUserTests(TestCase):
                 self.user, category="watched", title="t", body="b", url="u", send_email=lambda: sent.append(1)
             )
         self.assertTrue(pushed)
-        self.assertEqual(sent, [])
+        # The email is written and held, in case the push reaches no phone (notifications.hold_emails).
+        self.assertEqual(sent, [1])
         delay.assert_called_once()
+        self.assertIsNone(delay.call_args.kwargs["held_email_ids"], "nothing queued: the plain fallback stays")
 
     @override_settings(FIREBASE_CREDENTIALS_JSON=FAKE_FIREBASE)
     def test_invoices_are_always_emailed(self):
@@ -2030,7 +2032,8 @@ class PushExemptCategoryTests(TestCase):
     def test_the_join_reminder_is_a_good_push(self):
         pushed, sent, delay = self._notify(notifications.CATEGORY_AUCTION_REMINDER)
         self.assertTrue(pushed)
-        self.assertEqual(sent, [])
+        # Written and held for the push (notifications.hold_emails), sent only if no phone takes it.
+        self.assertEqual(sent, [1])
         delay.assert_called_once()
 
 
@@ -2081,8 +2084,10 @@ class JoinReminderPushTests(TestCase):
         self.assertEqual(delay.call_args.kwargs["title"], "Don't miss this auction")
         self.assertIn(self.auction.title, delay.call_args.kwargs["body"])
         self.assertIn(str(self.campaign.uuid), delay.call_args.kwargs["url"])
+        # The reminder email is written once and held for the push (notifications.hold_emails).
         emailed = [call.args[0] for call in send.call_args_list if call.args]
-        self.assertNotIn(self.user.email, emailed)
+        self.assertEqual(emailed.count(self.user.email), 1)
+        self.assertIn("held_email_ids", delay.call_args.kwargs)
 
     @override_settings(FIREBASE_CREDENTIALS_JSON="")
     def test_falls_back_to_email_without_push(self):

@@ -632,7 +632,7 @@ class SpeakerSelfCreateView(LoginRequiredMixin, SpeakerAccessMixin, CreateView):
 
 class SpeakerClaimView(LoginRequiredMixin, SpeakerAccessMixin, View):
     """ "This is me": ask for a speaker's page to become your profile. Only a request: a person approves it
-    through the admin connector (``find_duplicate_speakers`` lists it, ``link_speaker_to_account`` settles it).
+    on the proposals page (``speaker_duplicates.propose_open_claims`` puts it there daily).
     """
 
     def get(self, request, slug):

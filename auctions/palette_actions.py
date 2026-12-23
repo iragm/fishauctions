@@ -5901,6 +5901,86 @@ def find_speakers(request, params: dict[str, Any]) -> dict[str, Any]:
     return {"found": True, "speakers": rows, "summary": summary + _showing(total, limit, offset)}
 
 
+def _speaker_tag_value(text: str) -> str | None:
+    """A tag as an agent names it: its value (``no_longer_speaking``) or its label, any case."""
+    from .models import SpeakerTag
+
+    wanted = " ".join(text.lower().replace("_", " ").replace("-", " ").split())
+    for value, label in SpeakerTag.TAG_CHOICES:
+        if wanted in (value.replace("_", " "), label.lower()):
+            return value
+    return None
+
+
+def tag_speaker(request, params: dict[str, Any]) -> dict[str, Any]:
+    """Put one of the user's own tags on a speaker, or take it off: the ``SpeakerTag`` row the page's tag
+    buttons toggle (``SpeakerTagView``), on the same pages, for anyone signed in. It sets rather than
+    toggles, so a repeated call can't undo itself. A name tags only on an exact match: anything looser
+    comes back as a question, because the directory's search also matches sound-alikes and bios.
+    """
+    from .filters import SpeakerFilter
+    from .models import Speaker, SpeakerTag
+    from .views.base import clubs_with_any_permission
+
+    user = request.user
+    nec_member = bool(user.is_superuser or clubs_with_any_permission(user).exists())
+    tag = _speaker_tag_value(_str(params, "tag"))
+    if not tag:
+        labels = ", ".join(f"{value} ({label})" for value, label in SpeakerTag.TAG_CHOICES)
+        return _error(f"Which tag? One of: {labels}.")
+    if params.get("tagged") in (None, ""):
+        tagged = True
+    else:
+        tagged = _flag(params, "tagged")
+        if tagged is None:
+            return _error("tagged is true to add the tag or false to take it off.")
+    wanted = next((_str(params, key) for key in ("speaker", "url", "slug", "name") if _str(params, key)), "")
+    if not wanted:
+        return _error("Which speaker? Give the link to their page, or their name.")
+    # The pages SpeakerTagView tags (views.speakers.shows_comments), whoever is asking.
+    taggable = [Speaker.VISIBILITY_PUBLIC, Speaker.VISIBILITY_SIGNED_IN]
+    if nec_member:
+        taggable.append(Speaker.VISIBILITY_NEC)
+    speakers = Speaker.listed_for(user, nec_member).filter(visibility__in=taggable)
+    slug = wanted.rstrip("/").rsplit("/speakers/", 1)[-1].strip("/") if "/speakers/" in wanted else wanted
+    speaker = speakers.filter(slug=slug).first()
+    if speaker is None:
+        matches = list(SpeakerFilter({"query": wanted}, queryset=speakers, user=user).qs.order_by("name"))
+        exact = [m for m in matches if " ".join(m.display_name.lower().split()) == " ".join(wanted.lower().split())]
+        if len(exact) == 1:
+            speaker = exact[0]
+        elif not matches:
+            return _error("No speaker in the directory matches that. find_speakers searches it.")
+        else:
+            return _need(
+                "Which speaker? Call again with the link to their page.",
+                [{"label": untrusted_short(m.display_name), "speaker": m.get_absolute_url()} for m in exact or matches],
+            )
+    label = SpeakerTag.TAG_LABELS[tag]
+    name = untrusted_short(speaker.display_name)
+    if tagged:
+        changed = SpeakerTag.objects.get_or_create(speaker=speaker, user=user, tag=tag)[1]
+        summary = f'Tagged {name} "{label}".' if changed else f'{name} already has your "{label}" tag.'
+    else:
+        changed = SpeakerTag.objects.filter(speaker=speaker, user=user, tag=tag).delete()[0] > 0
+        summary = f'Took your "{label}" tag off {name}.' if changed else f'{name} didn\'t have your "{label}" tag.'
+    extra: dict[str, Any] = {}
+    if changed:
+        extra["undo"] = {
+            "action": "tag_speaker",
+            "params": {"speaker": speaker.get_absolute_url(), "tag": tag, "tagged": not tagged},
+            "describes": f"tagging {name}",
+        }
+    return _ok(
+        summary,
+        url=speaker.get_absolute_url(),
+        tag=tag,
+        tagged=tagged,
+        my_tags=sorted(speaker.tags_by_user(user)),
+        **extra,
+    )
+
+
 #: Characters of one FAQ answer sent.
 HELP_ANSWER_CHARS = 600
 
@@ -8878,6 +8958,10 @@ def club_site(request, params: dict[str, Any]) -> dict[str, Any]:
         "primary_color": site.primary_color,
         "accent_color": site.accent_color,
         "pages": pages,
+        "deleted_pages": [
+            {"title": page.title, "path": club_sites.page_url(page.path), "deleted": str(page.deleted_at.date())}
+            for page in club_sites.deleted_pages(site)[:LIST_LIMIT]
+        ],
         "posts": [
             {
                 "title": post.title,
@@ -9036,7 +9120,9 @@ def save_site_page(request, params: dict[str, Any]) -> dict[str, Any]:
 
 
 def remove_site_page(request, params: dict[str, Any]) -> dict[str, Any]:
-    """Delete one page of a club's website, with its history."""
+    """Delete one page of a club's website, restorable for ``club_sites.DELETED_PAGE_DAYS``."""
+    from . import club_sites
+
     club, site, problem = _club_site_or_problem(request, params)
     if problem:
         return problem
@@ -9045,21 +9131,47 @@ def remove_site_page(request, params: dict[str, Any]) -> dict[str, Any]:
     page, problem = _site_page_or_problem(site, _str(params, "page"))
     if problem:
         return problem
-    title = page.title
-    page.delete()
-    return _ok(f"Deleted {title} from {club.name}'s website.", club=club.name)
+    club_sites.delete_page(page)
+    return _ok(
+        f"Deleted {page.title} from {club.name}'s website. restore_site_page brings it back for "
+        f"{club_sites.DELETED_PAGE_DAYS} days.",
+        club=club.name,
+    )
+
+
+def _deleted_site_page(site, hint: str):
+    """A deleted page that can still be restored, by address or title, or None."""
+    from . import club_sites
+
+    hint = (hint or "").strip()
+    path, _ = club_sites.normalize_path(hint)
+    deleted = club_sites.deleted_pages(site)
+    return (deleted.filter(path=path).first() if hint in ("", "/") or path else None) or (
+        deleted.filter(title__iexact=hint).first() if hint else None
+    )
 
 
 def restore_site_page(request, params: dict[str, Any]) -> dict[str, Any]:
-    """Put a page back the way one of its saved versions had it."""
+    """Bring back a deleted page, or put a page back the way one of its saved versions had it."""
     from . import club_sites
 
     club, site, problem = _club_site_or_problem(request, params)
     if problem:
         return problem
     page, problem = _site_page_or_problem(site, _str(params, "page"))
+    note = ""
     if problem:
-        return problem
+        # Only a page that isn't on the site may be a deleted one; "which page?" is still the question.
+        deleted = _deleted_site_page(site, _str(params, "page")) if problem.get("error") else None
+        if deleted is None:
+            return problem
+        version = _int(params, "version")
+        if version and not deleted.revisions.filter(pk=version).exists():
+            return _error(f"{deleted.title} has no version {params.get('version')}; read_site_page lists them.")
+        note = club_sites.restore_page(deleted)
+        page = deleted
+        if not version:
+            return _ok(f"Restored {page.title} at /{page.path}. {note}".strip(), club=club.name)
     revision = page.revisions.filter(pk=_int(params, "version") or 0).first()
     if revision is None:
         return _error(f"{page.title} has no version {params.get('version')}; read_site_page lists them.")
@@ -9261,7 +9373,7 @@ def remove_site_menu_link(request, params: dict[str, Any]) -> dict[str, Any]:
 
 
 def import_club_site(request, params: dict[str, Any]) -> dict[str, Any]:
-    """Queue bringing the club's old WordPress site over (``auctions/site_import.py``)."""
+    """Queue bringing the club's old website over (``auctions/site_import.py``)."""
     from . import site_import
 
     club, site, problem = _club_site_or_problem(request, params, club_editors_only=True)
@@ -9608,23 +9720,27 @@ def read_site_form_answers(request, params: dict[str, Any]) -> dict[str, Any]:
         return problem
     answers = site_form.submissions.select_related("invoice")
     total = answers.count()
+    event = site_form.kind == SiteForm.KIND_EVENT
     rows = [
         {
             "sent": user_time(request.user, answer.created_on),
             "name": answer.name,
             "email": answer.email,
             "answers": answer.answers,
+            **({"people": answer.people} if event else {}),
             "payment": site_forms.paid_label(answer) or None,
         }
         for answer in answers[:LIST_LIMIT]
     ]
+    people = site_forms.people_signed_up(site_form) if event else None
     return {
         "found": True,
         "club": club.name,
         "form": site_form.title,
         "total": total,
+        **({"people": people} if event else {}),
         "answers": rows,
-        "summary": f"{total} answer(s) to {site_form.title}.",
+        "summary": f"{total} answer(s) to {site_form.title}" + (f", for {people} people." if event else "."),
         "followups": [
             {
                 "label": "All answers",
@@ -14944,7 +15060,7 @@ register(
 register(
     Action(
         name="remove_site_page",
-        description="Delete one page of a club's website, and its saved versions. It can't be undone.",
+        description="Delete one page of a club's website. restore_site_page brings it back for 30 days.",
         params={"page": _SITE_PAGE, "club": _SITE_CLUB},
         danger=DANGER_CONFIRM,
         destructive=True,
@@ -14958,10 +15074,13 @@ register(
 register(
     Action(
         name="restore_site_page",
-        description="Put a website page back the way one of its saved versions had it. read_site_page lists them.",
+        description=(
+            "Bring back a website page deleted in the last 30 days, or put a page back the way one of its "
+            "saved versions had it. read_site_page lists the versions; club_site lists deleted pages."
+        ),
         params={
             "page": _SITE_PAGE,
-            "version": "integer, required. A version number from read_site_page.",
+            "version": "integer, optional for a deleted page. A version number from read_site_page.",
             "club": _SITE_CLUB,
         },
         danger=DANGER_CONFIRM,
@@ -15106,8 +15225,9 @@ register(
     Action(
         name="import_club_site",
         description=(
-            "Bring a club's old WordPress website over to its website here: pages at the same addresses, "
-            "posts, WPForms forms, the menu, and the pictures and PDFs they use. Pages already at those "
+            "Bring a club's old website over to its website here: pages at the same addresses, the menu, and "
+            "the pictures and PDFs they use; from WordPress also posts and WPForms forms. Wix, GoDaddy and "
+            "Squarespace pages whose words are drawn in the browser come out empty and are listed. Pages already at those "
             "addresses are replaced, keeping their earlier versions; posts already here are left as they are. "
             "It runs for a few minutes; club_site shows how it went."
         ),
@@ -15116,7 +15236,7 @@ register(
         destructive=True,
         resolver=import_club_site,
         confirm_template="Import a website",
-        examples=["copy our old wordpress site over"],
+        examples=["copy our old wordpress site over", "import our wix site"],
         needs=NEEDS_CLUB_ADMIN,
     )
 )
@@ -15229,7 +15349,7 @@ register(
             "after_sending": "string, optional. What the visitor sees once it's sent.",
             "email_answers_to": "string, optional. Comma-separated addresses; blank for the club's contact address.",
             "event": "string, optional. For an event sign-up: the club event, by title.",
-            "price": "integer, optional. For an event sign-up: whole dollars, paid by PayPal or Square.",
+            "price": "integer, optional. For an event sign-up: whole dollars per person, paid by PayPal or Square.",
             "places": "integer, optional. For an event sign-up: how many can sign up.",
             "open": "boolean, optional, default true. False stops it taking answers.",
             "questions": (
@@ -16794,6 +16914,31 @@ register(
 
 register(
     Action(
+        name="tag_speaker",
+        description=(
+            "Put one of the user's own tags on a speaker in the directory, or take it off: 'engaging "
+            "presenter', 'would book again', 'presents remotely', 'no longer speaking' and the rest. Anyone "
+            "signed in. Everyone signed in sees how many people gave each tag."
+        ),
+        params={
+            "speaker": "string, required. The link to their page from find_speakers, or their name.",
+            "tag": (
+                "string, required. One of engaging, visuals, funny, beginners, technical, workshop, "
+                "big_crowd, book_again, remote, travels, brings_items, no_longer_speaking, or its label."
+            ),
+            "tagged": "boolean, optional, default true. False takes the user's tag off.",
+        },
+        danger=DANGER_CONFIRM,
+        idempotent=True,
+        resolver=tag_speaker,
+        aliases={"name", "url", "slug"},
+        confirm_template="Tag a speaker",
+        examples=["tag them no longer speaking", "say I'd book her again"],
+    )
+)
+
+register(
+    Action(
         name="search_help",
         description=(
             "Search this site's own help guides and FAQ for how something works, or read the "
@@ -18285,6 +18430,11 @@ MCP_ONLY_SKILLS: dict[str, str] = {
     # Output meant for an agent, too long for the palette.
     "read_source": _AGENT_OUTPUT,
     "club_api": _AGENT_OUTPUT,
+    "tag_speaker": (
+        "Tagging is a toggle on a speaker's page, and the tag list is on screen while you pick. "
+        "Saying which of twelve tags you meant is slower than clicking it; an agent going through "
+        "a list of speakers has no page to click."
+    ),
     # The library. /library/ is the people's way in: it writes its own answer over the same passages.
     "search_documents": _AGENT_OUTPUT,
     "read_document": _AGENT_OUTPUT,
@@ -18456,6 +18606,7 @@ SKILLS: dict[str, str] = {
     # The upload form, with an agent's transcription as the file.
     # Bug reports and feature requests: the form is the same row request_feature writes.
     "FeatureRequestsView": "request_feature",
+    "SpeakerTagView": "tag_speaker",
     "LibraryAddView": "add_document",
     "DocumentEditView": "update_document",
     "DocumentDeleteView": "delete_document",
@@ -18501,6 +18652,7 @@ SKILLS: dict[str, str] = {
     "ClubSiteThemeView": "set_club_site",
     "ClubSitePageView": "save_site_page",
     "ClubSitePageHistoryView": "restore_site_page",
+    "ClubSitePagesView": "restore_site_page",
     "ClubSitePostView": "save_site_post",
     "ClubSiteOfficerView": "save_site_officer",
     "ClubSiteMenuLinkView": "save_site_menu_link",
@@ -18788,10 +18940,6 @@ NOT_A_SKILL: dict[str, str] = {
         "that page's bio and photo; it is a request a site admin checks, and changes nothing by itself."
     ),
     "SpeakerDeleteView": _DESTRUCTIVE,
-    "SpeakerTagView": (
-        "Tagging is a toggle on a speaker's page, and the tag list is on screen while you pick. "
-        "Saying which of fourteen tags you meant is slower than clicking it."
-    ),
     "SpeakerCommentView": (
         "The comment is a paragraph about how a talk went. Dictating one into a command box is "
         "worse than typing it into the box on the speaker's page, which the palette can reach."

@@ -2,12 +2,12 @@
 {% load static %}
 {% block title %}Import a website &mdash; {{ club.name }}{% endblock %}
 {% block content %}
-<h4>Import your WordPress site</h4>
-<p class="text-muted">This brings over your pages, news posts, forms, menu and pictures. It isn't an exact copy: anything custom-built can't come across, so look through every page afterwards.</p>
+<h4>Import your old website</h4>
+<p class="text-muted">This brings over your pages, menu and pictures, and from WordPress your news posts and forms too. It isn't an exact copy: anything custom-built can't come across, so look through every page afterwards.</p>
 <form method="post" class="card mb-3" data-confirm="Pages at the same addresses are replaced; their earlier versions are kept." data-confirm-title="Import this website?" data-confirm-ok="Import">
   <div class="card-body">
     {% csrf_token %}
-    <label for="import-source" class="form-label">Your WordPress site's address</label>
+    <label for="import-source" class="form-label">Your old site's address</label>
     <div class="input-group">
       <input type="text" name="source" id="import-source" class="form-control" placeholder="example.org" value="{{ source }}" required>
       <button type="submit" class="btn btn-success text-dark">Import</button>

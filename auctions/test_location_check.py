@@ -94,7 +94,7 @@ class LocationCheckTests(StandardTestCase):
         for part in (email.html_message, email.message):
             self.assertNotIn("{{", part)
             self.assertNotIn("{%", part)
-            self.assertIn("miles away", part)
+            self.assertIn("coming a long way", part)
 
     def test_wrong_location_email_says_how_far(self):
         mail.send(

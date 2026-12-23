@@ -54,6 +54,17 @@ class PickupLocationTests(StandardTestCase):
         response = self.client.get(url)
         assert response.status_code == 200
 
+    def test_in_person_location_edit_page_script_survives_hidden_choices(self):
+        """In-person auctions hide the mail choice, so the page's script must not dereference its missing radio."""
+        self.client.login(username=self.user.username, password="testpassword")
+        response = self.client.get(reverse("edit_pickup", kwargs={"pk": self.in_person_location.pk}))
+        self.assertEqual(response.status_code, 200)
+        html = response.content.decode()
+        self.assertNotIn('id="id_mail_or_not_1"', html)
+        self.assertNotIn("getElementById('id_mail_or_not_1')", html)
+        self.assertNotIn("getElementById('id_users_must_coordinate_pickup')", html)
+        self.assertIn("$('#id_mail_or_not_1').is(':checked')", html)
+
 
 class AuctionStatsViewTests(StandardTestCase):
     """Test auction stats view with different user types"""

@@ -244,6 +244,18 @@ class DeadEndTests(Helpers):
         self.assertEqual(paths, {"«/None»", "«/users/*/»"})
         self.assertEqual(result["login_from_page"][0]["was_on"], "(this site) /lots/<n>/*/")
 
+    def test_signing_in_by_code_is_not_a_login_bounce(self):
+        # Resending the code, a wrong code, a reload, and "Other ways to sign in" are steps of signing
+        # in, not pages that sent somebody to log in (feature request #117).
+        own = admin_reports._own_host()
+        self.view("/login/code/confirm/", session="a", referrer=f"{own}/login/code/confirm/")
+        self.view("/login/code/confirm/", session="b", referrer=f"{own}/login/")
+        self.view("/login/", session="c", referrer=f"{own}/login/code/confirm/")
+        self.view("/login/", session="e", referrer=f"{own}/login/code/link/sometoken/")
+        self.view("/login/?next=/selling/", session="d", referrer=f"{own}/selling/")
+        result = self.run_report("dead_ends")
+        self.assertEqual([row["was_on"] for row in result["login_from_page"]], ["(this site) /selling/"])
+
     def test_help_misses_group_and_recheck(self):
         for user in (self.user, self.admin_user):
             MCPCall.objects.create(

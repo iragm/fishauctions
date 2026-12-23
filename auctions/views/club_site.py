@@ -34,6 +34,7 @@ from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import Resolver404, resolve, reverse
 from django.utils import timezone
 from django.utils.http import url_has_allowed_host_and_scheme
+from django.utils.text import slugify
 from django.views import View
 
 from auctions import club_discord, club_domains, club_events, club_mail, club_sites, site_forms, site_import
@@ -156,7 +157,7 @@ def club_site_page(request, path=""):
     if page.members_only and not (can_edit or club_sites.is_member(site.club, request.user)):
         if not request.user.is_authenticated:
             return redirect(f"{reverse('account_login')}?{urlencode({'next': request.get_full_path()})}")
-        raise Http404
+        return _members_only(request, site)
     canonical = club_sites.page_url(page.path)
     if request.path != canonical:
         query = request.META.get("QUERY_STRING")
@@ -303,7 +304,7 @@ def _post(request, site, post):
     if post.members_only and not (can_edit or club_sites.is_member(site.club, request.user)):
         if not request.user.is_authenticated:
             return redirect(f"{reverse('account_login')}?{urlencode({'next': request.get_full_path()})}")
-        raise Http404
+        return _members_only(request, site)
     canonical = club_sites.post_url(post)
     if request.path != canonical:
         return HttpResponseRedirect(canonical)
@@ -352,6 +353,12 @@ def _event(request, site, event, events_page):
     return _counted(request, site, canonical, render(request, "auctions/club_site/event.html", context))
 
 
+def _members_only(request, site):
+    """A signed-in visitor who isn't a member, or whose membership lapsed: where to sort that out, not a 404."""
+    context = {**_chrome(request, site, False), "analytics_id": ""}
+    return render(request, "auctions/club_site/members_only.html", context, status=403)
+
+
 def _may_see(request, site, page) -> bool:
     if club_sites.can_edit(request.user, site.club):
         return True
@@ -364,11 +371,15 @@ def club_site_confirm(request, token):
     done = False
     if request.method == "POST":
         submission = site_forms.confirm(token)
-        if submission is None or submission.form.site_id != site.pk:
+        if submission is not None and submission.form.site_id != site.pk:
             raise Http404
-        done = True
+        # An old or mangled link: say so, rather than a page that isn't there.
+        expired = submission is None
+        done = not expired
+    else:
+        expired = False
     # No analytics here: the address holds the token.
-    context = {**_chrome(request, site, False), "done": done, "analytics_id": ""}
+    context = {**_chrome(request, site, False), "done": done, "expired": expired, "analytics_id": ""}
     return render(request, "auctions/club_site/confirm.html", context)
 
 
@@ -426,10 +437,19 @@ def club_site_sitemap(request):
 
 def club_site_sso_start(request):
     """``/a/login/`` on a club host: sign in on this site, which hands back a one-time code."""
-    _club_site_or_404(request)
+    site = _club_site_or_404(request)
     host = club_sites.host_of(request)
     if not club_sites.signs_in_here(host):
-        raise Http404
+        # A club domain whose DNS doesn't (or no longer) point only here: sign in on the club's own
+        # address with us instead, which always can, rather than a page that isn't there.
+        if request.GET.get("silent") == "1":
+            # Only the quiet check: the visitor stays on the club's domain, still signed out.
+            return HttpResponseRedirect(safe_next_url(request, "/"))
+        fallback = f"{site.subdomain}.{club_sites.site_domain()}"
+        if fallback == host or not club_sites.signs_in_here(fallback):
+            raise Http404
+        scheme = "http" if settings.DEBUG else "https"
+        return HttpResponseRedirect(f"{scheme}://{fallback}{request.get_full_path()}")
     next_url = safe_next_url(request, "/")
     if request.user.is_authenticated:
         return HttpResponseRedirect(next_url)
@@ -478,18 +498,28 @@ def club_site_sso_callback(request):
         if pending.get("silent"):
             # Two tabs checked at once and this one's turn was taken: show a page, not an error.
             return HttpResponseRedirect(next_url)
-        return HttpResponseBadRequest("That sign-in link has expired. Try signing in again.")
+        return _sign_in_again(request, next_url)
     user = club_sites.redeem_code(
         request.GET.get("code", ""), club_sites.host_of(request), request.GET.get("state", "")
     )
     if user is None:
         if pending.get("silent"):
             return HttpResponseRedirect(next_url)
-        return HttpResponseBadRequest("That sign-in link has expired. Try signing in again.")
+        return _sign_in_again(request, next_url)
     login(request, user, backend="django.contrib.auth.backends.ModelBackend")
     response = HttpResponseRedirect(next_url)
     response.delete_cookie(_SIGNED_OUT_COOKIE)
     return response
+
+
+def _sign_in_again(request, next_url):
+    """A used, stale or other tab's sign-in coming back: start it over (one click), not an error page.
+
+    With no session cookie at all the browser isn't keeping one here, and starting over would only loop.
+    """
+    if not request.COOKIES.get(settings.SESSION_COOKIE_NAME):
+        return HttpResponseBadRequest("Turn on cookies for this site to sign in.")
+    return HttpResponseRedirect(f"{reverse('account_login')}?{urlencode({'next': next_url})}")
 
 
 def club_site_authorize(request):
@@ -601,14 +631,26 @@ class ClubSiteThemeView(_SiteEditorMixin, View):
 
 
 class ClubSitePagesView(_SiteEditorMixin, View):
-    """Every page of the website, each opening on the website ready to edit."""
+    """Every page of the website, each opening on the website ready to edit, and the deleted ones, which
+    POST restores."""
 
     def get(self, request, slug):
         site_url = club_sites.site_url(self.site).rstrip("/")
         pages = list(self.site.pages.all())
         for page in pages:
             page.edit_url = f"{site_url}{club_sites.page_url(page.path)}?edit=1"
-        return render(request, "auctions/club_site/pages.html", self._context(pages=pages))
+        context = self._context(pages=pages, deleted_pages=club_sites.deleted_pages(self.site))
+        return render(request, "auctions/club_site/pages.html", context)
+
+    def post(self, request, slug):
+        pk = request.POST.get("restore") or ""
+        if not pk.isdecimal():
+            raise Http404
+        page = get_object_or_404(club_sites.deleted_pages(self.site), pk=int(pk))
+        note = club_sites.restore_page(page)
+        _history(self.club, request.user, f"Restored the website page {page.title}")
+        messages.success(request, f"Restored {page.title}. {note}".strip())
+        return redirect("club_site_pages", slug=self.club.slug)
 
 
 class ClubSitePostsView(_SiteEditorMixin, View):
@@ -655,6 +697,11 @@ class ClubSitePageView(_SiteEditorMixin, View):
         initial = {}
         if page is None and request.GET.get("kind") == "home":
             initial = {"title": "Home", "path": ""}
+        elif page is None and (request.GET.get("form") or "").isdecimal():
+            # "Put it on a new page", from a form that isn't on one yet.
+            site_form = SiteForm.objects.filter(site=self.site, pk=int(request.GET["form"])).first()
+            if site_form is not None:
+                initial = {"title": site_form.title, "path": slugify(site_form.title), "form": site_form}
         elif page is None and request.GET.get("kind") in dict(SitePage.KIND_CHOICES):
             initial = {"kind": request.GET["kind"], "title": dict(SitePage.KIND_CHOICES)[request.GET["kind"]]}
             if initial["kind"] == SitePage.KIND_PAGE:
@@ -665,7 +712,7 @@ class ClubSitePageView(_SiteEditorMixin, View):
     def post(self, request, slug, pk=None):
         page = self._page(pk)
         if page and request.POST.get("action") == "delete":
-            page.delete()
+            club_sites.delete_page(page)
             _history(self.club, request.user, f"Deleted the website page {page.title}")
             messages.success(request, f"Deleted {page.title}.")
             return redirect("club_site_pages", slug=self.club.slug)
@@ -931,7 +978,10 @@ class ClubSiteDialogView(_SiteEditorMixin, View):
     def post(self, request, slug, what, pk=None):
         item = self._item(what, pk)
         if item is not None and request.POST.get("action") == "delete":
-            item.delete()
+            if what == "page":
+                club_sites.delete_page(item)
+            else:
+                item.delete()
             _history(self.club, request.user, f"Deleted a website {self.nouns[what]}: {_label(item)}")
             return JsonResponse({"saved": True, "go": "/" if what == "page" else ""})
         form = self._form(what, item, request.POST, request.FILES)
@@ -1050,7 +1100,12 @@ class ClubSiteFormView(_SiteEditorMixin, View):
         # What a visitor sees, as saved, so the questions can be checked without leaving the editor.
         preview = site_forms.build(item) if item else None
         context = self._context(
-            form=form, questions=questions, item=item, preview=preview, honeypot=site_forms.HONEYPOT
+            form=form,
+            questions=questions,
+            item=item,
+            preview=preview,
+            honeypot=site_forms.HONEYPOT,
+            warnings=site_forms.warnings(item) if item else [],
         )
         return render(request, "auctions/club_site/form_form.html", context)
 
@@ -1092,7 +1147,13 @@ class ClubSiteFormAnswersView(_SiteEditorMixin, View):
         if request.GET.get("download"):
             return self._csv(site_form, answers)
         rows = [(answer, site_forms.paid_label(answer)) for answer in answers[: self.shown]]
-        context = self._context(site_form=site_form, rows=rows, total=answers.count(), keep_days=site_forms.KEEP_DAYS)
+        context = self._context(
+            site_form=site_form,
+            rows=rows,
+            total=answers.count(),
+            people=site_forms.people_signed_up(site_form) if site_form.kind == SiteForm.KIND_EVENT else None,
+            keep_days=site_forms.KEEP_DAYS,
+        )
         return render(request, "auctions/club_site/form_answers.html", context)
 
     def post(self, request, slug, pk):
@@ -1122,11 +1183,19 @@ class ClubSiteFormAnswersView(_SiteEditorMixin, View):
         response = HttpResponse(content_type="text/csv")
         response["Content-Disposition"] = f'attachment; filename="form-{site_form.pk}.csv"'
         writer = csv.writer(response)
-        header = ["Sent", "Name", "Email", *(label for label, _nth in columns), "Payment"]
+        event = site_form.kind == SiteForm.KIND_EVENT
+        header = [
+            "Sent",
+            "Name",
+            "Email",
+            *(["People"] if event else []),
+            *(label for label, _nth in columns),
+            "Payment",
+        ]
         writer.writerow([csv_cell(cell) for cell in header])
         for answer in answers:
             values = dict(keyed(answer.answers))
-            cells = [answer.created_on.isoformat(), answer.name, answer.email]
+            cells = [answer.created_on.isoformat(), answer.name, answer.email, *([answer.people] if event else [])]
             cells += [values.get(column, "") for column in columns]
             cells.append(site_forms.paid_label(answer))
             writer.writerow([csv_cell(cell) for cell in cells])
@@ -1134,7 +1203,7 @@ class ClubSiteFormAnswersView(_SiteEditorMixin, View):
 
 
 class ClubSiteImportView(_SiteEditorMixin, View):
-    """Bring the club's old WordPress site over, and how the last import went."""
+    """Bring the club's old website over, and how the last import went."""
 
     club_editors_only = True
 
@@ -1318,6 +1387,7 @@ class ClubSiteFormsView(_SiteEditorMixin, View):
                     "form": site_form,
                     "pages": [(page.title, club_sites.page_url(page.path)) for page in site_form.pages.all()],
                     "answers": site_form.submissions.count(),
+                    "warnings": site_forms.warnings(site_form),
                 }
             )
         context = self._context(
