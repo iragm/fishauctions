@@ -241,7 +241,7 @@ this only quotes its opening sentence.
 - **`model_caching.py`** (79 lines)
   ``@cached_property`` on a model, and the invalidation that makes it safe.
   `InvalidatesRelatedCache`, `CachedPropertiesMixin`
-- **`models.py`** (16777 lines)
+- **`models.py`** (16785 lines)
   The database: 80 models, mostly in one file because 29 of them form a single dependency cycle
 - **`moderation_admin.py`** (175 lines)
   The Django admin for the moderation queue: reports, copyright notices, strikes, and library documents.
@@ -330,7 +330,7 @@ this only quotes its opening sentence.
 - **`speaker_topics.py`** (200 lines)
   The speaker directory's fixed topic vocabulary.
   `canonical_topic_name`, `topic_needs_review`, `ensure_speaker_topics`
-- **`species_admin.py`** (994 lines)
+- **`species_admin.py`** (998 lines)
   The species list's upkeep: every superuser decision about it, written once.
 - **`species_categories.py`** (421 lines)
   Turn a species' taxonomy into one of the site's :class:`~auctions.models.Category` rows.
@@ -345,9 +345,9 @@ this only quotes its opening sentence.
 - **`species_stats.py`** (322 lines)
   What the site's own sales say about one species, for its public page (``/species/<pk>/``).
   `public_lots`, `lots_for`, `price_guide`, `trend`, `popularity_rank`, `representative_photo`, `species_stats`, `varieties_with_lots`
-- **`species_synonyms.py`** (158 lines)
+- **`species_synonyms.py`** (207 lines)
   Scientific names a species used to have: recording them, and reading them back.
-  `record`, `follow_rename`, `newer_names`, `current_name`, `synonym_rows`, `import_fishbase_synonyms`, `renamed_duplicates`, `current_species`
+  `record`, `follow_rename`, `newer_names`, `current_name`, `synonym_rows`, `import_fishbase_synonyms`, `renamed_duplicates`, `keep_apart`, `current_species`
 - **`square_offsite.py`** (338 lines)
   Square payments taken in a connected account without this site: a club's own Payment Link or register.
   `square_time`, `order_source`, `record_payment`, `purge`, `record_refund`, `next_dues_payment`, `resolve_dues_payment`, `invoice_payment_hint`
@@ -866,7 +866,7 @@ this only quotes its opening sentence.
 - **`test_species_search.py`** (188 lines)
   Lot searches that know species by every name, and the lot form's one-click add of a missing species.
   `LotSearchBySpeciesTests`, `SpeciesQuickCreateTests`
-- **`test_species_synonyms.py`** (442 lines)
+- **`test_species_synonyms.py`** (485 lines)
   Old scientific names: the FishBase import, matching by them, the "formerly" window and the duplicate read.
   `SynonymImportTests`, `RenameInPlaceTests`, `UnattendedImportTests`, `MatchingByOldNameTests`, `FormerlyDisplayTests`, `RenamedDuplicatesReadTests`
 - **`test_square.py`** (1311 lines)
@@ -1061,7 +1061,7 @@ The library: documents people upload, read into text, and searched from ``/libra
 - **`import_clubs.py`** (63 lines)
   Import a curated CSV of aquarium clubs.  See auctions/club_import.py for why this is a CSV.
   `Command`
-- **`import_fishbase.py`** (631 lines)
+- **`import_fishbase.py`** (635 lines)
   Load the species picklist from a pinned FishBase snapshot, plus the curated aquarium list.
   `loaded_snapshot`, `Command`
 - **`import_nec_speakers.py`** (415 lines)

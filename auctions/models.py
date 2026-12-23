@@ -4254,6 +4254,9 @@ class Species(models.Model):
                 synonym.save()
                 carried.add(synonym.name_normalized)
         lost_name = normalize_species_name(duplicate.scientific_name)
+        if lost_name and not duplicate.variety:
+            # Kept apart from the row now merged in: the two were the same fish after all.
+            self.synonyms.filter(name_normalized=lost_name, kept_apart=True).update(kept_apart=False)
         if (
             lost_name
             and not duplicate.variety
@@ -4530,6 +4533,11 @@ class SpeciesSynonym(models.Model):
     renamed_on.help_text = (
         "When the site found the rename.  The old name is shown as 'formerly' for FORMERLY_SHOWN_YEARS "
         "after this; blank means never shown."
+    )
+    kept_apart = models.BooleanField(default=False)
+    kept_apart.help_text = (
+        "An admin said the live species carrying this name is a different fish: the name never answers with "
+        "this species, and the pair leaves the renamed list.  Imports keep it."
     )
     created = models.DateTimeField(auto_now_add=True)
 

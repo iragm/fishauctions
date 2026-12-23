@@ -12,7 +12,8 @@ on the list under a name science has since made a synonym of another row.
 
 from __future__ import annotations
 
-from django.db.models import Count, Exists, OuterRef
+from django.db import transaction
+from django.db.models import Count, Exists, OuterRef, Q
 from django.utils import timezone
 
 from .models import Species, SpeciesSearchCache, SpeciesSynonym, normalize_species_name
@@ -66,7 +67,10 @@ def newer_names(name):
     """The scientific names of the nominal species *name* is an old name of."""
     return list(
         SpeciesSynonym.objects.filter(
-            name_normalized=normalize_species_name(name), species__variety="", species__is_hybrid=False
+            name_normalized=normalize_species_name(name),
+            species__variety="",
+            species__is_hybrid=False,
+            kept_apart=False,
         )
         .order_by("species_id")
         .values_list("species__scientific_name", flat=True)
@@ -106,14 +110,36 @@ def synonym_rows(table_rows):
     return out
 
 
-def import_fishbase_synonyms(rows, source="fishbase", today=None):
+def import_fishbase_synonyms(rows, source="fishbase", today=None, accepted=None):
     """Store the ``(speccode, name)`` pairs from :func:`synonym_rows` against the species they name.
 
     A name some other nominal species row currently carries is a rename the site just found out about, so
     it gets ``renamed_on=today`` and the live row stays put for an admin to merge (see
     :func:`renamed_duplicates`). Re-runs touch nothing already stored. Returns ``(added, renamed)``.
+
+    *accepted* is ``{normalized name: speccode}`` of every valid species in the same snapshot. FishBase
+    lists a homonym (the same binomial by another author, e.g. Lamprologus ocellatus) as a synonym of one
+    species while it is still the valid name of another; such a name is not an old name, so it is skipped
+    here, and a FishBase old name stored by an earlier run that the snapshot now names a valid species by is
+    removed.
     """
     today = today or timezone.localdate()
+    accepted = accepted or {}
+    if accepted:
+        rows = [(code, name) for code, name in rows if accepted.get(normalize_species_name(name), code) == code]
+        stored = SpeciesSynonym.objects.filter(source="fishbase", species__source=source).values_list(
+            "pk", "name_normalized", "species_id", "species__speccode"
+        )
+        stale = [(pk, name, species) for pk, name, species, code in stored if accepted.get(name, code) != code]
+        if stale:
+            with transaction.atomic():
+                # Answers reached through the homonym go too (a strain matches by its parent's old names), so
+                # those lot names are looked up again.
+                for _pk, name, species in stale:
+                    SpeciesSearchCache.objects.filter(
+                        Q(species_id=species) | Q(species__parent_id=species), search_text__contains=name
+                    ).delete()
+                SpeciesSynonym.objects.filter(pk__in=[pk for pk, _name, _species in stale]).delete()
     by_code = {species.speccode: species for species in Species.objects.filter(source=source, speccode__isnull=False)}
     live = {}
     for pk, name in Species.objects.filter(variety="", is_hybrid=False).values_list("pk", "scientific_name"):
@@ -134,10 +160,11 @@ def import_fishbase_synonyms(rows, source="fishbase", today=None):
 def renamed_duplicates():
     """Live nominal species whose own scientific name is an old name of a different species, as a queryset
     annotated with ``lots``; pair each with :func:`current_species`. Candidates for ``merge_species``.
+    Not a pair an admin kept apart (``kept_apart``, set by :func:`keep_apart`).
     """
-    old_name = SpeciesSynonym.objects.filter(name=OuterRef("scientific_name"), species__variety="").exclude(
-        species=OuterRef("pk")
-    )
+    old_name = SpeciesSynonym.objects.filter(
+        name=OuterRef("scientific_name"), species__variety="", kept_apart=False
+    ).exclude(species=OuterRef("pk"))
     return (
         Species.objects.filter(variety="", is_hybrid=False)
         .exclude(scientific_name="")
@@ -147,10 +174,32 @@ def renamed_duplicates():
     )
 
 
+def keep_apart(species):
+    """An admin's "a different fish" on a row of the renamed section: *species* carries a name that is an
+    old name of another species. That old name stops answering with the other species (and remembered
+    answers reached through it are forgotten), and the pair leaves :func:`renamed_duplicates`; "formerly"
+    is untouched. Merging the two later clears it. Returns the other species."""
+    if species.variety or species.is_hybrid or not species.scientific_name:
+        return []
+    rows = list(
+        SpeciesSynonym.objects.filter(name=species.scientific_name, species__variety="", kept_apart=False)
+        .exclude(species=species)
+        .select_related("species")
+    )
+    with transaction.atomic():
+        for row in rows:
+            SpeciesSearchCache.objects.filter(
+                Q(species_id=row.species_id) | Q(species__parent_id=row.species_id),
+                search_text__contains=row.name_normalized,
+            ).delete()
+        SpeciesSynonym.objects.filter(pk__in=[row.pk for row in rows]).update(kept_apart=True)
+    return [row.species for row in rows]
+
+
 def current_species(species):
     """The ``(species, synonym)`` pairs saying what *species*' name is now called, newest rename first."""
     rows = (
-        SpeciesSynonym.objects.filter(name=species.scientific_name, species__variety="")
+        SpeciesSynonym.objects.filter(name=species.scientific_name, species__variety="", kept_apart=False)
         .exclude(species=species)
         .select_related("species")
         .order_by("-renamed_on", "pk")

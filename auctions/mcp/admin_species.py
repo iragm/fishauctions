@@ -921,8 +921,8 @@ APPROVAL_ONLY: list[Action] = [
     ),
     Action(
         name="dismiss_species_duplicate",
-        description="Say two species flagged as duplicates are different; clears the flag on both.",
-        params={"species": "integer, required. Either species number of the pair."},
+        description="Say two species flagged as duplicates are different, or that a renamed row is its own fish.",
+        params={"species": "integer, required. Either species number of the pair, or a renamed row's species_id."},
         danger=DANGER_CONFIRM,
         idempotent=True,
         confirm_template="Not a duplicate",
