@@ -15,7 +15,7 @@ from __future__ import annotations
 from django.db.models import Count, Exists, OuterRef
 from django.utils import timezone
 
-from .models import Species, SpeciesSynonym, normalize_species_name
+from .models import Species, SpeciesSearchCache, SpeciesSynonym, normalize_species_name
 
 #: FishBase's ``Status`` for a name that is a synonym of a valid species. "misapplied name" and
 #: "ambiguous synonym" are deliberately not here: they don't say which species a name now belongs to.
@@ -39,6 +39,49 @@ def record(species, name, source, *, renamed_on=None):
     if row:
         return row, False
     return SpeciesSynonym.objects.create(species=species, name=name[:255], source=source, renamed_on=renamed_on), True
+
+
+def follow_rename(species, old_name, source):
+    """After *species* was renamed in place from *old_name*: keep the old name, move its strains to the new
+    genus and epithet (keeping theirs too), and forget remembered answers that put the new name anywhere
+    else, so lots typed with it are looked up again. Returns how many strains moved."""
+    record(species, old_name, source, renamed_on=timezone.localdate())
+    SpeciesSynonym.objects.filter(
+        species=species, name_normalized=normalize_species_name(species.scientific_name)
+    ).delete()
+    moved = 0
+    for strain in species.varieties.all():
+        if (strain.genus, strain.species) == (species.genus, species.species):
+            continue
+        strain.genus, strain.species = species.genus, species.species
+        strain.save()
+        moved += 1  # its parent's old name is what it shows and matches by
+    SpeciesSearchCache.objects.exclude(species=species).filter(
+        search_text=normalize_species_name(species.scientific_name)
+    ).delete()
+    return moved
+
+
+def newer_names(name):
+    """The scientific names of the nominal species *name* is an old name of."""
+    return list(
+        SpeciesSynonym.objects.filter(
+            name_normalized=normalize_species_name(name), species__variety="", species__is_hybrid=False
+        )
+        .order_by("species_id")
+        .values_list("species__scientific_name", flat=True)
+        .distinct()
+    )
+
+
+def current_name(name):
+    """The scientific name a nominal species carries now for *name*: *name* itself while a species is
+    called that, else the one species it is an old name of, else *name*. How the curated CSV keeps finding
+    its rows after FishBase renames a fish."""
+    if Species.objects.filter(scientific_name__iexact=name, variety="").exists():
+        return name
+    newer = newer_names(name)
+    return newer[0] if len(newer) == 1 else name
 
 
 def synonym_rows(table_rows):
@@ -92,7 +135,9 @@ def renamed_duplicates():
     """Live nominal species whose own scientific name is an old name of a different species, as a queryset
     annotated with ``lots``; pair each with :func:`current_species`. Candidates for ``merge_species``.
     """
-    old_name = SpeciesSynonym.objects.filter(name=OuterRef("scientific_name")).exclude(species=OuterRef("pk"))
+    old_name = SpeciesSynonym.objects.filter(name=OuterRef("scientific_name"), species__variety="").exclude(
+        species=OuterRef("pk")
+    )
     return (
         Species.objects.filter(variety="", is_hybrid=False)
         .exclude(scientific_name="")
@@ -105,7 +150,7 @@ def renamed_duplicates():
 def current_species(species):
     """The ``(species, synonym)`` pairs saying what *species*' name is now called, newest rename first."""
     rows = (
-        SpeciesSynonym.objects.filter(name=species.scientific_name)
+        SpeciesSynonym.objects.filter(name=species.scientific_name, species__variety="")
         .exclude(species=species)
         .select_related("species")
         .order_by("-renamed_on", "pk")

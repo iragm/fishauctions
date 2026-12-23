@@ -28,10 +28,13 @@ categories can flip a lot between BAP tracks while an existing ``BapAward`` refl
 ``set_category`` opts back in for Uncategorized lots with no award.
 """
 
+import hashlib
 import logging
 import re
 from collections import defaultdict
 
+from django.core.cache import cache
+from django.db import connection
 from django.db.models import Count, Exists, Max, OuterRef, Q
 from django.utils import timezone
 
@@ -44,6 +47,7 @@ from auctions.models import (
     Species,
     SpeciesCommonName,
     SpeciesFlag,
+    SpeciesNameRejection,
     SpeciesNameVote,
     SpeciesSearchCache,
     SpeciesSynonym,
@@ -271,14 +275,58 @@ def guesses(lot_name, count=2):
     return [species for species in found if species.pk not in vetoed][:count]
 
 
-def needs_a_person(limit=GAP_LIMIT):
+#: How long a name's guesses are kept for paging through the queue. Adding, approving or removing species,
+#: names, old names or retired pairings starts afresh; an edit in place waits this long.
+GUESS_CACHE_SECONDS = 60 * 60
+
+
+def _guess_cache_prefix():
+    """A key prefix that changes whenever anything :func:`guesses` reads changes: species, their names,
+    old names and retired pairings. Per database, since test workers share one cache."""
+    parts = [connection.settings_dict["NAME"]]
+    for model in (Species, SpeciesCommonName, SpeciesSynonym, SpeciesNameRejection):
+        numbers = model.objects.order_by().aggregate(count=Count("pk"), last=Max("pk"))
+        parts.append(f"{numbers['count']}.{numbers['last']}")
+    for model in (Species, SpeciesCommonName):
+        parts.append(model.objects.filter(approved=True).count())
+    return (
+        "species-guesses:" + hashlib.sha1(":".join(map(str, parts)).encode(), usedforsecurity=False).hexdigest() + ":"
+    )
+
+
+def _guessed_pks(rows, prefix):
+    """``{key: [species pk, ...]}`` for *rows*, from the cache where it has them. Written back in chunks,
+    so a read the caller gives up on still leaves the next one less to do."""
+    found = {}
+    for start in range(0, len(rows), 200):
+        chunk = rows[start : start + 200]
+        keys = {
+            row["key"]: prefix + hashlib.sha1(row["key"].encode(), usedforsecurity=False).hexdigest() for row in chunk
+        }
+        cached = cache.get_many(list(keys.values()))
+        fresh = {}
+        for row in chunk:
+            pks = cached.get(keys[row["key"]])
+            if pks is None:
+                pks = [species.pk for species in guesses(row["lot_name"])]
+                fresh[keys[row["key"]]] = pks
+            found[row["key"]] = pks
+        if fresh:
+            cache.set_many(fresh, GUESS_CACHE_SECONDS)
+    return found
+
+
+def needs_a_person(limit=GAP_LIMIT, offset=0):
     """The gap names only a person can settle, most lots first: names the site never looked up, ones
     identified but missing from the list, ones lots disagree about, and names remembered as "not a species"
     that look like an organism (the matcher names species for them, a seller bred them, or they carry a
     collector number or cultivar name). Everything a person already settled sensibly, and what the site
     can answer by itself, is left out. Each row has :data:`REASONS` keys and up to two ``guesses``.
+
+    Rows *offset* to *offset* + *limit* of that queue. Guesses are worked out only where a row's place in
+    the queue depends on them, and cached, so reading deep into the queue stays quick.
     """
-    # Every undecided name, most lots first, and the first *limit* that qualify: cutting the list to a few
+    # Every undecided name, most lots first, and the first rows that qualify: cutting the list to a few
     # times *limit* before filtering left a queue of settled rows with real ones further down.
     base = sorted(gap_rows(limit=None, verdict="all"), key=lambda row: (-row["lots"], -row["bred"], row["lot_name"]))
     keys = [row["key"] for row in base]
@@ -291,37 +339,48 @@ def needs_a_person(limit=GAP_LIMIT):
             .order_by()
             .values_list("search_text", flat=True)
         )
+    decided_kinds = ("not_a_species_by_a_person", "not_a_species_by_the_model")
+    prefix = _guess_cache_prefix()
+    wanted = offset + limit
     queue = []
-    for row in base:
-        if len(queue) >= limit:
+    for start in range(0, len(base), 200):
+        if len(queue) >= wanted:
             break
-        kind = row["verdict_key"]
-        if kind == "matches_a_species":
-            continue  # the next backfill sets it
-        reasons = []
-        if row["key"] in disputed:
-            reasons.append("conflicting")
-        if kind == "missing_from_the_list":
-            reasons.append("unlisted")
-        if kind == "never_looked_up":
-            reasons.append("undecided")
-        row["guesses"] = []
-        decided = kind in ("not_a_species_by_a_person", "not_a_species_by_the_model")
-        if decided or not reasons or kind == "never_looked_up":
-            row["guesses"] = guesses(row["lot_name"])
-        looks_alive = bool(row["guesses"]) or bool(ORGANISM_PATTERN.search(row["lot_name"]))
-        if decided and looks_alive:
-            reasons.append("organism")
-        if row["bred"] and decided:
-            reasons.append("bred")
-        if not reasons:
-            continue  # settled, and nothing says it was settled wrongly
-        row["reasons"] = reasons
-        queue.append(row)
-    for row in queue:
-        if not row["guesses"]:
-            row["guesses"] = guesses(row["lot_name"])
-    return queue
+        chunk = []
+        for row in base[start : start + 200]:
+            kind = row["verdict_key"]
+            if kind == "matches_a_species":
+                continue  # the next backfill sets it
+            row["reasons"] = []
+            if row["key"] in disputed:
+                row["reasons"].append("conflicting")
+            if kind == "missing_from_the_list":
+                row["reasons"].append("unlisted")
+            if kind == "never_looked_up":
+                row["reasons"].append("undecided")
+            row["decided"] = kind in decided_kinds
+            row["pattern"] = bool(ORGANISM_PATTERN.search(row["lot_name"]))
+            chunk.append(row)
+        # Only a settled name with nothing else to say for it needs the matcher to decide its place.
+        unsure = [row for row in chunk if row["decided"] and not (row["reasons"] or row["bred"] or row["pattern"])]
+        pks = _guessed_pks(unsure, prefix)
+        unsure = {id(row) for row in unsure}
+        for row in chunk:
+            if len(queue) >= wanted:
+                break
+            if id(row) in unsure and not pks[row["key"]]:
+                continue  # settled, and nothing says it was settled wrongly
+            queue.append(row)
+    page = queue[offset:wanted]
+    for row in page:
+        # Worked out afresh, so a page never shows a species that has since gone or been unapproved.
+        row["guesses"] = guesses(row["lot_name"])
+        if row.pop("decided") and (row["guesses"] or row["pattern"]):
+            row["reasons"].append("organism")
+        if row["bred"] and row["verdict_key"] in decided_kinds:
+            row["reasons"].append("bred")
+        row.pop("pattern")
+    return page
 
 
 def names_like(lot_name):

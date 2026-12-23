@@ -70,7 +70,7 @@ this only quotes its opening sentence.
   `is_configured`, `ensure_apple_pass_auth_token`, `generate_pkpass_for_member`, `send_pass_update_notification`
 - **`apps.py`** (49 lines)
   `AuctionsConfig`
-- **`aquarium_species.py`** (287 lines)
+- **`aquarium_species.py`** (326 lines)
   The curated aquarium-trade species list (plants, invertebrates, live food, cultivars), and the
   `Row`, `Result`, `read_rows`, `kind_hints`, `load`
 - **`ar_mapping.py`** (945 lines)
@@ -330,7 +330,7 @@ this only quotes its opening sentence.
 - **`speaker_topics.py`** (200 lines)
   The speaker directory's fixed topic vocabulary.
   `canonical_topic_name`, `topic_needs_review`, `ensure_speaker_topics`
-- **`species_admin.py`** (935 lines)
+- **`species_admin.py`** (994 lines)
   The species list's upkeep: every superuser decision about it, written once.
 - **`species_categories.py`** (421 lines)
   Turn a species' taxonomy into one of the site's :class:`~auctions.models.Category` rows.
@@ -340,14 +340,14 @@ this only quotes its opening sentence.
 - **`species_images.py`** (183 lines)
   A picture for a lot that has none: another lot's, of the same species.
   `source_image`, `wanted`, `add_to_lot`, `add_to_lot_safely`, `drop_borrowed`, `release_borrowers`, `release_borrowers_of_user`, `step_aside`
-- **`species_matching.py`** (1311 lines)
+- **`species_matching.py`** (1333 lines)
   Turn a typed lot name into a short list of species to pick from, or nothing.
 - **`species_stats.py`** (322 lines)
   What the site's own sales say about one species, for its public page (``/species/<pk>/``).
   `public_lots`, `lots_for`, `price_guide`, `trend`, `popularity_rank`, `representative_photo`, `species_stats`, `varieties_with_lots`
-- **`species_synonyms.py`** (113 lines)
+- **`species_synonyms.py`** (158 lines)
   Scientific names a species used to have: recording them, and reading them back.
-  `record`, `synonym_rows`, `import_fishbase_synonyms`, `renamed_duplicates`, `current_species`
+  `record`, `follow_rename`, `newer_names`, `current_name`, `synonym_rows`, `import_fishbase_synonyms`, `renamed_duplicates`, `current_species`
 - **`square_offsite.py`** (338 lines)
   Square payments taken in a connected account without this site: a club's own Payment Link or register.
   `square_time`, `order_source`, `record_payment`, `purge`, `record_refund`, `next_dues_payment`, `resolve_dues_payment`, `invoice_payment_hint`
@@ -850,7 +850,7 @@ this only quotes its opening sentence.
   The public speaker directory: adding yourself, "This is me" claims, what search engines see, and
 - **`test_speakers.py`** (1570 lines)
   Tests for the speaker directory: the NEC WordPress import, visibility, the list and map view,
-- **`test_species.py`** (5433 lines)
+- **`test_species.py`** (5452 lines)
   Tests for scientific names on lots: matching, the picker, labels, and genus BAP points.
 - **`test_species_flags.py`** (520 lines)
   Readers flagging a lot's species (``auctions/species_flags.py``), and the batch of feature requests built
@@ -863,9 +863,9 @@ this only quotes its opening sentence.
 - **`test_species_search.py`** (188 lines)
   Lot searches that know species by every name, and the lot form's one-click add of a missing species.
   `LotSearchBySpeciesTests`, `SpeciesQuickCreateTests`
-- **`test_species_synonyms.py`** (243 lines)
+- **`test_species_synonyms.py`** (339 lines)
   Old scientific names: the FishBase import, matching by them, the "formerly" window and the duplicate read.
-  `SynonymImportTests`, `MatchingByOldNameTests`, `FormerlyDisplayTests`, `RenamedDuplicatesReadTests`
+  `SynonymImportTests`, `RenameInPlaceTests`, `MatchingByOldNameTests`, `FormerlyDisplayTests`, `RenamedDuplicatesReadTests`
 - **`test_square.py`** (1311 lines)
   Square: taking a payment, refunding one, the OAuth grant, and webhook signatures.
   `SquarePaymentTests`, `SquareRefundFormTests`, `SquarePaymentSuccessViewTests`, `SquareOAuthRevocationTests`, `SquareWebhookSignatureValidationTests`, `SquareOffsitePaymentTests`, `SquareOffsiteSuggestionTests`
@@ -1127,7 +1127,7 @@ The site's Model Context Protocol server, and the tool catalogue behind it.
   ``/mcp/admin/``: the site as its superusers' agents read it, and the changes they may only propose.
 - **`admin_reports.py`** (2212 lines)
   Nineteen reports on ``/mcp/admin/`` that each settle one growth decision, read-only and with nobody named.
-- **`admin_species.py`** (1274 lines)
+- **`admin_species.py`** (1275 lines)
   The species list's upkeep on ``/mcp/admin/``: five reads, and nine changes only a proposal makes.
 - **`admin_struggles.py`** (716 lines)
   Where people struggle, read out of what auctions already record: two reads on ``/mcp/admin/``.
