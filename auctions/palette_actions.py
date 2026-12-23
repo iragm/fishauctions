@@ -5901,6 +5901,78 @@ def find_speakers(request, params: dict[str, Any]) -> dict[str, Any]:
     return {"found": True, "speakers": rows, "summary": summary + _showing(total, limit, offset)}
 
 
+def _speaker_tag_value(text: str) -> str | None:
+    """A tag as an agent names it: its value (``no_longer_speaking``) or its label, any case."""
+    from .models import SpeakerTag
+
+    wanted = " ".join(text.lower().replace("_", " ").replace("-", " ").split())
+    for value, label in SpeakerTag.TAG_CHOICES:
+        if wanted in (value.replace("_", " "), label.lower()):
+            return value
+    return None
+
+
+def tag_speaker(request, params: dict[str, Any]) -> dict[str, Any]:
+    """Put one of the user's own tags on a speaker, or take it off: the ``SpeakerTag`` row the page's tag
+    buttons toggle (``SpeakerTagView``), on the same pages, for anyone signed in. It sets rather than
+    toggles, so a repeated call can't undo itself.
+    """
+    from .filters import SpeakerFilter
+    from .models import Speaker, SpeakerTag
+    from .views.base import clubs_with_any_permission
+    from .views.speakers import shows_comments
+
+    user = request.user
+    nec_member = bool(user.is_superuser or clubs_with_any_permission(user).exists())
+    tag = _speaker_tag_value(_str(params, "tag"))
+    if not tag:
+        labels = ", ".join(f"{value} ({label})" for value, label in SpeakerTag.TAG_CHOICES)
+        return _error(f"Which tag? One of: {labels}.")
+    wanted = next((_str(params, key) for key in ("speaker", "url", "slug", "name") if _str(params, key)), "")
+    if not wanted:
+        return _error("Which speaker? Give the link to their page, or their name.")
+    speakers = Speaker.listed_for(user, nec_member)
+    slug = wanted.rstrip("/").rsplit("/speakers/", 1)[-1].strip("/") if "/speakers/" in wanted else wanted
+    speaker = speakers.filter(slug=slug).first()
+    if speaker is None:
+        matches = list(SpeakerFilter({"query": wanted}, queryset=speakers, user=user).qs.order_by("name"))
+        if not matches:
+            return _error("No speaker in the directory matches that. find_speakers searches it.")
+        exact = [m for m in matches if m.display_name.lower() == wanted.lower()]
+        if len(exact) == 1:
+            matches = exact
+        if len(matches) > 1:
+            return _need(
+                "Which speaker?",
+                [{"label": untrusted_short(m.display_name), "speaker": m.get_absolute_url()} for m in matches],
+            )
+        speaker = matches[0]
+    if not shows_comments(speaker, nec_member):
+        return _error("That speaker's page doesn't take tags.")
+    tagged = _flag(params, "tagged")
+    tagged = True if tagged is None else tagged
+    label = SpeakerTag.TAG_LABELS[tag]
+    name = untrusted_short(speaker.display_name)
+    if tagged:
+        SpeakerTag.objects.get_or_create(speaker=speaker, user=user, tag=tag)
+        summary = f'Tagged {name} "{label}".'
+    else:
+        SpeakerTag.objects.filter(speaker=speaker, user=user, tag=tag).delete()
+        summary = f'Took your "{label}" tag off {name}.'
+    return _ok(
+        summary,
+        url=speaker.get_absolute_url(),
+        tag=tag,
+        tagged=tagged,
+        my_tags=sorted(speaker.tags_by_user(user)),
+        undo={
+            "action": "tag_speaker",
+            "params": {"speaker": speaker.get_absolute_url(), "tag": tag, "tagged": not tagged},
+            "describes": f"tagging {name}",
+        },
+    )
+
+
 #: Characters of one FAQ answer sent.
 HELP_ANSWER_CHARS = 600
 
@@ -16834,6 +16906,31 @@ register(
 
 register(
     Action(
+        name="tag_speaker",
+        description=(
+            "Put one of the user's own tags on a speaker in the directory, or take it off: 'engaging "
+            "presenter', 'would book again', 'presents remotely', 'no longer speaking' and the rest. Anyone "
+            "signed in. Everyone signed in sees how many people gave each tag."
+        ),
+        params={
+            "speaker": "string, required. The link to their page from find_speakers, or their name.",
+            "tag": (
+                "string, required. One of engaging, visuals, funny, beginners, technical, workshop, "
+                "big_crowd, book_again, remote, travels, brings_items, no_longer_speaking, or its label."
+            ),
+            "tagged": "boolean, optional, default true. False takes the user's tag off.",
+        },
+        danger=DANGER_CONFIRM,
+        idempotent=True,
+        resolver=tag_speaker,
+        aliases={"name", "url", "slug"},
+        confirm_template="Tag a speaker",
+        examples=["tag them no longer speaking", "say I'd book her again"],
+    )
+)
+
+register(
+    Action(
         name="search_help",
         description=(
             "Search this site's own help guides and FAQ for how something works, or read the "
@@ -18325,6 +18422,11 @@ MCP_ONLY_SKILLS: dict[str, str] = {
     # Output meant for an agent, too long for the palette.
     "read_source": _AGENT_OUTPUT,
     "club_api": _AGENT_OUTPUT,
+    "tag_speaker": (
+        "Tagging is a toggle on a speaker's page, and the tag list is on screen while you pick. "
+        "Saying which of twelve tags you meant is slower than clicking it; an agent going through "
+        "a list of speakers has no page to click."
+    ),
     # The library. /library/ is the people's way in: it writes its own answer over the same passages.
     "search_documents": _AGENT_OUTPUT,
     "read_document": _AGENT_OUTPUT,
@@ -18496,6 +18598,7 @@ SKILLS: dict[str, str] = {
     # The upload form, with an agent's transcription as the file.
     # Bug reports and feature requests: the form is the same row request_feature writes.
     "FeatureRequestsView": "request_feature",
+    "SpeakerTagView": "tag_speaker",
     "LibraryAddView": "add_document",
     "DocumentEditView": "update_document",
     "DocumentDeleteView": "delete_document",
@@ -18829,10 +18932,6 @@ NOT_A_SKILL: dict[str, str] = {
         "that page's bio and photo; it is a request a site admin checks, and changes nothing by itself."
     ),
     "SpeakerDeleteView": _DESTRUCTIVE,
-    "SpeakerTagView": (
-        "Tagging is a toggle on a speaker's page, and the tag list is on screen while you pick. "
-        "Saying which of fourteen tags you meant is slower than clicking it."
-    ),
     "SpeakerCommentView": (
         "The comment is a paragraph about how a talk went. Dictating one into a command box is "
         "worse than typing it into the box on the speaker's page, which the palette can reach."

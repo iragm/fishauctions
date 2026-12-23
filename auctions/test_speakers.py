@@ -1452,3 +1452,93 @@ class SoundAlikeSearchTests(TestCase):
     def test_it_doesnt_match_everyone(self):
         self.assertEqual(self.search("Smyth Alice"), [])
         self.assertEqual(self.search("plants"), [self.other])
+
+
+class TagSpeakerToolTests(TestCase):
+    """``tag_speaker``: the page's tag buttons for an agent, on the same pages, setting rather than toggling."""
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.user = User.objects.create_user("tagger", "tagger@example.com", "pw")
+        cls.other = User.objects.create_user("other", "other@example.com", "pw")
+        cls.speaker = Speaker.objects.create(name="Talker, Terry")
+        cls.twin_a = Speaker.objects.create(name="Smith, Sam", location="Ohio")
+        cls.twin_b = Speaker.objects.create(name="Smith, Sam", location="Maine")
+        cls.hidden = Speaker.objects.create(name="Hidden, Hank", visibility=Speaker.VISIBILITY_HIDDEN)
+        cls.nec_only = Speaker.objects.create(name="Nec, Nora", visibility=Speaker.VISIBILITY_NEC)
+        cls.link_only = Speaker.objects.create(name="Link, Lou", visibility=Speaker.VISIBILITY_LINK)
+
+    def tag(self, user=None, **params):
+        from django.test import RequestFactory
+
+        from auctions import palette_actions
+
+        request = RequestFactory().post("/")
+        request.user = user or self.user
+        return palette_actions.tag_speaker(request, params)
+
+    def tags(self, speaker, user=None):
+        return set(SpeakerTag.objects.filter(speaker=speaker, user=user or self.user).values_list("tag", flat=True))
+
+    def test_it_is_an_mcp_write_for_anyone_signed_in(self):
+        from auctions import palette_actions
+        from auctions.mcp import tools
+
+        action = palette_actions.get_action("tag_speaker")
+        self.assertTrue(action.mcp_only)
+        self.assertTrue(action.idempotent)
+        self.assertIn("tag_speaker", {tool["name"] for tool in tools.tool_descriptors(self.user)})
+        self.assertNotIn("tag_speaker", {tool["name"] for tool in tools.tool_descriptors(self.user, writes=False)})
+
+    def test_tagging_by_link_value_or_label(self):
+        result = self.tag(speaker=f"https://auction.fish{self.speaker.get_absolute_url()}", tag="no_longer_speaking")
+        self.assertTrue(result["ok"], result)
+        self.tag(speaker=self.speaker.slug, tag="Would book again")
+        self.tag(speaker="Terry Talker", tag="presents-remotely")
+        self.assertEqual(self.tags(self.speaker), {"no_longer_speaking", "book_again", "remote"})
+
+    def test_tagging_twice_keeps_one_tag_and_false_takes_it_off(self):
+        self.tag(speaker=self.speaker.slug, tag="funny")
+        self.tag(speaker=self.speaker.slug, tag="funny")
+        self.assertEqual(SpeakerTag.objects.filter(speaker=self.speaker, tag="funny").count(), 1)
+        result = self.tag(speaker=self.speaker.slug, tag="funny", tagged="false")
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(self.tags(self.speaker), set())
+        # Taking off a tag you never gave is not an error, and nobody else's goes.
+        SpeakerTag.objects.create(speaker=self.speaker, user=self.other, tag="funny")
+        self.assertTrue(self.tag(speaker=self.speaker.slug, tag="funny", tagged=False)["ok"])
+        self.assertEqual(self.tags(self.speaker, self.other), {"funny"})
+
+    def test_the_undo_flips_it_back(self):
+        result = self.tag(speaker=self.speaker.slug, tag="engaging")
+        self.tag(**result["undo"]["params"])
+        self.assertEqual(self.tags(self.speaker), set())
+
+    def test_an_unknown_tag_or_missing_speaker_is_refused(self):
+        self.assertIn("error", self.tag(speaker=self.speaker.slug, tag="smells_nice"))
+        self.assertIn("error", self.tag(tag="funny"))
+        self.assertIn("error", self.tag(speaker="Nobody Atall Xyzzy", tag="funny"))
+        self.assertEqual(SpeakerTag.objects.count(), 0)
+
+    def test_two_speakers_with_one_name_asks_which(self):
+        result = self.tag(speaker="Sam Smith", tag="funny")
+        self.assertIn("more_info_needed", result)
+        self.assertEqual(len(result["options"]), 2)
+        self.assertEqual(SpeakerTag.objects.count(), 0)
+
+    def test_pages_the_web_page_wont_tag_are_refused(self):
+        for speaker in (self.hidden, self.nec_only, self.link_only):
+            self.assertIn("error", self.tag(speaker=speaker.slug, tag="funny"), speaker)
+        self.assertEqual(SpeakerTag.objects.count(), 0)
+
+    def test_a_superuser_and_an_nec_club_can_tag_nec_pages_but_not_hidden_ones(self):
+        admin = User.objects.create_superuser("boss", "boss@example.com", "pw")
+        self.assertTrue(self.tag(user=admin, speaker=self.nec_only.slug, tag="funny")["ok"])
+        self.assertIn("error", self.tag(user=admin, speaker=self.hidden.slug, tag="funny"))
+        club = Club.objects.create(name="NEC Club", is_nec_club=True)
+        ClubMember.objects.create(club=club, user=self.other, name="Other", permission_view=True)
+        self.assertTrue(self.tag(user=self.other, speaker=self.nec_only.slug, tag="funny")["ok"])
+
+    def test_a_deleted_speaker_is_not_found(self):
+        Speaker.objects.filter(pk=self.speaker.pk).update(is_deleted=True)
+        self.assertIn("error", self.tag(speaker=self.speaker.slug, tag="funny"))
