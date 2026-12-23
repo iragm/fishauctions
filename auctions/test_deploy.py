@@ -8,6 +8,7 @@ import fcntl
 import importlib.util
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -262,6 +263,41 @@ class UpdateScriptNginxImageTests(SimpleTestCase):
                 result, calls = self.deploy_with_env(f"SITE_DOMAIN='example.com'\n{image}")
                 self.assertNotIn("NGINX_TAG is not set", result.stdout)
                 self.assertIn("pull --ff-only origin staging", calls)
+
+    def test_a_trailing_comment_is_not_part_of_the_value(self):
+        # Prod's .env once carried one; the preflight read it into the image name and refused swag.
+        for line in (
+            "NGINX_IMAGE='lscr.io/linuxserver/swag' # leave unset for development\n",
+            "NGINX_IMAGE=lscr.io/linuxserver/swag # leave unset for development\n",
+        ):
+            with self.subTest(line=line):
+                result, calls = self.deploy_with_env(f"SITE_DOMAIN='example.com'\n{line}")
+                self.assertNotIn("NGINX_TAG is not set", result.stdout)
+                self.assertIn("pull --ff-only origin staging", calls)
+        result, calls = self.deploy_with_env("NGINX_IMAGE='nginx' # dev\n")
+        self.assertIn("NGINX_TAG is not set", result.stdout)
+
+    def test_env_values_are_read_the_way_docker_compose_reads_them(self):
+        # Both of update.sh's .env readers share ENV_READER_PY; each case was checked with `docker compose config`.
+        script = (Path(settings.BASE_DIR) / "update.sh").read_text()
+        self.assertEqual(script.count('exec(os.environ["ENV_READER_PY"])'), 2)
+        source = re.search(r"ENV_READER_PY=\"\$\(cat <<'PY'\n(.*?)\nPY\n", script, re.DOTALL).group(1)
+        namespace = {}
+        exec(source, namespace)  # noqa: S102 -- our own script
+        for raw, expected in (
+            ("'lscr.io/linuxserver/swag' # leave unset for development", "lscr.io/linuxserver/swag"),
+            ("'secret' # change me", "secret"),
+            ("val # comment", "val"),
+            ("val\t# tab", "val\t# tab"),
+            (" # leave", "# leave"),
+            ("pa#ss", "pa#ss"),
+            ('"x\\"y" # c', 'x"y'),
+            ('"a\\b"', "a\\b"),
+            ("  'q'", "q"),
+            ("", ""),
+        ):
+            with self.subTest(raw=raw):
+                self.assertEqual(namespace["env_value"](raw), expected)
 
     def test_another_image_without_a_tag_is_refused_before_git(self):
         result, calls = self.deploy_with_env("NGINX_IMAGE='nginx'\n")

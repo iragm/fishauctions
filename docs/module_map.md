@@ -356,7 +356,7 @@ this only quotes its opening sentence.
   `script_tag`, `club_url`, `auction_summary`, `auction_description`, `auction_event`, `club_events`
 - **`tables.py`** (1832 lines)
   The ``django_tables2`` tables behind every list on the site.
-- **`tasks.py`** (2249 lines)
+- **`tasks.py`** (2250 lines)
   Celery tasks for the auctions app. Many wrap the management command of the same name.
 - **`template_a11y.py`** (93 lines)
   Two accessibility rules a template cannot break twice, checked against template source.
@@ -395,6 +395,9 @@ this only quotes its opening sentence.
 - **`test_app_links.py`** (154 lines)
   Part LINKS — the two files that make a site link open in the app.
   `AppLinkFilesTests`, `AppLinksUnconfiguredTests`
+- **`test_app_store_nudge.py`** (72 lines)
+  The app-store nudge on a lot opened from a label's QR code (issue 957).
+  `AppStoreNudgeTests`
 - **`test_apple_notifications.py`** (640 lines)
   Tests for Sign in with Apple server-to-server notifications.
   `AppleNotificationTestCase`, `AppleNotificationVerificationTests`, `AppleNotificationForgeryTests`, `AppleNotificationEventParsingTests`, `AppleConsentRevokedTests`, `AppleAccountDeleteTests`, `AppleEmailForwardingTests`, `AppleNotificationRetryTests`, `AppleNotificationErrorTypeTests`, `AppleNotificationChecklistTests`
@@ -534,7 +537,7 @@ this only quotes its opening sentence.
 - **`test_data_migrations.py`** (148 lines)
   Data migrations meet prod's rows, not a fresh database's, and one that raises stops the deploy
   `DoubledRowsTests`, `PrintReminderLinkTests`, `RetiredBlogEmailTests`, `RetiredBlogEditedTemplateTests`, `ReencryptPlaintextSecretsTests`
-- **`test_deploy.py`** (372 lines)
+- **`test_deploy.py`** (408 lines)
   Deploys: the poller refusing what it should, update.sh asking first, and the deploy window.
   `PollerVerifyTests`, `PollerPollTests`, `UpdateScriptPromptTests`, `UpdateScriptNginxImageTests`, `ImagePinTests`, `DeployWindowTests`
 - **`test_direct_sales_off.py`** (109 lines)
@@ -863,7 +866,7 @@ this only quotes its opening sentence.
 - **`test_species_search.py`** (188 lines)
   Lot searches that know species by every name, and the lot form's one-click add of a missing species.
   `LotSearchBySpeciesTests`, `SpeciesQuickCreateTests`
-- **`test_species_synonyms.py`** (408 lines)
+- **`test_species_synonyms.py`** (442 lines)
   Old scientific names: the FishBase import, matching by them, the "formerly" window and the duplicate read.
   `SynonymImportTests`, `RenameInPlaceTests`, `UnattendedImportTests`, `MatchingByOldNameTests`, `FormerlyDisplayTests`, `RenamedDuplicatesReadTests`
 - **`test_square.py`** (1311 lines)
@@ -1058,7 +1061,7 @@ The library: documents people upload, read into text, and searched from ``/libra
 - **`import_clubs.py`** (63 lines)
   Import a curated CSV of aquarium clubs.  See auctions/club_import.py for why this is a CSV.
   `Command`
-- **`import_fishbase.py`** (618 lines)
+- **`import_fishbase.py`** (631 lines)
   Load the species picklist from a pinned FishBase snapshot, plus the curated aquarium list.
   `loaded_snapshot`, `Command`
 - **`import_nec_speakers.py`** (415 lines)
@@ -1344,7 +1347,7 @@ Every view on the site, split by the part of it the view belongs to.
 - **`logistics.py`** (95 lines)
   Online auctions after bidding: the logistics page, its tap to cross a name off, its scanner, and the admin's
   `AuctionLogistics`, `AuctionLogisticsMark`, `AuctionLogisticsScan`, `AuctionPostEndBanner`
-- **`lot_pages.py`** (1436 lines)
+- **`lot_pages.py`** (1462 lines)
   One lot: its page, its photos, and creating or editing it.
 - **`moderation.py`** (224 lines)
   The copyright policy page, the notice form, and the report button on a lot.
@@ -1399,7 +1402,7 @@ This will make sure the app is always imported when
   `LogWebsocketExceptions`, `ClubSiteOriginValidator`
 - **`asgi_old.py`** (25 lines)
   ASGI config for fishauctions project.
-- **`celery.py`** (358 lines)
+- **`celery.py`** (363 lines)
   Celery configuration: the app, its beat schedule, and the self-scheduling tasks started at boot.
   `use_django_logging`, `start_auction_stats_task`, `start_bap_recalculation_tasks`, `record_container_start`, `debug_task`
 - **`custom_scheduler.py`** (53 lines)

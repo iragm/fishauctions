@@ -65,6 +65,7 @@ from auctions.models import (
     Lot,
     LotHistory,
     LotImage,
+    MobileDevice,
     PageView,
     Watch,
     distance_to,
@@ -287,6 +288,30 @@ def _lot_distance_to(latitude, longitude):
     )
 
 
+def app_store_for_qr_scan(request):
+    """The store to nudge a phone toward when it opened this lot from a label's QR code, or ``None``.
+
+    Only for ``?src=qr`` outside the app, and only when that phone's store link is set
+    (``APP_STORE_URL`` for iPhone/iPad, ``PLAY_STORE_URL`` for Android), so it stays off until the app is
+    out. The page shows it from the second scan on, until "Don't show again"; that count is in the browser.
+    """
+    if request.GET.get("src") != "qr" or getattr(request, "is_mobile_app", False):
+        return None
+    user_agent = request.META.get("HTTP_USER_AGENT", "")
+    if any(device in user_agent for device in ("iPhone", "iPad", "iPod")):
+        name, url, platform = "App Store", settings.APP_STORE_URL, MobileDevice.PLATFORM_IOS
+    elif "Android" in user_agent:
+        name, url, platform = "Google Play", settings.PLAY_STORE_URL, MobileDevice.PLATFORM_ANDROID
+    else:
+        return None
+    if not url:
+        return None
+    # A scanner app's own browser, or a link the app didn't catch, still means they have it.
+    if request.user.is_authenticated and MobileDevice.objects.filter(user=request.user, platform=platform).exists():
+        return None
+    return {"name": name, "url": url}
+
+
 class ViewLot(DetailView):
     """A lot's page: pictures, details and bidding."""
 
@@ -379,6 +404,7 @@ class ViewLot(DetailView):
         context["domain"] = Site.objects.get_current().domain
         context["is_auction_admin"] = False
         context["page_view_lot"] = lot.pk
+        context["app_store_nudge"] = app_store_for_qr_scan(self.request)
         # The auction too, so readers match on one indexed column; see base_page_view.html.
         context["page_view_auction"] = lot.auction_id
         if lot.auction:
