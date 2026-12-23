@@ -1,9 +1,11 @@
 """The lot page and label fixes: the SOLD stamp, online labels only once sold, pasted images, the upload
-size page, what a copied lot starts with, and where watched lots are.
+size page, what a copied lot starts with, where watched lots are, and the share button, outbid tab title and
+win burst.
 """
 
 import datetime
 import io
+from unittest import mock
 
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import TestCase
@@ -279,3 +281,36 @@ class WatchNoteTests(StandardTestCase):
         response = self.client.get(self.unsoldLot.lot_link)
         self.assertContains(response, "You can view your watched lots from the")
         self.assertContains(response, reverse("buying"))
+
+
+class ShareOutbidAndWinBurstTests(StandardTestCase):
+    def test_signed_in_lot_page_has_share_and_the_win_burst(self):
+        self.client.force_login(self.user)
+        response = self.client.get(self.unsoldLot.lot_link)
+        self.assertContains(response, 'id="share-lot"')
+        self.assertContains(response, "js/fish_burst")
+        self.assertContains(response, "window.fishBurst(")
+        self.assertContains(response, "Outbid · ")
+
+    def test_signed_out_page_has_no_per_user_bits(self):
+        response = self.client.get(self.unsoldLot.lot_link)
+        self.assertNotContains(response, 'id="share-lot"')
+        self.assertNotContains(response, "window.fishBurst(")
+        self.assertNotContains(response, "js/fish_burst")
+        self.assertNotContains(response, "outbid = true")
+
+    def test_sealed_bid_lot_never_says_outbid(self):
+        self.unsoldLot.auction.sealed_bid = True
+        self.unsoldLot.auction.save()
+        self.client.force_login(self.user)
+        self.assertNotContains(self.client.get(self.unsoldLot.lot_link), "outbid = true")
+
+
+class WinnerBroadcastAnonymityTests(StandardTestCase):
+    def test_setting_a_winner_broadcasts_anonymous_for_a_hidden_username(self):
+        self.online_tos.user.userdata.username_visible = False
+        self.online_tos.user.userdata.save()
+        tos = AuctionTOS.objects.get(pk=self.online_tos.pk)
+        with mock.patch.object(Lot, "send_websocket_message") as send:
+            self.unsoldLot.add_winner_message(self.admin_user, tos, 10)
+        self.assertEqual(send.call_args[0][0]["high_bidder_name"], "Anonymous")

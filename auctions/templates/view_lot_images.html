@@ -120,8 +120,41 @@ function deactivate_lot() {
         $('#watch-note').toggleClass('d-none', !watching);
         $('#notify-area').toggleClass('d-none', !watching);
     }
-    // Edit / Delete when the lot is past the point of either: say why, don't sit there disabled.
     document.addEventListener('DOMContentLoaded', function () {
+        // Share: the phone's share sheet where there is one, otherwise the link goes on the clipboard.
+        window.jQuery('#share-lot').on('click', function () {
+            var button = window.jQuery(this);
+            var url = window.location.origin + window.location.pathname;
+            if (navigator.share) {
+                navigator.share({title: originalTitle || document.title, url: url}).catch(function () {});
+                return;
+            }
+            if (navigator.clipboard) {
+                navigator.clipboard.writeText(url).then(function () {
+                    button.html('<i class="bi bi-check"></i> Link copied');
+                    setTimeout(function () { button.html('<i class="bi bi-share"></i> Share'); }, 2000);
+                }).catch(function () {
+                    window.jQuery.toast({title: 'Copy failed', type: 'danger'});
+                });
+            } else {
+                window.jQuery.toast({title: 'Copy failed', type: 'danger'});
+            }
+        });
+        // Photos: swipe on a phone, arrow keys on a keyboard. Bootstrap only wires up swiping once the
+        // carousel exists, and it did not exist until a thumbnail was tapped.
+        var carouselEl = document.getElementById('image_carousel');
+        if (carouselEl && window.bootstrap && carouselEl.querySelectorAll('.carousel-item').length > 1) {
+            var carousel = bootstrap.Carousel.getOrCreateInstance(carouselEl, {interval: false, ride: false, touch: true, keyboard: false});
+            document.addEventListener('keydown', function (e) {
+                if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') { return; }
+                if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || e.defaultPrevented) { return; }
+                var target = e.target;
+                if (target && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName))) { return; }
+                if (document.querySelector('.modal.show, .dropdown-menu.show')) { return; }
+                if (e.key === 'ArrowLeft') { carousel.prev(); } else { carousel.next(); }
+            });
+        }
+        // Edit / Delete when the lot is past the point of either: say why, don't sit there disabled.
         document.querySelectorAll('.lot-action-unavailable').forEach(function (button) {
             button.addEventListener('click', function () {
                 window.jQuery.toast({
@@ -134,6 +167,7 @@ function deactivate_lot() {
         });
     });
     var removeDot;
+    var outbid = false;
     var originalTitle = "";
     window.onload = function() {
     var $ = window.jQuery;
@@ -228,6 +262,7 @@ function deactivate_lot() {
     }
 
 </script>
+{% if request.user.is_authenticated %}<script src="{% static 'js/fish_burst.js' %}"></script>{% endif %}
 {% if show_image_add_button %}
 <script src="{% static 'js/image_paste.js' %}"></script>
 <script type="text/javascript">
@@ -299,6 +334,7 @@ Nothing has been dropped -- see the git history of this file if a fact looks mis
                 {% if request.user.is_authenticated %}
                 <div class="d-flex flex-wrap gap-2 mb-3">
                     <button type="button" id="watch" class="btn btn-sm btn-primary{% if watched %} watched{% endif %}">{% if watched %}<i class="bi bi-star-fill"></i> Watching{% else %}<i class="bi bi-star"></i> Watch{% endif %}</button>
+                    <button type="button" id="share-lot" class="btn btn-sm btn-primary"><i class="bi bi-share"></i> Share</button>
                     {% comment %} App-only: open lot scanning aimed at this lot and walk the user to it. Visible to every user, and only for an in-person auction -- an online lot is in somebody's fish room, not in a room you can walk across. {% endcomment %}
                     {% if request.is_mobile_app and lot.auction and not lot.auction.is_online %}
                     <a class="btn btn-sm btn-primary" href="fishauctions://ar/{{ lot.auction.slug }}?locate={{ lot.pk }}"><i class="bi bi-geo-alt"></i> Find this lot</a>
@@ -1046,11 +1082,22 @@ grey box with a drop shadow. It is a card now, like every other panel on the pag
 
         function handleLotSocketMessage(e) {
             const data = JSON.parse(e.data);
+            {% if request.user.is_authenticated and not lot.sealed_bid %}
+            // Outbid shows in the tab title, so it is seen from another tab; taking the lead back clears it.
+            if (data.high_bidder_pk && data.info !== "LOT_END_WINNER") {
+                if (data.high_bidder_pk == '{{ request.user.pk }}') {
+                    outbid = false;
+                } else if (high_bidder_pk == '{{ request.user.pk }}') {
+                    outbid = true;
+                }
+            }
+            {% endif %}
             if (data.current_high_bid) {
                 $("#price").text(data.current_high_bid);
-                $(document).prop('title', '🔴$' + data.current_high_bid + ": " + originalTitle);
+                var titleText = (outbid ? 'Outbid · ' : '') + '$' + data.current_high_bid + ": " + originalTitle;
+                $(document).prop('title', '🔴' + titleText);
                 clearTimeout(removeDot);
-                var removeDot = setTimeout(function(){$(document).prop('title', '$' + data.current_high_bid + ": " + originalTitle);}, 500);
+                removeDot = setTimeout(function(){$(document).prop('title', titleText);}, 500);
                 if (!$("#bid_amount").is(":focus")) {
                     if (data.info !== "INFO") {
                         if (Number($("#bid_amount").val()) <= data.current_high_bid) {
@@ -1094,6 +1141,12 @@ grey box with a drop shadow. It is a card now, like every other panel on the pag
                     addChat(-1, "System", data.message, null);
                 }
                 if (data.info == "LOT_END_WINNER") {
+                    {% if request.user.is_authenticated %}
+                    outbid = false;
+                    if (data.high_bidder_pk == '{{ request.user.pk }}' && window.fishBurst) {
+                        window.fishBurst(document.getElementById('price'));
+                    }
+                    {% endif %}
                     $('#price_label').html("Winner:");
                     $('#end_label').remove();
                     $('#end_date').html("Ended");

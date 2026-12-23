@@ -9458,7 +9458,7 @@ class Lot(CachedPropertiesMixin, models.Model):
                 "info": "LOT_END_WINNER",
                 "message": message,
                 "high_bidder_pk": tos.user.pk if tos.user else -1,
-                "high_bidder_name": tos.display_name_for_admins,
+                "high_bidder_name": tos.display_name,  # every viewer sees this: anonymity holds
                 "current_high_bid": winning_price,
             }
         )
