@@ -1542,3 +1542,29 @@ class TagSpeakerToolTests(TestCase):
     def test_a_deleted_speaker_is_not_found(self):
         Speaker.objects.filter(pk=self.speaker.pk).update(is_deleted=True)
         self.assertIn("error", self.tag(speaker=self.speaker.slug, tag="funny"))
+
+    def test_a_name_that_only_sounds_alike_asks_instead_of_tagging(self):
+        self.assertNotIn("ok", self.tag(speaker="Terri Taker", tag="no_longer_speaking"))
+        self.assertNotIn("ok", self.tag(speaker="Terry", tag="no_longer_speaking"))
+        Speaker.objects.create(name="Mentor, Mia", bio="Studied under Terry Talker for years.")
+        self.assertIn("more_info_needed", self.tag(speaker="Studied under", tag="funny"))
+        self.assertEqual(SpeakerTag.objects.count(), 0)
+
+    def test_a_tagged_value_it_cant_read_is_refused(self):
+        self.assertIn("error", self.tag(speaker=self.speaker.slug, tag="funny", tagged="remove"))
+        self.assertEqual(SpeakerTag.objects.count(), 0)
+
+    def test_a_call_that_changes_nothing_has_no_undo(self):
+        SpeakerTag.objects.create(speaker=self.speaker, user=self.user, tag="book_again")
+        self.assertNotIn("undo", self.tag(speaker=self.speaker.slug, tag="book_again"))
+        self.assertNotIn("undo", self.tag(speaker=self.speaker.slug, tag="funny", tagged=False))
+
+    def test_a_superuser_never_matches_a_page_that_cant_be_tagged(self):
+        admin = User.objects.create_superuser("boss", "boss@example.com", "pw")
+        Speaker.objects.create(name="Smith, Sam", visibility=Speaker.VISIBILITY_HIDDEN)
+        result = self.tag(user=admin, speaker="Sam Smith", tag="funny")
+        self.assertEqual(
+            {row["speaker"] for row in result["options"]},
+            {self.twin_a.get_absolute_url(), self.twin_b.get_absolute_url()},
+        )
+        self.assertIn("error", self.tag(user=admin, speaker="Hank Hidden", tag="funny"))

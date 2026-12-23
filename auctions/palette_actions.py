@@ -5915,12 +5915,12 @@ def _speaker_tag_value(text: str) -> str | None:
 def tag_speaker(request, params: dict[str, Any]) -> dict[str, Any]:
     """Put one of the user's own tags on a speaker, or take it off: the ``SpeakerTag`` row the page's tag
     buttons toggle (``SpeakerTagView``), on the same pages, for anyone signed in. It sets rather than
-    toggles, so a repeated call can't undo itself.
+    toggles, so a repeated call can't undo itself. A name tags only on an exact match: anything looser
+    comes back as a question, because the directory's search also matches sound-alikes and bios.
     """
     from .filters import SpeakerFilter
     from .models import Speaker, SpeakerTag
     from .views.base import clubs_with_any_permission
-    from .views.speakers import shows_comments
 
     user = request.user
     nec_member = bool(user.is_superuser or clubs_with_any_permission(user).exists())
@@ -5928,48 +5928,56 @@ def tag_speaker(request, params: dict[str, Any]) -> dict[str, Any]:
     if not tag:
         labels = ", ".join(f"{value} ({label})" for value, label in SpeakerTag.TAG_CHOICES)
         return _error(f"Which tag? One of: {labels}.")
+    if params.get("tagged") in (None, ""):
+        tagged = True
+    else:
+        tagged = _flag(params, "tagged")
+        if tagged is None:
+            return _error("tagged is true to add the tag or false to take it off.")
     wanted = next((_str(params, key) for key in ("speaker", "url", "slug", "name") if _str(params, key)), "")
     if not wanted:
         return _error("Which speaker? Give the link to their page, or their name.")
-    speakers = Speaker.listed_for(user, nec_member)
+    # The pages SpeakerTagView tags (views.speakers.shows_comments), whoever is asking.
+    taggable = [Speaker.VISIBILITY_PUBLIC, Speaker.VISIBILITY_SIGNED_IN]
+    if nec_member:
+        taggable.append(Speaker.VISIBILITY_NEC)
+    speakers = Speaker.listed_for(user, nec_member).filter(visibility__in=taggable)
     slug = wanted.rstrip("/").rsplit("/speakers/", 1)[-1].strip("/") if "/speakers/" in wanted else wanted
     speaker = speakers.filter(slug=slug).first()
     if speaker is None:
         matches = list(SpeakerFilter({"query": wanted}, queryset=speakers, user=user).qs.order_by("name"))
-        if not matches:
-            return _error("No speaker in the directory matches that. find_speakers searches it.")
-        exact = [m for m in matches if m.display_name.lower() == wanted.lower()]
+        exact = [m for m in matches if " ".join(m.display_name.lower().split()) == " ".join(wanted.lower().split())]
         if len(exact) == 1:
-            matches = exact
-        if len(matches) > 1:
+            speaker = exact[0]
+        elif not matches:
+            return _error("No speaker in the directory matches that. find_speakers searches it.")
+        else:
             return _need(
-                "Which speaker?",
-                [{"label": untrusted_short(m.display_name), "speaker": m.get_absolute_url()} for m in matches],
+                "Which speaker? Call again with the link to their page.",
+                [{"label": untrusted_short(m.display_name), "speaker": m.get_absolute_url()} for m in exact or matches],
             )
-        speaker = matches[0]
-    if not shows_comments(speaker, nec_member):
-        return _error("That speaker's page doesn't take tags.")
-    tagged = _flag(params, "tagged")
-    tagged = True if tagged is None else tagged
     label = SpeakerTag.TAG_LABELS[tag]
     name = untrusted_short(speaker.display_name)
     if tagged:
-        SpeakerTag.objects.get_or_create(speaker=speaker, user=user, tag=tag)
-        summary = f'Tagged {name} "{label}".'
+        changed = SpeakerTag.objects.get_or_create(speaker=speaker, user=user, tag=tag)[1]
+        summary = f'Tagged {name} "{label}".' if changed else f'{name} already has your "{label}" tag.'
     else:
-        SpeakerTag.objects.filter(speaker=speaker, user=user, tag=tag).delete()
-        summary = f'Took your "{label}" tag off {name}.'
+        changed = SpeakerTag.objects.filter(speaker=speaker, user=user, tag=tag).delete()[0] > 0
+        summary = f'Took your "{label}" tag off {name}.' if changed else f'{name} didn\'t have your "{label}" tag.'
+    extra: dict[str, Any] = {}
+    if changed:
+        extra["undo"] = {
+            "action": "tag_speaker",
+            "params": {"speaker": speaker.get_absolute_url(), "tag": tag, "tagged": not tagged},
+            "describes": f"tagging {name}",
+        }
     return _ok(
         summary,
         url=speaker.get_absolute_url(),
         tag=tag,
         tagged=tagged,
         my_tags=sorted(speaker.tags_by_user(user)),
-        undo={
-            "action": "tag_speaker",
-            "params": {"speaker": speaker.get_absolute_url(), "tag": tag, "tagged": not tagged},
-            "describes": f"tagging {name}",
-        },
+        **extra,
     )
 
 
