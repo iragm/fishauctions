@@ -55,18 +55,44 @@ set_env_value() {
     fi
 }
 
+# One reader of .env values for every Python step below, matching docker compose's own: a quoted
+# value ends at its closing quote, an unquoted one at " #". Otherwise a trailing comment is read into
+# the value and the preflight refuses an image compose would run (prod, 2026-12-23).
+ENV_READER_PY="$(cat <<'PY'
+def env_value(raw):
+    value = raw.lstrip()
+    if value[:1] == "'" and "'" in value[1:]:
+        return value[1 : value.index("'", 1)]
+    if value[:1] == '"':
+        out, i = [], 1
+        while i < len(value):
+            if value[i] == "\\" and value[i + 1 : i + 2] in ('"', "\\"):
+                out.append(value[i + 1])
+                i += 2
+            elif value[i] == '"':
+                return "".join(out)
+            else:
+                out.append(value[i])
+                i += 1
+    return value.split(" #", 1)[0].strip().strip("'\"")
+PY
+)"
+export ENV_READER_PY
+
 get_env_value() {
     local key="$1"
     python3 - <<'PY' "$ENV_FILE" "$key"
 from pathlib import Path
+import os
 import sys
 
+exec(os.environ["ENV_READER_PY"])
 env_path = Path(sys.argv[1])
 key = sys.argv[2]
 value = ""
 for raw_line in env_path.read_text(encoding="utf-8").splitlines():
     if raw_line.startswith(f"{key}="):
-        value = raw_line.split("=", 1)[1].strip().strip("'\"")
+        value = env_value(raw_line.split("=", 1)[1])
         break
 print(value)
 PY
@@ -90,13 +116,14 @@ import os
 import secrets
 import sys
 
+exec(os.environ["ENV_READER_PY"])
 env_path = Path(sys.argv[1])
 existing = {}
 for raw_line in env_path.read_text(encoding="utf-8").splitlines():
     if "=" not in raw_line or raw_line.lstrip().startswith("#"):
         continue
     key, value = raw_line.split("=", 1)
-    existing[key.strip()] = value.strip().strip("'\"")
+    existing[key.strip()] = env_value(value)
 
 def missing(name):
     return existing.get(name, "").strip() in {"", "secret", "public-key", "private-key", "unsecure"}
