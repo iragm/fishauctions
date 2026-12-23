@@ -28,9 +28,11 @@ import logging
 import re
 
 import httpx
-from django.core.management.base import BaseCommand
-from django.db import transaction
+from django.core.cache import cache
+from django.core.management.base import BaseCommand, CommandError
+from django.db import DatabaseError, transaction
 from django.db.models import Count
+from django.utils import timezone
 
 from auctions import aquarium_species, species_synonyms
 from auctions.fishbase import DATABASES, DEFAULT_DATABASES, FISHBASE_VERSION, available_versions, parquet_url
@@ -38,6 +40,12 @@ from auctions.models import Lot, Species, SpeciesCommonName, normalize_species_n
 from auctions.species_categories import assign_categories
 
 logger = logging.getLogger(__name__)
+
+#: Held while an import runs, so a second (the monthly task, an approved proposal, a terminal) waits.
+RUNNING_KEY = "import_fishbase:running"
+RUNNING_SECONDS = 2 * 60 * 60
+#: What Species.save() rebuilds from the fields an import sets.
+DERIVED_FIELDS = {"scientific_name", "common_name_normalized", "trade_rank", "genus", "species", "variety"}
 
 #: Only these become searchable names; FishBase's 300+ languages would bloat English search.
 DEFAULT_LANGUAGES = ("English",)
@@ -82,6 +90,11 @@ class Command(BaseCommand):
             ),
         )
         parser.add_argument("--dry-run", action="store_true", help="Parse and report, but write nothing.")
+        parser.add_argument(
+            "--strict",
+            action="store_true",
+            help="Fail instead of warning when a table can't be downloaded (for unattended runs).",
+        )
         parser.add_argument("--limit", type=int, default=0, help="Only import this many species (for testing).")
         parser.add_argument(
             "--skip-curated",
@@ -124,6 +137,17 @@ class Command(BaseCommand):
         if options["check_version"]:
             self._check_version()
             return
+        self.strict = options["strict"]
+        # One import at a time: two would each add the same new SpecCodes.
+        if not cache.add(RUNNING_KEY, timezone.now().isoformat(), RUNNING_SECONDS):
+            message = f"An import has been running since {cache.get(RUNNING_KEY)}; try again when it ends."
+            raise CommandError(message)
+        try:
+            self._handle(**options)
+        finally:
+            cache.delete(RUNNING_KEY)
+
+    def _handle(self, **options):
         if options["purge"]:
             self._purge(options["purge"], dry_run=options["dry_run"])
             return
@@ -143,12 +167,13 @@ class Command(BaseCommand):
         try:
             import pyarrow.parquet as parquet
         except ImportError:
-            self.stderr.write(
-                self.style.ERROR(
-                    "pyarrow is needed to read the FishBase parquet files.  It is in requirements.in; "
-                    "run `pip install pyarrow` if this environment predates that."
-                )
+            message = (
+                "pyarrow is needed to read the FishBase parquet files.  It is in requirements.in; "
+                "run `pip install pyarrow` if this environment predates that."
             )
+            if self.strict:
+                raise CommandError(message) from None
+            self.stderr.write(self.style.ERROR(message))
             return
 
         version = options["snapshot"]
@@ -355,6 +380,8 @@ class Command(BaseCommand):
         try:
             table = self._read(parquet, "families", version, database)
         except httpx.HTTPError:
+            if self.strict:
+                raise
             self.stdout.write(self.style.WARNING("  no families table in this snapshot; family/order left blank"))
             return {}
         codes = self._column(table, "FamCode")
@@ -373,6 +400,8 @@ class Command(BaseCommand):
         try:
             table = self._read(parquet, "synonyms", version, database)
         except httpx.HTTPError:
+            if self.strict:
+                raise
             self.stdout.write(self.style.WARNING("  no synonyms table in this snapshot; old names not recorded"))
             return []
         columns = ("SpecCode", "SynGenus", "SynSpecies", "Status", "TaxonLevel", "Misspelling")
@@ -451,6 +480,11 @@ class Command(BaseCommand):
             names = ", ".join(name for name, _, _ in common_rows.get(code, [])[:4])
             self.stdout.write(f"  {row['genus']} {row['species']} — {names or 'no common names'}")
 
+    @staticmethod
+    def _existing(source):
+        """``{speccode: species}`` for the rows this source already has."""
+        return {species.speccode: species for species in Species.objects.filter(source=source, speccode__isnull=False)}
+
     @transaction.atomic
     def _save(self, species_rows, common_rows, source):
         """Upsert species by (source, SpecCode), then replace their common names wholesale.
@@ -461,9 +495,7 @@ class Command(BaseCommand):
         Replacing the names keeps a re-import from accumulating names the source has removed, and the whole
         set for one species is a handful of rows.
         """
-        existing = {
-            species.speccode: species for species in Species.objects.filter(source=source, speccode__isnull=False)
-        }
+        existing = self._existing(source)
         created = updated = 0
         to_create = []
         for code, fields in species_rows.items():
@@ -472,15 +504,21 @@ class Command(BaseCommand):
                 to_create.append(Species(speccode=code, scientific_name="", **fields))
                 created += 1
                 continue
-            changed = False
+            changed = set()
             old_name = species.scientific_name
             for field, value in fields.items():
                 if getattr(species, field) != value:
                     setattr(species, field, value)
-                    changed = True
+                    changed.add(field)
             if changed:
-                # Not bulk_update: save() rebuilds scientific_name from genus and species.
-                species.save()
+                # Not bulk_update: save() rebuilds scientific_name from genus and species. Only the columns
+                # FishBase owns, so an admin's edit or merge made while this runs is neither undone nor
+                # brought back: a row merged away meanwhile is skipped.
+                try:
+                    with transaction.atomic():  # a savepoint, so the miss doesn't spoil the whole import
+                        species.save(update_fields=changed | DERIVED_FIELDS)
+                except DatabaseError:
+                    continue
                 updated += 1
                 if old_name and old_name != species.scientific_name and not species.variety:
                     # FishBase renamed it in place: keep the old name for matching, show it for a while, and

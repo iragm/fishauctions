@@ -4,6 +4,7 @@ import datetime
 import tempfile
 from io import StringIO
 from pathlib import Path
+from unittest import mock
 
 from django.utils import timezone
 
@@ -230,6 +231,42 @@ class RenameInPlaceTests(StandardTestCase):
     def test_a_species_still_listed_under_the_old_name_answers_first(self):
         old = make_species("Corydoras", "sterbai", "Old row", source="admin")
         self.assertEqual(search_matches("Corydoras sterbai juveniles"), [old])
+
+
+class UnattendedImportTests(StandardTestCase):
+    def test_only_one_import_runs_at_a_time(self):
+        from django.core.cache import cache
+        from django.core.management import CommandError, call_command
+
+        from auctions.management.commands import import_fishbase
+
+        cache.set(import_fishbase.RUNNING_KEY, "earlier", 60)
+        try:
+            with self.assertRaises(CommandError):
+                call_command("import_fishbase", "--only-curated", stdout=StringIO())
+        finally:
+            cache.delete(import_fishbase.RUNNING_KEY)
+
+    def test_strict_fails_when_a_table_will_not_download(self):
+        import httpx
+
+        command = Command(stdout=StringIO())
+        command.strict = True
+        with mock.patch.object(Command, "_read", side_effect=httpx.ConnectError("down")):
+            with self.assertRaises(httpx.HTTPError):
+                command._families(None, "v1", "fb")
+
+    def test_a_row_merged_away_while_it_runs_is_not_brought_back(self):
+        gone = make_species("Gymnocorymbus", "ternetzi", "Black tetra", speccode=3)
+        stale = Species.objects.get(pk=gone.pk)
+        Species.objects.filter(pk=gone.pk).delete()
+        fields = {"genus": "Gymnocorymbus", "species": "ternetzi", "common_name": "Black widow tetra"}
+        command = Command(stdout=StringIO())
+        # The import read the row before a merge deleted it.
+        with mock.patch.object(Command, "_existing", return_value={3: stale}):
+            _created, updated = command._save({3: fields}, {}, "fishbase")
+        self.assertEqual(updated, 0)
+        self.assertFalse(Species.objects.filter(pk=gone.pk).exists())
 
 
 class MatchingByOldNameTests(StandardTestCase):

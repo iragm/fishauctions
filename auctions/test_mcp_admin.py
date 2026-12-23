@@ -1382,6 +1382,20 @@ class SpeciesUpkeepTests(AdminEndpointCase):
         summary = self.data(self.call("species_dashboard", {}))
         self.assertTrue(summary["fishbase_pinned"].startswith("v"))
 
+    def test_an_import_is_proposed_alone(self):
+        result = self.call(
+            "propose_change",
+            {
+                "summary": "Import and approve",
+                "steps": [
+                    {"tool": "import_fishbase", "arguments": {}},
+                    {"tool": "remember_not_a_species", "arguments": {"lot_names": ["Heater"]}},
+                ],
+            },
+        )
+        self.assertTrue(result["isError"])
+        self.assertIn("alone", result["content"][0]["text"])
+
     def writes_during(self, name, arguments):
         with CaptureQueriesContext(connection) as captured:
             result = self.call(name, arguments)

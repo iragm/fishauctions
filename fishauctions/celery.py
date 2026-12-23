@@ -122,6 +122,11 @@ app.conf.beat_schedule = {
         "task": "auctions.tasks.backup_database",
         "schedule": crontab(day_of_week=0, hour=3, minute=30),
     },
+    # The species list from the pinned FishBase snapshot and the curated list, monthly (owner, 2026-12-23).
+    "import_fishbase": {
+        "task": "auctions.tasks.import_fishbase",
+        "schedule": crontab(day_of_month=2, hour=4, minute=40),
+    },
     # Where the MCP tools let agents down this week (auctions/mcp/problems.py), Mondays at 5:30 AM,
     # before the weekly blocker review reads tool_problems.
     "mcp_tool_problems": {
