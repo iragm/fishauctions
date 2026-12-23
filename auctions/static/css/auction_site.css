@@ -1053,3 +1053,8 @@ body.has-unsaved-changes-bar {
 html.no-webpush #webpush-subscribe-button {
     display: none !important;
 }
+
+/* The lot page's photo carousel swipes; Bootstrap's pan-y alone would also stop pinch-zoom on the photo. */
+#image_carousel.pointer-event {
+  touch-action: pan-y pinch-zoom;
+}

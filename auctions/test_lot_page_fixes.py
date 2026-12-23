@@ -5,6 +5,7 @@ win burst.
 
 import datetime
 import io
+from unittest import mock
 
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import TestCase
@@ -303,3 +304,13 @@ class ShareOutbidAndWinBurstTests(StandardTestCase):
         self.unsoldLot.auction.save()
         self.client.force_login(self.user)
         self.assertNotContains(self.client.get(self.unsoldLot.lot_link), "outbid = true")
+
+
+class WinnerBroadcastAnonymityTests(StandardTestCase):
+    def test_setting_a_winner_broadcasts_anonymous_for_a_hidden_username(self):
+        self.online_tos.user.userdata.username_visible = False
+        self.online_tos.user.userdata.save()
+        tos = AuctionTOS.objects.get(pk=self.online_tos.pk)
+        with mock.patch.object(Lot, "send_websocket_message") as send:
+            self.unsoldLot.add_winner_message(self.admin_user, tos, 10)
+        self.assertEqual(send.call_args[0][0]["high_bidder_name"], "Anonymous")

@@ -120,8 +120,41 @@ function deactivate_lot() {
         $('#watch-note').toggleClass('d-none', !watching);
         $('#notify-area').toggleClass('d-none', !watching);
     }
-    // Edit / Delete when the lot is past the point of either: say why, don't sit there disabled.
     document.addEventListener('DOMContentLoaded', function () {
+        // Share: the phone's share sheet where there is one, otherwise the link goes on the clipboard.
+        window.jQuery('#share-lot').on('click', function () {
+            var button = window.jQuery(this);
+            var url = window.location.origin + window.location.pathname;
+            if (navigator.share) {
+                navigator.share({title: originalTitle || document.title, url: url}).catch(function () {});
+                return;
+            }
+            if (navigator.clipboard) {
+                navigator.clipboard.writeText(url).then(function () {
+                    button.html('<i class="bi bi-check"></i> Link copied');
+                    setTimeout(function () { button.html('<i class="bi bi-share"></i> Share'); }, 2000);
+                }).catch(function () {
+                    window.jQuery.toast({title: 'Copy failed', type: 'danger'});
+                });
+            } else {
+                window.jQuery.toast({title: 'Copy failed', type: 'danger'});
+            }
+        });
+        // Photos: swipe on a phone, arrow keys on a keyboard. Bootstrap only wires up swiping once the
+        // carousel exists, and it did not exist until a thumbnail was tapped.
+        var carouselEl = document.getElementById('image_carousel');
+        if (carouselEl && window.bootstrap && carouselEl.querySelectorAll('.carousel-item').length > 1) {
+            var carousel = bootstrap.Carousel.getOrCreateInstance(carouselEl, {interval: false, ride: false, touch: true, keyboard: false});
+            document.addEventListener('keydown', function (e) {
+                if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') { return; }
+                if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || e.defaultPrevented) { return; }
+                var target = e.target;
+                if (target && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName))) { return; }
+                if (document.querySelector('.modal.show, .dropdown-menu.show')) { return; }
+                if (e.key === 'ArrowLeft') { carousel.prev(); } else { carousel.next(); }
+            });
+        }
+        // Edit / Delete when the lot is past the point of either: say why, don't sit there disabled.
         document.querySelectorAll('.lot-action-unavailable').forEach(function (button) {
             button.addEventListener('click', function () {
                 window.jQuery.toast({
@@ -164,39 +197,6 @@ function deactivate_lot() {
     });
     }, 5000);
     {% endif %}
-    // Share: the phone's share sheet where there is one, otherwise the link goes on the clipboard.
-    $('#share-lot').on('click', function () {
-        var button = $(this);
-        var url = window.location.origin + window.location.pathname;
-        if (navigator.share) {
-            navigator.share({title: originalTitle, url: url}).catch(function () {});
-            return;
-        }
-        if (navigator.clipboard) {
-            navigator.clipboard.writeText(url).then(function () {
-                button.html('<i class="bi bi-check"></i> Link copied');
-                setTimeout(function () { button.html('<i class="bi bi-share"></i> Share'); }, 2000);
-            }).catch(function () {
-                $.toast({title: 'Copy failed', type: 'danger'});
-            });
-        } else {
-            $.toast({title: 'Copy failed', type: 'danger'});
-        }
-    });
-    // Photos: swipe on a phone, arrow keys on a keyboard. Bootstrap only wires up swiping once the
-    // carousel exists, and it did not exist until a thumbnail was tapped.
-    var carouselEl = document.getElementById('image_carousel');
-    if (carouselEl && window.bootstrap && carouselEl.querySelectorAll('.carousel-item').length > 1) {
-        var carousel = bootstrap.Carousel.getOrCreateInstance(carouselEl, {interval: false, ride: false, touch: true, keyboard: false});
-        document.addEventListener('keydown', function (e) {
-            if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') { return; }
-            if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || e.defaultPrevented) { return; }
-            var target = e.target;
-            if (target && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName))) { return; }
-            if (document.querySelector('.modal.show, .dropdown-menu.show')) { return; }
-            if (e.key === 'ArrowLeft') { carousel.prev(); } else { carousel.next(); }
-        });
-    }
      // Logic for watching lots
      $( "#watch" ).click(function() {
         var data = {};
