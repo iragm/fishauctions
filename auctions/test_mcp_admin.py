@@ -1375,12 +1375,17 @@ class SpeciesUpkeepTests(AdminEndpointCase):
             with self.captureOnCommitCallbacks(execute=True):
                 self.approve()
         queued.assert_called_once_with(only_curated=False)
+        with mock.patch("auctions.tasks.call_command") as command:
+            from auctions.tasks import import_fishbase
+
+            import_fishbase.run()
+        self.assertIn("latest", command.call_args.args)
         with mock.patch("auctions.tasks.import_fishbase.delay") as queued:
             again = admin_species.import_fishbase(mock.Mock(user=self.owner), {"only_curated": True})
         self.assertIn("one an hour", again["error"])
         queued.assert_not_called()
         summary = self.data(self.call("species_dashboard", {}))
-        self.assertTrue(summary["fishbase_pinned"].startswith("v"))
+        self.assertIn("fishbase_loaded", summary)
 
     def test_an_import_is_proposed_alone(self):
         result = self.call(

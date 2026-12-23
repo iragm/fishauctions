@@ -181,7 +181,7 @@ this only quotes its opening sentence.
 - **`fish_usernames.py`** (307 lines)
   The username a new account starts with when nobody chose one: ``adjective-noun-1234``.
   `fish_username`, `unique_fish_username`
-- **`fishbase.py`** (59 lines)
+- **`fishbase.py`** (60 lines)
   Where the species list comes from.
   `parquet_url`, `available_versions`
 - **`form_friction.py`** (177 lines)
@@ -356,7 +356,7 @@ this only quotes its opening sentence.
   `script_tag`, `club_url`, `auction_summary`, `auction_description`, `auction_event`, `club_events`
 - **`tables.py`** (1832 lines)
   The ``django_tables2`` tables behind every list on the site.
-- **`tasks.py`** (2255 lines)
+- **`tasks.py`** (2249 lines)
   Celery tasks for the auctions app. Many wrap the management command of the same name.
 - **`template_a11y.py`** (93 lines)
   Two accessibility rules a template cannot break twice, checked against template source.
@@ -656,7 +656,7 @@ this only quotes its opening sentence.
   Gaps left by test_marketing.py and test_celery_tasks.py: the per-member Mailchimp and Brevo sync
 - **`test_mcp.py`** (1730 lines)
   Tests for the MCP tool catalogue.
-- **`test_mcp_admin.py`** (2908 lines)
+- **`test_mcp_admin.py`** (2913 lines)
   The superusers' read-only endpoint, ``/mcp/admin/``, and the proposals that are its only way to change
 - **`test_mcp_admin_reports.py`** (779 lines)
   The growth reports on ``/mcp/admin/`` (:mod:`auctions.mcp.admin_reports`), the 404 page's title they
@@ -1058,7 +1058,7 @@ The library: documents people upload, read into text, and searched from ``/libra
 - **`import_clubs.py`** (63 lines)
   Import a curated CSV of aquarium clubs.  See auctions/club_import.py for why this is a CSV.
   `Command`
-- **`import_fishbase.py`** (563 lines)
+- **`import_fishbase.py`** (568 lines)
   Load the species picklist from a pinned FishBase snapshot, plus the curated aquarium list.
   `Command`
 - **`import_nec_speakers.py`** (415 lines)
@@ -1127,7 +1127,7 @@ The site's Model Context Protocol server, and the tool catalogue behind it.
   ``/mcp/admin/``: the site as its superusers' agents read it, and the changes they may only propose.
 - **`admin_reports.py`** (2212 lines)
   Nineteen reports on ``/mcp/admin/`` that each settle one growth decision, read-only and with nobody named.
-- **`admin_species.py`** (1322 lines)
+- **`admin_species.py`** (1330 lines)
   The species list's upkeep on ``/mcp/admin/``: five reads, and nine changes only a proposal makes.
 - **`admin_struggles.py`** (716 lines)
   Where people struggle, read out of what auctions already record: two reads on ``/mcp/admin/``.

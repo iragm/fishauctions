@@ -20,7 +20,6 @@ from django.core.exceptions import PermissionDenied
 from django.db.models import F
 
 from auctions import palette_actions, site_checks, species_admin, species_synonyms
-from auctions.fishbase import FISHBASE_VERSION
 from auctions.palette_actions import DANGER_CONFIRM, DANGER_SAFE, Action, _error, _int, _need, _ok, _str
 
 untrusted_short = palette_actions.untrusted_short
@@ -252,6 +251,15 @@ def _renamed(limit, offset):
     return out, total
 
 
+def _loaded_snapshot() -> str | None:
+    """The FishBase snapshot the last full import loaded, or ``None`` when none is recorded."""
+    from django.core.cache import cache
+
+    from auctions.management.commands.import_fishbase import LOADED_KEY
+
+    return cache.get(LOADED_KEY)
+
+
 def _summary() -> dict[str, Any]:
     from auctions.models import Species, SpeciesNameRejection, SpeciesSearchCache
 
@@ -275,7 +283,7 @@ def _summary() -> dict[str, Any]:
         "duplicate_pairs": len(species_admin.duplicate_pairs(limit=1000)),
         "renamed_duplicates": species_synonyms.renamed_duplicates().count(),
         "backlog_by_verdict": species_admin.backlog(),
-        "fishbase_pinned": FISHBASE_VERSION,
+        "fishbase_loaded": _loaded_snapshot(),
         "last_import": site_checks.task_outcome("auctions.tasks.import_fishbase") or None,
     }
 
@@ -810,7 +818,7 @@ def import_fishbase(request, params: dict[str, Any]) -> dict[str, Any]:
     except Exception:
         cache.delete(_IMPORT_KEY)
         raise
-    what = "the curated list" if only_curated else f"FishBase {FISHBASE_VERSION} and the curated list"
+    what = "the curated list" if only_curated else "the newest FishBase snapshot and the curated list"
     return _ok(f"Import of {what} queued; species_dashboard's summary shows when it finished or failed.")
 
 
@@ -991,9 +999,9 @@ APPROVAL_ONLY: list[Action] = [
     Action(
         name="import_fishbase",
         description=(
-            "Re-import the species list from the pinned FishBase snapshot and the curated list, as after a "
-            "deploy that moves the pin: renamed species keep their old names, and species still listed "
-            "under an old name show up in species_dashboard's renamed section. Takes minutes, in the background."
+            "Re-import the species list from the newest FishBase snapshot and the curated list (it also runs "
+            "monthly): renamed species keep their old names, and species still listed under an old name show "
+            "up in species_dashboard's renamed section. Takes minutes, in the background."
         ),
         params={"only_curated": "boolean, optional, default false. true reloads only the curated list, no download."},
         danger=DANGER_CONFIRM,
@@ -1296,7 +1304,7 @@ def describe_step(tool: str, arguments: dict[str, Any]) -> str | None:
     if tool == "import_fishbase":
         if palette_actions._flag(arguments, "only_curated"):
             return "Reload the curated species list (plants, inverts, strains) in the background."
-        return f"Re-import the species list from FishBase {FISHBASE_VERSION} and the curated list, in the background."
+        return "Re-import the species list from the newest FishBase snapshot and the curated list, in the background."
     if tool == "forget_species_common_name":
         return (
             f"Take the common name {untrusted_short(_str(arguments, 'name'))} off {_species_text(arguments)}; "

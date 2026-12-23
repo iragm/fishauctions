@@ -44,6 +44,8 @@ logger = logging.getLogger(__name__)
 #: Held while an import runs, so a second (the monthly task, an approved proposal, a terminal) waits.
 RUNNING_KEY = "import_fishbase:running"
 RUNNING_SECONDS = 2 * 60 * 60
+#: The snapshot the last full import loaded, for species_dashboard's summary.
+LOADED_KEY = "import_fishbase:loaded"
 #: What Species.save() rebuilds from the fields an import sets.
 DERIVED_FIELDS = {"scientific_name", "common_name_normalized", "trade_rank", "genus", "species", "variety"}
 
@@ -74,7 +76,7 @@ class Command(BaseCommand):
         parser.add_argument(
             "--snapshot",
             default=FISHBASE_VERSION,
-            help=f"Snapshot to load (default: the pinned {FISHBASE_VERSION}).",
+            help=f"Snapshot to load (default: the pinned {FISHBASE_VERSION}; latest: the newest on the mirror).",
         )
         parser.add_argument(
             "--languages",
@@ -177,6 +179,8 @@ class Command(BaseCommand):
             return
 
         version = options["snapshot"]
+        if version == "latest":
+            version = available_versions()[-1]
         languages = {name.strip() for name in options["languages"].split(",") if name.strip()}
         databases = [name.strip() for name in options["databases"].split(",") if name.strip() in DATABASES]
         if not databases:
@@ -214,6 +218,7 @@ class Command(BaseCommand):
         if options["dry_run"]:
             return
         self.stdout.write(self.style.SUCCESS(f"Done: {total_created} species added, {total_updated} updated."))
+        cache.set(LOADED_KEY, version, None)
         if not options["skip_curated"]:
             self._load_curated(dry_run=False)
         if not options["keep_legacy"]:
@@ -352,8 +357,8 @@ class Command(BaseCommand):
         if newest != FISHBASE_VERSION:
             self.stdout.write(
                 self.style.WARNING(
-                    f"{newest} is newer.  Bump FISHBASE_VERSION deliberately and re-run the import; "
-                    "it is pinned so a new snapshot can't change the species list on its own."
+                    f"{newest} is newer.  The monthly task loads it (--snapshot latest); bump FISHBASE_VERSION "
+                    "to make it the default for manual runs and tests."
                 )
             )
         else:

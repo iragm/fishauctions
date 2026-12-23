@@ -1411,28 +1411,22 @@ def backup_database(self, reason="weekly"):
     bind=True, ignore_result=True, soft_time_limit=3600, time_limit=3660, acks_late=True, reject_on_worker_lost=True
 )
 def import_fishbase(self, only_curated=False):
-    """``manage.py import_fishbase`` unattended: monthly, or from an approved admin proposal. On the documents
-    worker, which runs one task at a time, so it never holds up endauctions.
+    """``manage.py import_fishbase`` unattended, from the newest FishBase snapshot: monthly, or from an
+    approved admin proposal. On the documents worker, which runs one task at a time, so it never holds up
+    endauctions. Renames keep their old names (``species_synonyms``), so a new snapshot needs no person.
 
     ``--strict``, because nobody reads a warning here: a table that didn't download fails the run.
-    ``--keep-legacy``, because folding hand-added rows away moves lots and wants a person's dry run.
-    A newer snapshot than the pin is logged as a warning, which site_health shows."""
+    ``--keep-legacy``, because folding hand-added rows away moves lots and wants a person's dry run."""
     from django.core.cache import cache
 
-    from auctions.fishbase import FISHBASE_VERSION, available_versions
     from auctions.mcp.admin_species import _IMPORT_KEY
 
+    options = ["--only-curated"] if only_curated else ["--snapshot", "latest"]
     try:
-        call_command("import_fishbase", "--strict", "--keep-legacy", *(["--only-curated"] if only_curated else []))
+        call_command("import_fishbase", "--strict", "--keep-legacy", *options)
     except Exception:
         cache.delete(_IMPORT_KEY)  # so a failed run can be asked for again straight away
         raise
-    try:
-        versions = available_versions()
-    except Exception:
-        return
-    if versions and versions[-1] != FISHBASE_VERSION:
-        logger.warning("FishBase %s is out; the species list is pinned to %s", versions[-1], FISHBASE_VERSION)
 
 
 @shared_task(bind=True, ignore_result=True)

@@ -122,7 +122,7 @@ app.conf.beat_schedule = {
         "task": "auctions.tasks.backup_database",
         "schedule": crontab(day_of_week=0, hour=3, minute=30),
     },
-    # The species list from the pinned FishBase snapshot and the curated list, monthly (owner, 2026-12-23).
+    # The species list from the newest FishBase snapshot and the curated list, monthly (owner, 2026-12-23).
     "import_fishbase": {
         "task": "auctions.tasks.import_fishbase",
         "schedule": crontab(day_of_month=2, hour=4, minute=40),
