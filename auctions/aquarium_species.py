@@ -95,6 +95,8 @@ class Result:
     adopted: int = 0
     #: Old scientific names newly attached from the ``formerly`` column.
     formerly: int = 0
+    #: Rows whose scientific name has since become an old name, read as the species' name now.
+    renamed: int = 0
     skipped: list[str] = field(default_factory=list)
 
 
@@ -130,14 +132,49 @@ def kind_hints(path=DATA_FILE):
     Exposed so the category pass can re-run without re-importing. :data:`INVERT_FAMILY_HINTS` is the one
     place family gets a say, since "invertebrate" is often two shelves.
     """
-    return {
-        (row.scientific_name.lower(), row.variety.lower()): (
+    hints = {}
+    for row in read_rows(path):
+        if row.kind not in KIND_CATEGORY_HINTS:
+            continue
+        # Keyed by the name the species carries now, as load() files it.
+        _read_under_current_name(row)
+        hints[(row.scientific_name.lower(), row.variety.lower())] = (
             INVERT_FAMILY_HINTS.get(row.family) if row.kind == "invert" else None
-        )
-        or KIND_CATEGORY_HINTS[row.kind]
-        for row in read_rows(path)
-        if row.kind in KIND_CATEGORY_HINTS
-    }
+        ) or KIND_CATEGORY_HINTS[row.kind]
+    return hints
+
+
+def _read_under_current_name(row, existing=None):
+    """Rewrite *row*'s scientific name to the one its species carries now; True when it changed.
+
+    The CSV names a fish as it was written, and FishBase may have renamed it since. A row this list already
+    holds under one of the names (written, current, or any newer one) is found under that name, so a strain
+    is never added twice, whichever of them an earlier import left it under.
+    """
+    written = row.scientific_name
+    if not written:
+        return False
+    current = species_synonyms.current_name(written)
+    if existing is not None and current.lower() != written.lower():
+        variety = row.variety.lower()
+        newer = [
+            name for name in (current, *species_synonyms.newer_names(written)) if (name.lower(), variety) in existing
+        ]
+        if newer:
+            current = newer[0]
+        elif (written.lower(), variety) in existing:
+            # Left under the old name: filed under the new one, and _apply() renames it.
+            existing[(current.lower(), variety)] = existing.pop((written.lower(), variety))
+    elif existing is not None:
+        # A species is still listed under the written name, but an import may have moved this row on.
+        variety = row.variety.lower()
+        if (written.lower(), variety) not in existing:
+            for name in species_synonyms.newer_names(written):
+                if (name.lower(), variety) in existing:
+                    current = name
+                    break
+    row.scientific_name = current
+    return current != written
 
 
 def _find_elsewhere(row):
@@ -218,6 +255,8 @@ def load(path=DATA_FILE, *, dry_run=False):
 
     named = set()
     for row in rows:
+        if _read_under_current_name(row, existing):
+            result.renamed += 1
         key = (row.scientific_name.lower(), row.variety.lower())
         species = existing.get(key)
         # Only a row this list owns is a row this list may rewrite.

@@ -31,7 +31,6 @@ import httpx
 from django.core.management.base import BaseCommand
 from django.db import transaction
 from django.db.models import Count
-from django.utils import timezone
 
 from auctions import aquarium_species, species_synonyms
 from auctions.fishbase import DATABASES, DEFAULT_DATABASES, FISHBASE_VERSION, available_versions, parquet_url
@@ -203,7 +202,7 @@ class Command(BaseCommand):
         result = aquarium_species.load(dry_run=dry_run)
         self.stdout.write(
             f"  {result.created} added, {result.updated} updated, {result.adopted} taught names only, "
-            f"{result.common_names} common names added"
+            f"{result.common_names} common names added, {result.renamed} rows read under a species' newer name"
         )
         for skipped in result.skipped:
             self.stdout.write(self.style.WARNING(f"  skipped {skipped}"))
@@ -484,8 +483,9 @@ class Command(BaseCommand):
                 species.save()
                 updated += 1
                 if old_name and old_name != species.scientific_name and not species.variety:
-                    # FishBase renamed it in place: keep the old name for matching, and show it for a while.
-                    species_synonyms.record(species, old_name, "fishbase", renamed_on=timezone.localdate())
+                    # FishBase renamed it in place: keep the old name for matching, show it for a while, and
+                    # take the strains along, or the curated list would add them again under the new name.
+                    species_synonyms.follow_rename(species, old_name, "fishbase")
         for index in range(0, len(to_create), BATCH_SIZE):
             batch = to_create[index : index + BATCH_SIZE]
             for species in batch:
