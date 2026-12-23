@@ -5314,9 +5314,12 @@ class SpeciesNeedsAPersonTests(StandardTestCase):
         whole = [(row["lot_name"], row["reasons"]) for row in self.species_admin.needs_a_person()]
         page = [(row["lot_name"], row["reasons"]) for row in self.species_admin.needs_a_person(limit=1, offset=1)]
         self.assertEqual(page, whole[1:2])
-        with mock.patch.object(self.species_admin, "guesses", side_effect=AssertionError("not cached")):
+        real = self.species_admin.guesses
+        with mock.patch.object(self.species_admin, "guesses", side_effect=real) as counted:
             again = [(row["lot_name"], row["reasons"]) for row in self.species_admin.needs_a_person(limit=1, offset=1)]
         self.assertEqual(again, page)
+        # Only the page's own row is worked out again; the rows above it come from the cache.
+        self.assertEqual(counted.call_count, 1)
 
     def test_a_collector_number_comes_back(self):
         self.make_lots("L128 pleco", 2)

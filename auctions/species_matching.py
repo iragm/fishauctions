@@ -656,6 +656,9 @@ def names_an_unlisted_species(text, user=None, club=None):
             continue
         if _a_known_word(epithet, user, club) or _a_known_word(genus, user, club):
             continue
+        # An old name of a listed species is not an unlisted one.
+        if SpeciesSynonym.objects.filter(name_normalized=f"{genus} {epithet}", species__variety="").exists():
+            continue
         return True
     return False
 
@@ -705,7 +708,8 @@ def search_matches(text, limit=MAX_SUGGESTIONS, category=None, user=None, club=N
             .filter(_visible(user, club, prefix="species__"))
             .select_related("species")[: LLM_SHORTLIST_SIZE * 2]
         ):
-            scored.setdefault(synonym.species_id, (STRONG_SCORE, synonym.species))
+            # Raised, not set by default: rule 1 may have scored it on the genus alone.
+            scored[synonym.species_id] = (STRONG_SCORE, synonym.species)
 
     # Rule 2: every 2-to-5-word run looked up by equality; icontains returns thousands for "tetra".
     # Single-word names are left to later rules ("Bolivian ram" is not "Ram").

@@ -275,8 +275,9 @@ def guesses(lot_name, count=2):
     return [species for species in found if species.pk not in vetoed][:count]
 
 
-#: How long a name's guesses are kept for paging through the queue; any change to the list starts afresh.
-GUESS_CACHE_SECONDS = 6 * 60 * 60
+#: How long a name's guesses are kept for paging through the queue. Adding, approving or removing species,
+#: names, old names or retired pairings starts afresh; an edit in place waits this long.
+GUESS_CACHE_SECONDS = 60 * 60
 
 
 def _guess_cache_prefix():
@@ -286,6 +287,8 @@ def _guess_cache_prefix():
     for model in (Species, SpeciesCommonName, SpeciesSynonym, SpeciesNameRejection):
         numbers = model.objects.order_by().aggregate(count=Count("pk"), last=Max("pk"))
         parts.append(f"{numbers['count']}.{numbers['last']}")
+    for model in (Species, SpeciesCommonName):
+        parts.append(model.objects.filter(approved=True).count())
     return (
         "species-guesses:" + hashlib.sha1(":".join(map(str, parts)).encode(), usedforsecurity=False).hexdigest() + ":"
     )
@@ -369,10 +372,9 @@ def needs_a_person(limit=GAP_LIMIT, offset=0):
                 continue  # settled, and nothing says it was settled wrongly
             queue.append(row)
     page = queue[offset:wanted]
-    pks = _guessed_pks(page, prefix)
-    species = Species.objects.in_bulk({pk for row in page for pk in pks[row["key"]]})
     for row in page:
-        row["guesses"] = [species[pk] for pk in pks[row["key"]] if pk in species]
+        # Worked out afresh, so a page never shows a species that has since gone or been unapproved.
+        row["guesses"] = guesses(row["lot_name"])
         if row.pop("decided") and (row["guesses"] or row["pattern"]):
             row["reasons"].append("organism")
         if row["bred"] and row["verdict_key"] in decided_kinds:

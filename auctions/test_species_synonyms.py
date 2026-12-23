@@ -163,10 +163,11 @@ class RenameInPlaceTests(StandardTestCase):
         Command(stdout=StringIO())._save({7: dict(self.FIELDS)}, {}, "fishbase")
         self.sterbai.refresh_from_db()
 
-    def test_strains_follow_and_keep_their_old_name(self):
+    def test_strains_follow_and_show_their_parents_old_name(self):
         self.albino.refresh_from_db()
         self.assertEqual(self.albino.scientific_name, "Hoplisoma sterbai")
-        self.assertEqual(list(self.albino.synonyms.values_list("name", flat=True)), ["Corydoras sterbai"])
+        self.assertEqual(self.albino.formerly_line, "formerly Corydoras sterbai")
+        self.assertFalse(self.albino.synonyms.exists(), "a strain is never what an old name is now called")
 
     def test_a_remembered_no_for_the_new_name_is_forgotten(self):
         self.assertFalse(SpeciesSearchCache.objects.filter(search_text="hoplisoma sterbai").exists())
@@ -191,6 +192,40 @@ class RenameInPlaceTests(StandardTestCase):
         text = "Corydoras sterbai juveniles"
         shortlist = _shortlist(set(keywords(text)), normalize(text))
         self.assertIn(self.sterbai.pk, [species.pk for species in shortlist])
+
+    def test_an_epithet_respelt_in_the_same_genus_still_matches(self):
+        panda = make_species("Hoplisoma", "pandum", "Panda cory")
+        SpeciesSynonym.objects.create(species=panda, name="Hoplisoma panda", source="fishbase")
+        self.assertEqual(search_matches("Hoplisoma panda juveniles"), [panda])
+
+    def test_the_lot_form_lookup_reads_an_old_name_as_listed(self):
+        self.assertEqual(suggest_species("Corydoras sterbai juveniles", use_llm=False)[0], [self.sterbai])
+
+    def test_a_strain_an_earlier_import_left_under_the_old_name_is_found_not_added(self):
+        Species.objects.filter(pk=self.albino.pk).update(genus="Corydoras", scientific_name="Corydoras sterbai")
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "list.csv"
+            path.write_text(
+                "scientific_name,variety,common_names,family,order,kind,habitat\n"
+                "Corydoras sterbai,Albino,albino sterbai,,,fish,fresh\n",
+                encoding="utf-8",
+            )
+            aquarium_species.load(path)
+        self.assertEqual(list(Species.objects.exclude(variety="").values_list("pk", flat=True)), [self.albino.pk])
+
+    def test_a_moved_strain_is_found_while_another_row_keeps_the_old_name(self):
+        make_species("Corydoras", "sterbai", "Old row", source="admin")
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "list.csv"
+            path.write_text(
+                "scientific_name,variety,common_names,family,order,kind,habitat\n"
+                "Corydoras sterbai,Albino,albino sterbai,,,fish,fresh\n",
+                encoding="utf-8",
+            )
+            aquarium_species.load(path)
+        self.assertEqual(list(Species.objects.exclude(variety="").values_list("pk", flat=True)), [self.albino.pk])
+        self.albino.refresh_from_db()
+        self.assertEqual(self.albino.parent, self.sterbai)
 
     def test_a_species_still_listed_under_the_old_name_answers_first(self):
         old = make_species("Corydoras", "sterbai", "Old row", source="admin")

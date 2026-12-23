@@ -51,17 +51,27 @@ def follow_rename(species, old_name, source):
     ).delete()
     moved = 0
     for strain in species.varieties.all():
-        old_strain = strain.scientific_name
         if (strain.genus, strain.species) == (species.genus, species.species):
             continue
         strain.genus, strain.species = species.genus, species.species
         strain.save()
-        record(strain, old_strain, source, renamed_on=timezone.localdate())
-        moved += 1
+        moved += 1  # its parent's old name is what it shows and matches by
     SpeciesSearchCache.objects.exclude(species=species).filter(
         search_text=normalize_species_name(species.scientific_name)
     ).delete()
     return moved
+
+
+def newer_names(name):
+    """The scientific names of the nominal species *name* is an old name of."""
+    return list(
+        SpeciesSynonym.objects.filter(
+            name_normalized=normalize_species_name(name), species__variety="", species__is_hybrid=False
+        )
+        .order_by("species_id")
+        .values_list("species__scientific_name", flat=True)
+        .distinct()
+    )
 
 
 def current_name(name):
@@ -70,15 +80,8 @@ def current_name(name):
     its rows after FishBase renames a fish."""
     if Species.objects.filter(scientific_name__iexact=name, variety="").exists():
         return name
-    owners = {
-        row.species_id: row.species
-        for row in SpeciesSynonym.objects.filter(
-            name_normalized=normalize_species_name(name), species__variety="", species__is_hybrid=False
-        ).select_related("species")
-    }
-    if len(owners) == 1:
-        return next(iter(owners.values())).scientific_name
-    return name
+    newer = newer_names(name)
+    return newer[0] if len(newer) == 1 else name
 
 
 def synonym_rows(table_rows):
@@ -132,7 +135,9 @@ def renamed_duplicates():
     """Live nominal species whose own scientific name is an old name of a different species, as a queryset
     annotated with ``lots``; pair each with :func:`current_species`. Candidates for ``merge_species``.
     """
-    old_name = SpeciesSynonym.objects.filter(name=OuterRef("scientific_name")).exclude(species=OuterRef("pk"))
+    old_name = SpeciesSynonym.objects.filter(name=OuterRef("scientific_name"), species__variety="").exclude(
+        species=OuterRef("pk")
+    )
     return (
         Species.objects.filter(variety="", is_hybrid=False)
         .exclude(scientific_name="")
@@ -145,7 +150,7 @@ def renamed_duplicates():
 def current_species(species):
     """The ``(species, synonym)`` pairs saying what *species*' name is now called, newest rename first."""
     rows = (
-        SpeciesSynonym.objects.filter(name=species.scientific_name)
+        SpeciesSynonym.objects.filter(name=species.scientific_name, species__variety="")
         .exclude(species=species)
         .select_related("species")
         .order_by("-renamed_on", "pk")
