@@ -61,6 +61,7 @@ from auctions.models import (
     Bid,
     Category,
     ChatSubscription,
+    ClubMember,
     Invoice,
     Lot,
     LotHistory,
@@ -217,6 +218,21 @@ def can_see_lot_page_view_history(user, lot):
     if lot.is_owned_by(user):
         return True
     return bool(lot.auction_id and lot.auction.permission_check(user))
+
+
+def seller_bap_level(lot):
+    """The seller's breeder award level in the lot's club, for a badge by their name, or ""."""
+    club = lot.auction.club if lot.auction else None
+    if not club or not club.enable_breeder_award_program:
+        return ""
+    tos = lot.auctiontos_seller
+    member = tos.clubmember if tos and tos.clubmember_id else None
+    if not member or member.club_id != club.pk or member.is_deleted:
+        seller_user = lot.user or (tos.user if tos else None)
+        if not seller_user:
+            return ""
+        member = ClubMember.objects.filter(club=club, user=seller_user, is_deleted=False).first()
+    return member.bap_level if member else ""
 
 
 class LotPageViewHistoryView(LoginRequiredMixin, View):
@@ -581,6 +597,7 @@ class ViewLot(DetailView):
                 club = lot.auction.club
                 context["bap_club"] = club
                 context["bap_default_points"] = lot.default_bap_points(club)
+        context["seller_bap_level"] = seller_bap_level(lot)
         is_lot_creator = lot.is_owned_by(self.request.user)
         # Not lot.user, which is null for lots added through an unlinked TOS.
         context["is_lot_creator"] = is_lot_creator
