@@ -261,7 +261,7 @@ this only quotes its opening sentence.
 - **`notifications.py`** (386 lines)
   Email to mobile-push routing.
   `push_configured`, `user_prefers_push`, `user_has_app_push`, `notify_user`, `hold_emails`, `held_emails_already_went`, `settle_held_emails`, `notify_running_total`, `send_fcm_message`, `send_fcm_data_message`
-- **`palette_actions.py`** (19145 lines)
+- **`palette_actions.py`** (19252 lines)
   The things the command palette's assist, and ``/mcp/``, are allowed to do.
 - **`palette_assist.py`** (2319 lines)
   Natural-language orchestration for the command palette.
@@ -848,7 +848,7 @@ this only quotes its opening sentence.
   `Helpers`, `SwitchTests`, `OrganizerTests`, `NameMatchTests`, `WordingTests`, `SpeakerDuplicateFlagTests`
 - **`test_speaker_public.py`** (971 lines)
   The public speaker directory: adding yourself, "This is me" claims, what search engines see, and
-- **`test_speakers.py`** (1454 lines)
+- **`test_speakers.py`** (1570 lines)
   Tests for the speaker directory: the NEC WordPress import, visibility, the list and map view,
 - **`test_species.py`** (5452 lines)
   Tests for scientific names on lots: matching, the picker, labels, and genus BAP points.
