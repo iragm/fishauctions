@@ -1,0 +1,33 @@
+{% comment %}Issue 957: a phone that scans a second label without the app is offered its store. app_store_nudge comes from lot_pages.app_store_for_qr_scan, so this renders nothing until the store link is set. The scan count and "Don't show again" live in localStorage, so it works signed out too. Not over the won-lot feedback dialog; the store button counts as "Don't show again"; closing with the X asks again on the next scan.{% endcomment %}
+{% if app_store_nudge and not show_feedback_dialog %}
+<div class="modal fade" id="appStoreNudge" tabindex="-1" aria-labelledby="appStoreNudgeLabel" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h5 class="modal-title" id="appStoreNudgeLabel">Get the app</h5>
+                <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal" aria-label="Close"></button>
+            </div>
+            <div class="modal-body">The app reads lot labels with the camera and tells you when your lots are about to sell.</div>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-secondary" id="appStoreNudgeNever" data-bs-dismiss="modal">Don't show again</button>
+                <a class="btn btn-primary" id="appStoreNudgeGo" href="{{ app_store_nudge.url }}" rel="noopener">Get it on {{ app_store_nudge.name }}</a>
+            </div>
+        </div>
+    </div>
+</div>
+<script>
+document.addEventListener('DOMContentLoaded', function () {
+  var scansKey = 'app-store-nudge-scans', neverKey = 'app-store-nudge-never', scans;
+  try {
+    if (localStorage.getItem(neverKey)) { return; }
+    scans = (parseInt(localStorage.getItem(scansKey), 10) || 0) + 1;
+    localStorage.setItem(scansKey, String(scans));
+  } catch (e) { return; }
+  if (scans < 2 || !window.bootstrap) { return; }
+  var never = function () { try { localStorage.setItem(neverKey, '1'); } catch (e) {} };
+  document.getElementById('appStoreNudgeNever').addEventListener('click', never);
+  document.getElementById('appStoreNudgeGo').addEventListener('click', never);
+  bootstrap.Modal.getOrCreateInstance(document.getElementById('appStoreNudge')).show();
+});
+</script>
+{% endif %}
