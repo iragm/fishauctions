@@ -641,7 +641,7 @@ this only quotes its opening sentence.
   `ViewLotTest`, `AuctionModelTests`, `LotModelTests`, `LotModelConcurrencyTests`, `ChatSubscriptionTests`, `EmailUnseenChatsTests`
 - **`test_lot_money_fixes.py`** (502 lines)
   Regression tests for taking a lot away from a winner, and the money and 500s around it.
-- **`test_lot_page_fixes.py`** (361 lines)
+- **`test_lot_page_fixes.py`** (367 lines)
   The lot page and label fixes: the SOLD stamp, online labels only once sold, pasted images, the upload
   `image_bytes`, `SoldStampTests`, `OnlineLabelsOnlyOnceSoldTests`, `PastedImageTests`, `UploadTooLargeTests`, `CopiedLotTests`, `WatchNoteTests`, `ShareOutbidAndWinBurstTests`, `WinnerBroadcastAnonymityTests`, `SellerBapLevelBadgeTests`
 - **`test_lot_page_views.py`** (377 lines)
@@ -1347,7 +1347,7 @@ Every view on the site, split by the part of it the view belongs to.
 - **`logistics.py`** (95 lines)
   Online auctions after bidding: the logistics page, its tap to cross a name off, its scanner, and the admin's
   `AuctionLogistics`, `AuctionLogisticsMark`, `AuctionLogisticsScan`, `AuctionPostEndBanner`
-- **`lot_pages.py`** (1479 lines)
+- **`lot_pages.py`** (1483 lines)
   One lot: its page, its photos, and creating or editing it.
 - **`moderation.py`** (224 lines)
   The copyright policy page, the notice form, and the report button on a lot.

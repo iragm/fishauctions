@@ -221,9 +221,13 @@ def can_see_lot_page_view_history(user, lot):
 
 
 def seller_bap_level(lot):
-    """The seller's breeder award level in the lot's club, for a badge by their name, or ""."""
+    """The seller's breeder award level in the lot's club, for a badge by their name, or "".
+
+    Only beside a name: a seller shown as a bare bidder number stays one, since a level next to the number
+    and the club's public leaderboard together could say who they are.
+    """
     club = lot.auction.club if lot.auction else None
-    if not club or not club.enable_breeder_award_program:
+    if not club or not club.enable_breeder_award_program or not lot.user_id:
         return ""
     tos = lot.auctiontos_seller
     member = tos.clubmember if tos and tos.clubmember_id else None

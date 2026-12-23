@@ -327,6 +327,8 @@ class SellerBapLevelBadgeTests(StandardTestCase):
         ClubDiscordRole.objects.create(club=cls.club, role_name="Master Breeder", bap_points_for_role=100)
         ClubDiscordRole.objects.create(club=cls.club, role_name="Members", is_paid_role=True)
         cls.member = ClubMember.objects.create(club=cls.club, user=cls.user, name="Seller", bap_points=40)
+        cls.unsoldLot.user = cls.user
+        cls.unsoldLot.save()
 
     def badge(self):
         return self.client.get(self.unsoldLot.lot_link)
@@ -359,3 +361,7 @@ class SellerBapLevelBadgeTests(StandardTestCase):
         ClubMember.objects.create(club=other, user=self.user, name="Seller", bap_points=500)
         ClubMember.objects.filter(pk=self.member.pk).update(bap_points=0)
         self.assertNotContains(self.badge(), "Elsewhere Legend")
+
+    def test_no_badge_beside_a_bare_bidder_number(self):
+        Lot.objects.filter(pk=self.unsoldLot.pk).update(user=None)
+        self.assertNotContains(self.badge(), "bi-award")
