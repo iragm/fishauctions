@@ -863,7 +863,7 @@ this only quotes its opening sentence.
 - **`test_species_search.py`** (188 lines)
   Lot searches that know species by every name, and the lot form's one-click add of a missing species.
   `LotSearchBySpeciesTests`, `SpeciesQuickCreateTests`
-- **`test_species_synonyms.py`** (376 lines)
+- **`test_species_synonyms.py`** (408 lines)
   Old scientific names: the FishBase import, matching by them, the "formerly" window and the duplicate read.
   `SynonymImportTests`, `RenameInPlaceTests`, `UnattendedImportTests`, `MatchingByOldNameTests`, `FormerlyDisplayTests`, `RenamedDuplicatesReadTests`
 - **`test_square.py`** (1311 lines)
@@ -1058,9 +1058,9 @@ The library: documents people upload, read into text, and searched from ``/libra
 - **`import_clubs.py`** (63 lines)
   Import a curated CSV of aquarium clubs.  See auctions/club_import.py for why this is a CSV.
   `Command`
-- **`import_fishbase.py`** (568 lines)
+- **`import_fishbase.py`** (618 lines)
   Load the species picklist from a pinned FishBase snapshot, plus the curated aquarium list.
-  `Command`
+  `loaded_snapshot`, `Command`
 - **`import_nec_speakers.py`** (415 lines)
   Import the Northeast Council's speaker database from a WordPress WXR export.
   `clean_text`, `Command`
@@ -1127,7 +1127,7 @@ The site's Model Context Protocol server, and the tool catalogue behind it.
   ``/mcp/admin/``: the site as its superusers' agents read it, and the changes they may only propose.
 - **`admin_reports.py`** (2212 lines)
   Nineteen reports on ``/mcp/admin/`` that each settle one growth decision, read-only and with nobody named.
-- **`admin_species.py`** (1330 lines)
+- **`admin_species.py`** (1328 lines)
   The species list's upkeep on ``/mcp/admin/``: five reads, and nine changes only a proposal makes.
 - **`admin_struggles.py`** (716 lines)
   Where people struggle, read out of what auctions already record: two reads on ``/mcp/admin/``.

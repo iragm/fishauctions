@@ -36,7 +36,7 @@ from django.utils import timezone
 
 from auctions import aquarium_species, species_synonyms
 from auctions.fishbase import DATABASES, DEFAULT_DATABASES, FISHBASE_VERSION, available_versions, parquet_url
-from auctions.models import Lot, Species, SpeciesCommonName, normalize_species_name
+from auctions.models import ChunkedJobState, Lot, Species, SpeciesCommonName, normalize_species_name
 from auctions.species_categories import assign_categories
 
 logger = logging.getLogger(__name__)
@@ -44,8 +44,25 @@ logger = logging.getLogger(__name__)
 #: Held while an import runs, so a second (the monthly task, an approved proposal, a terminal) waits.
 RUNNING_KEY = "import_fishbase:running"
 RUNNING_SECONDS = 2 * 60 * 60
-#: The snapshot the last full import loaded, for species_dashboard's summary.
-LOADED_KEY = "import_fishbase:loaded"
+#: The snapshot the last full import loaded, kept as ``ChunkedJobState(name=LOADED_JOB).cursor`` (vYY.MM as
+#: YYMM), in the database, since a flushed cache would forget it.
+LOADED_JOB = "import_fishbase:loaded"
+
+
+def _version_number(version):
+    """``v26.06`` -> ``2606``; 0 for anything else."""
+    match = re.fullmatch(r"v(\d{2})\.(\d{2})", version or "")
+    return int(match.group(1) + match.group(2)) if match else 0
+
+
+def loaded_snapshot():
+    """The FishBase snapshot the last full import loaded, like ``v26.06``, or ``None``."""
+    state = ChunkedJobState.objects.filter(name=LOADED_JOB).first()
+    if not state or not state.cursor:
+        return None
+    return f"v{state.cursor // 100:02d}.{state.cursor % 100:02d}"
+
+
 #: What Species.save() rebuilds from the fields an import sets.
 DERIVED_FIELDS = {"scientific_name", "common_name_normalized", "trade_rank", "genus", "species", "variety"}
 
@@ -92,6 +109,11 @@ class Command(BaseCommand):
             ),
         )
         parser.add_argument("--dry-run", action="store_true", help="Parse and report, but write nothing.")
+        parser.add_argument(
+            "--allow-older",
+            action="store_true",
+            help="Load a snapshot older than the one loaded last (it puts renamed species' old names back).",
+        )
         parser.add_argument(
             "--strict",
             action="store_true",
@@ -178,9 +200,11 @@ class Command(BaseCommand):
             self.stderr.write(self.style.ERROR(message))
             return
 
-        version = options["snapshot"]
-        if version == "latest":
-            version = available_versions()[-1]
+        version = self._snapshot(options["snapshot"])
+        loaded = loaded_snapshot()
+        if loaded and _version_number(version) < _version_number(loaded) and not options["allow_older"]:
+            message = f"{loaded} is loaded; {version} is older and would undo its renames. Pass --allow-older."
+            raise CommandError(message)
         languages = {name.strip() for name in options["languages"].split(",") if name.strip()}
         databases = [name.strip() for name in options["databases"].split(",") if name.strip() in DATABASES]
         if not databases:
@@ -218,13 +242,36 @@ class Command(BaseCommand):
         if options["dry_run"]:
             return
         self.stdout.write(self.style.SUCCESS(f"Done: {total_created} species added, {total_updated} updated."))
-        cache.set(LOADED_KEY, version, None)
         if not options["skip_curated"]:
             self._load_curated(dry_run=False)
         if not options["keep_legacy"]:
             self._merge_legacy(dry_run=False)
         self._assign_categories(dry_run=False)
         self._recompute_trade_ranks(dry_run=False)
+        if _version_number(version):
+            ChunkedJobState.objects.update_or_create(
+                name=LOADED_JOB, defaults={"cursor": _version_number(version), "finished": timezone.now()}
+            )
+        # Lumped or renamed species still listed under their old name: a person merges those, so say so where
+        # site_health reads it.
+        stale = species_synonyms.renamed_duplicates().count()
+        if stale:
+            logger.warning("%s species are still listed under an old name; species_dashboard renamed", stale)
+
+    def _snapshot(self, asked):
+        """The snapshot to load: *asked*, or for ``latest`` the newest on the mirror. If the listing can't be
+        read, the newer of the one loaded last and the pin, so a mirror hiccup never stops the run."""
+        if asked != "latest":
+            return asked
+        try:
+            versions = available_versions()
+        except Exception:  # a mirror that is down or answers oddly: fall back, below
+            versions = []
+        if versions:
+            return versions[-1]
+        fallback = max(filter(None, (loaded_snapshot(), FISHBASE_VERSION)), key=_version_number)
+        self.stderr.write(self.style.WARNING(f"  couldn't list the mirror's snapshots; loading {fallback}"))
+        return fallback
 
     def _load_curated(self, *, dry_run):
         """The plants, invertebrates, live foods and cultivars FishBase doesn't carry."""
@@ -373,10 +420,13 @@ class Command(BaseCommand):
             response.raise_for_status()
         return parquet.read_table(io.BytesIO(response.content))
 
-    @staticmethod
-    def _column(table, name):
-        """A column as a Python list, or a list of Nones when the snapshot doesn't carry it."""
+    def _column(self, table, name):
+        """A column as a Python list, or a list of Nones when the snapshot doesn't carry it: an error under
+        ``--strict``, where nobody would notice a renamed column blanking every row."""
         if name not in table.column_names:
+            if getattr(self, "strict", False):
+                message = f"This snapshot has no {name} column; the import would blank it on every row."
+                raise CommandError(message)
             return [None] * table.num_rows
         return table.column(name).to_pylist()
 

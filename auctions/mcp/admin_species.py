@@ -253,11 +253,9 @@ def _renamed(limit, offset):
 
 def _loaded_snapshot() -> str | None:
     """The FishBase snapshot the last full import loaded, or ``None`` when none is recorded."""
-    from django.core.cache import cache
+    from auctions.management.commands.import_fishbase import loaded_snapshot
 
-    from auctions.management.commands.import_fishbase import LOADED_KEY
-
-    return cache.get(LOADED_KEY)
+    return loaded_snapshot()
 
 
 def _summary() -> dict[str, Any]:

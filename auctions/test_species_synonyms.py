@@ -256,6 +256,38 @@ class UnattendedImportTests(StandardTestCase):
             with self.assertRaises(httpx.HTTPError):
                 command._families(None, "v1", "fb")
 
+    def test_strict_refuses_a_snapshot_missing_a_column(self):
+        from django.core.management import CommandError
+
+        command = Command(stdout=StringIO())
+        command.strict = True
+        table = mock.Mock(column_names=["SpecCode"], num_rows=1)
+        with self.assertRaises(CommandError):
+            command._column(table, "Genus")
+
+    def test_an_older_snapshot_than_the_one_loaded_is_refused(self):
+        from django.core.management import CommandError, call_command
+
+        from auctions.management.commands import import_fishbase
+        from auctions.models import ChunkedJobState
+
+        ChunkedJobState.objects.create(name=import_fishbase.LOADED_JOB, cursor=2701)
+        self.assertEqual(import_fishbase.loaded_snapshot(), "v27.01")
+        with self.assertRaises(CommandError):
+            call_command("import_fishbase", "--snapshot", "v26.06", stdout=StringIO())
+
+    def test_latest_falls_back_when_the_mirror_cannot_be_listed(self):
+        from auctions.fishbase import FISHBASE_VERSION
+        from auctions.management.commands import import_fishbase
+
+        command = Command(stdout=StringIO(), stderr=StringIO())
+        with mock.patch.object(import_fishbase, "available_versions", side_effect=OSError("down")):
+            self.assertEqual(command._snapshot("latest"), FISHBASE_VERSION)
+        with mock.patch.object(import_fishbase, "available_versions", return_value=[]):
+            self.assertEqual(command._snapshot("latest"), FISHBASE_VERSION)
+        with mock.patch.object(import_fishbase, "available_versions", return_value=["v26.06", "v27.01"]):
+            self.assertEqual(command._snapshot("latest"), "v27.01")
+
     def test_a_row_merged_away_while_it_runs_is_not_brought_back(self):
         gone = make_species("Gymnocorymbus", "ternetzi", "Black tetra", speccode=3)
         stale = Species.objects.get(pk=gone.pk)
