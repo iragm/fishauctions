@@ -526,6 +526,8 @@
         <div class="mt-5 d-flex justify-content-center hide-fullscreen"><small class="text-muted hide-fullscreen">{% if show_footer_icon %}<img src="{% static 'icon-footer.png' %}" alt="" class="me-1" style="height:1.2em;width:auto;vertical-align:text-bottom;">{% endif %}{{ copyright_message | safe }}</small></div>
         <div class="mb-3 d-flex justify-content-center hide-fullscreen"><small class="text-muted hide-fullscreen"><a class="text-muted" href="{% url 'tos' %}">Terms</a> &middot; <a class="text-muted" href="{% url 'privacy_policy' %}">Privacy</a>{% if dmca_configured %} &middot; <a class="text-muted" href="{% url 'dmca' %}">Copyright / DMCA</a>{% endif %} &middot; <a class="text-muted" href="{% url 'help' %}">Help</a> &middot; <a class="text-muted" href="{% url 'support' %}">Contact</a></small></div>
         {% endif %}
+        {% comment %}Not on a club's own website, in the app, or (emptied there) on the auctioneer's live pages.{% endcomment %}
+        {% block holiday_effects %}{% if not club_site and not request.is_mobile_app %}<script src="{% static 'js/holiday_effects.js' %}" defer></script>{% endif %}{% endblock %}
         {% block extra_js %}
             {# Override this in templates to add extra javascript #}
         {% endblock %}
