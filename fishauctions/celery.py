@@ -24,6 +24,11 @@ app.autodiscover_tasks()
 # The library reads files on its own worker (the celery_documents service): parsing a big upload can
 # take an hour and a lot of memory, and must never hold up endauctions or take the main worker down.
 DOCUMENTS_QUEUE = "documents"
+# A message a worker took but hasn't acknowledged goes back on the queue after this long. Only acks_late tasks
+# (import_fishbase) wait that long to acknowledge, so it is set past their hard time limit: a run that is still
+# alive is never handed to a second worker, and one killed by a deploy runs again within two hours.
+app.conf.broker_transport_options = {"visibility_timeout": 2 * 60 * 60}
+
 app.conf.task_routes = {
     "auctions.tasks.index_document": {"queue": DOCUMENTS_QUEUE},
     "auctions.tasks.process_document_batch": {"queue": DOCUMENTS_QUEUE},

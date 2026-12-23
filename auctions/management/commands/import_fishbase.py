@@ -110,6 +110,11 @@ class Command(BaseCommand):
         )
         parser.add_argument("--dry-run", action="store_true", help="Parse and report, but write nothing.")
         parser.add_argument(
+            "--run-id",
+            default="",
+            help="Who holds the one-import-at-a-time lock (the Celery task id), so a rerun of it can take it back.",
+        )
+        parser.add_argument(
             "--allow-older",
             action="store_true",
             help="Load a snapshot older than the one loaded last (it puts renamed species' old names back).",
@@ -162,14 +167,22 @@ class Command(BaseCommand):
             self._check_version()
             return
         self.strict = options["strict"]
-        # One import at a time: two would each add the same new SpecCodes.
-        if not cache.add(RUNNING_KEY, timezone.now().isoformat(), RUNNING_SECONDS):
-            message = f"An import has been running since {cache.get(RUNNING_KEY)}; try again when it ends."
-            raise CommandError(message)
+        # One import at a time: two would each add the same new SpecCodes. A task redelivered after its worker
+        # was killed (a deploy) finds its own lock still held, and takes it back.
+        run_id = options["run_id"]
+        mark = f"{timezone.now().isoformat()} {run_id}".strip()
+        if not cache.add(RUNNING_KEY, mark, RUNNING_SECONDS):
+            held = cache.get(RUNNING_KEY) or ""
+            if not (run_id and held.endswith(f" {run_id}")):
+                message = f"An import has been running since {held.split(' ')[0]}; try again when it ends."
+                raise CommandError(message)
+            cache.set(RUNNING_KEY, mark, RUNNING_SECONDS)
         try:
             self._handle(**options)
         finally:
-            cache.delete(RUNNING_KEY)
+            # Only our own: a run that outlived its lock must not free one somebody else holds now.
+            if cache.get(RUNNING_KEY) == mark:
+                cache.delete(RUNNING_KEY)
 
     def _handle(self, **options):
         if options["purge"]:
