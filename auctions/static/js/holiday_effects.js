@@ -1,12 +1,12 @@
 /*
- * Small holiday touches on auction.fish's own pages: a hat on the navbar brand for the day, and
- * one short effect (confetti, snow, fireworks) the first page a visitor opens that day.
+ * Small holiday touches on auction.fish's own pages: a hat on the navbar brand, and a short effect
+ * (confetti, fireworks) on every page load. Snow is the exception: the first page of the day only.
  *
  * base.html loads this everywhere except a club's own website and the app; the auctioneer's live
  * pages empty {% block holiday_effects %}. The date is the browser's own, so each visitor gets
  * the holiday on their calendar. Under prefers-reduced-motion only the hat stays (it doesn't move).
  * Nothing here takes a click or covers a button: every layer is pointer-events: none.
- * ?holiday=<name> previews one on any day, and plays its effect every time.
+ * ?holiday=<name> previews one on any day, snow included every time.
  */
 (function () {
     'use strict';
@@ -163,16 +163,17 @@
         }
     }
 
-    // hat: [svg, css]; once: the effect for the day's first page; always: set up on every page.
+    // hat: [svg, css]; load: plays on every page load; daily: plays on the day's first page only;
+    // always: set up on every page.
     var HOLIDAYS = {
-        newyear: { hat: [HATS.party, 'left:-6px;top:-15px;transform:rotate(-18deg) scale(.8)'], once: confetti },
+        newyear: { hat: [HATS.party, 'left:-6px;top:-15px;transform:rotate(-18deg) scale(.8)'], load: confetti },
         valentine: { always: heartsOnClick },
         stpatrick: { hat: [HATS.topper, 'left:-10px;top:-13px;transform:rotate(-14deg) scale(.8)'] },
         easter: { hat: [HATS.bunny, 'left:-6px;top:-19px;z-index:-1;transform:scale(.85)'] },
-        july4: { once: fireworks },
+        july4: { load: fireworks },
         halloween: { hat: [HATS.witch, 'left:-12px;top:-15px;transform:rotate(-12deg) scale(.8)'] },
         thanksgiving: { hat: [HATS.pilgrim, 'left:-10px;top:-12px;transform:rotate(-14deg) scale(.8)'] },
-        christmas: { hat: [HATS.santa, 'left:-10px;top:-13px;transform:rotate(-14deg) scale(.8)'], once: snow }
+        christmas: { hat: [HATS.santa, 'left:-10px;top:-13px;transform:rotate(-14deg) scale(.8)'], daily: snow }
     };
 
     function start() {
@@ -186,10 +187,11 @@
         if (holiday.hat && brand) hat(brand, holiday.hat[0], holiday.hat[1], still);
         if (still || !Element.prototype.animate) return;
         if (holiday.always) holiday.always();
-        if (holiday.once) {
+        if (holiday.load) holiday.load(brand || document.body);
+        if (holiday.daily) {
             var key = 'holidayEffect', today = name + ':' + new Date().toDateString(), seen = null;
             try { seen = window.localStorage.getItem(key); window.localStorage.setItem(key, today); } catch (e) { seen = today; }
-            if (seen !== today || preview) holiday.once(brand || document.body);
+            if (seen !== today || preview) holiday.daily();
         }
     }
 

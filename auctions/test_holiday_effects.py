@@ -1,6 +1,9 @@
+from unittest import mock
+
 from django.template import loader
 from django.urls import reverse
 
+from auctions.models import Auction, Club
 from auctions.test_club_sites import ClubSiteCase
 from auctions.tests import StandardTestCase
 
@@ -15,7 +18,11 @@ class HolidayEffectsOnOurPagesTests(StandardTestCase):
         response = self.client.get(reverse("home"), HTTP_USER_AGENT="Mozilla/5.0 FishAuctionsApp/1.0 (Flutter; iOS)")
         self.assertNotContains(response, SCRIPT)
 
-    def test_not_on_the_auctioneers_live_pages(self):
+    @mock.patch.object(Auction, "use_check_in_mode", new_callable=mock.PropertyMock, return_value=True)
+    def test_not_on_the_auctioneers_live_pages(self, *_):
+        # Quick check-in is for an in-person auction that belongs to a club.
+        self.in_person_auction.club = Club.objects.create(name="Holiday test club")
+        self.in_person_auction.save()
         self.client.login(username=self.admin_user.username, password="testpassword")
         for name in (
             "auction_lot_winners_dynamic",
