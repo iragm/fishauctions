@@ -1,5 +1,5 @@
-{% comment %}Issue 957: a phone that scans a second label without the app is offered its store. app_store_nudge comes from lot_pages.app_store_for_qr_scan, so this renders nothing until the store link is set. The scan count and "Don't show again" live in localStorage, so it works signed out too; the store button counts as "Don't show again"; closing with the X asks again on the next scan.{% endcomment %}
-{% if app_store_nudge %}
+{% comment %}Issue 957: a phone that scans a second label without the app is offered its store. app_store_nudge comes from lot_pages.app_store_for_qr_scan, so this renders nothing until the store link is set. The scan count and "Don't show again" live in localStorage, so it works signed out too. Not over the won-lot feedback dialog; the store button counts as "Don't show again"; closing with the X asks again on the next scan.{% endcomment %}
+{% if app_store_nudge and not show_feedback_dialog %}
 <div class="modal fade" id="appStoreNudge" tabindex="-1" aria-labelledby="appStoreNudgeLabel" aria-hidden="true">
     <div class="modal-dialog modal-dialog-centered">
         <div class="modal-content">

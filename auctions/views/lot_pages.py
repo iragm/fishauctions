@@ -65,6 +65,7 @@ from auctions.models import (
     Lot,
     LotHistory,
     LotImage,
+    MobileDevice,
     PageView,
     Watch,
     distance_to,
@@ -298,12 +299,17 @@ def app_store_for_qr_scan(request):
         return None
     user_agent = request.META.get("HTTP_USER_AGENT", "")
     if any(device in user_agent for device in ("iPhone", "iPad", "iPod")):
-        name, url = "App Store", settings.APP_STORE_URL
+        name, url, platform = "App Store", settings.APP_STORE_URL, MobileDevice.PLATFORM_IOS
     elif "Android" in user_agent:
-        name, url = "Google Play", settings.PLAY_STORE_URL
+        name, url, platform = "Google Play", settings.PLAY_STORE_URL, MobileDevice.PLATFORM_ANDROID
     else:
         return None
-    return {"name": name, "url": url} if url else None
+    if not url:
+        return None
+    # A scanner app's own browser, or a link the app didn't catch, still means they have it.
+    if request.user.is_authenticated and MobileDevice.objects.filter(user=request.user, platform=platform).exists():
+        return None
+    return {"name": name, "url": url}
 
 
 class ViewLot(DetailView):

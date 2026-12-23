@@ -1,7 +1,12 @@
 """The app-store nudge on a lot opened from a label's QR code (issue 957)."""
 
-from django.test import override_settings
+import uuid
+from datetime import timedelta
 
+from django.test import override_settings
+from django.utils import timezone
+
+from auctions.models import MobileDevice
 from auctions.tests import StandardTestCase
 
 IPHONE = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148"
@@ -49,3 +54,19 @@ class AppStoreNudgeTests(StandardTestCase):
     def test_signed_in_too(self):
         self.client.force_login(self.user)
         self.assertContains(self.get(ANDROID), 'id="appStoreNudge"')
+
+    def test_not_for_someone_with_the_app_on_that_phone(self):
+        MobileDevice.objects.create(user=self.user, device_uuid=uuid.uuid4(), platform=MobileDevice.PLATFORM_ANDROID)
+        self.client.force_login(self.user)
+        self.assertNotContains(self.get(ANDROID), 'id="appStoreNudge"')
+        self.assertContains(self.get(IPHONE), 'id="appStoreNudge"')
+
+    def test_not_over_the_won_lot_feedback_dialog(self):
+        self.lot.winner = self.user
+        self.lot.date_end = timezone.now() - timedelta(days=3)
+        self.lot.feedback_rating = 0
+        self.lot.save()
+        self.client.force_login(self.user)
+        response = self.get(ANDROID)
+        self.assertContains(response, "You won this lot!")
+        self.assertNotContains(response, 'id="appStoreNudge"')
