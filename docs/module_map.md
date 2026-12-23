@@ -594,6 +594,8 @@ this only quotes its opening sentence.
 - **`test_history_tools.py`** (108 lines)
   ``recent_changes`` and ``club_history``: the filters, and a superuser reading every auction or club.
   `HistoryToolTests`
+- **`test_holiday_effects.py`** (49 lines)
+  `HolidayEffectsOnOurPagesTests`, `HolidayEffectsOnClubSitesTests`
 - **`test_image_links.py`** (208 lines)
   A picture added by link is fetched once and refused unless it comes back as one (:mod:`auctions.image_links`).
   `answer`, `ImageLinkTests`, `PinnedConnectionTests`, `UnchangedLinkTests`

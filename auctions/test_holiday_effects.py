@@ -37,7 +37,6 @@ class HolidayEffectsOnOurPagesTests(StandardTestCase):
                 self.assertEqual(response.status_code, 200)
                 self.assertNotContains(response, SCRIPT)
 
-
     def test_not_on_the_error_page(self):
         # Rendered with no request, so it can't tell a club's host or the app from ours.
         self.assertNotIn(SCRIPT, loader.get_template("500.html").render())
