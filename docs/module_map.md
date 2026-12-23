@@ -407,7 +407,7 @@ this only quotes its opening sentence.
 - **`test_auction_links.py`** (690 lines)
   Auction join links, the lot list's behaviour, and the Cloudflare image pipeline.
   `AuctionJoinLinksUserTests`, `AuctionTOSEmailChangeGuardTests`, `LinkAccountsCommandTests`, `LotListUXTests`, `CloudflareImagesTests`
-- **`test_auction_misc.py`** (592 lines)
+- **`test_auction_misc.py`** (603 lines)
   Tests for the smaller auction surfaces: pickup locations, stats, bulk pages, watching, images.
 - **`test_auction_nav.py`** (182 lines)
   `AuctionNavTests`, `ClubSidebarMembersLinkTests`

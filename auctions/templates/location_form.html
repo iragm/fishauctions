@@ -6,13 +6,13 @@
 {% block extra_js %}
 <script type="text/javascript">
     $( document ).ready(function() {
-        document.getElementById('id_location_coordinates').style.display = "none";
+        $('#id_location_coordinates').hide();
     });
     $('#location-form').submit(function(event){
         $(this).find(':input[type=submit]').prop('disabled', true);
     });
     $(document).ready(function() {
-        if(document.getElementById('id_mail_or_not_1').checked) {
+        if($('#id_mail_or_not_1').is(':checked')) {
             $('#non-mail').hide();
         } else {
             $('#non-mail').show();
@@ -23,7 +23,7 @@
         $('#id_mail_or_not_1').change(function(data) {
             $('#non-mail').hide();
         });
-        if(document.getElementById('id_users_must_coordinate_pickup').checked) {
+        if($('#id_users_must_coordinate_pickup').is(':checked')) {
             $('#div_id_pickup_time').hide();
             {% if auction.multi_location %}$('#div_id_second_pickup_time').hide();{% endif %}
         } else {
