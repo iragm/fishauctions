@@ -1,3 +1,4 @@
+from django.template import loader
 from django.urls import reverse
 
 from auctions.test_club_sites import ClubSiteCase
@@ -16,11 +17,23 @@ class HolidayEffectsOnOurPagesTests(StandardTestCase):
 
     def test_not_on_the_auctioneers_live_pages(self):
         self.client.login(username=self.admin_user.username, password="testpassword")
-        for name in ("auction_lot_winners_dynamic", "auction_lot_queue", "auction_self_check_in"):
+        for name in (
+            "auction_lot_winners_dynamic",
+            "auction_lot_queue",
+            "auction_lot_queue_current_lot",
+            "auction_self_check_in",
+            "auction_quick_check_in",
+            "auction_door_prizes",
+        ):
             with self.subTest(name=name):
                 response = self.client.get(reverse(name, kwargs={"slug": self.in_person_auction.slug}))
                 self.assertEqual(response.status_code, 200)
                 self.assertNotContains(response, SCRIPT)
+
+
+    def test_not_on_the_error_page(self):
+        # Rendered with no request, so it can't tell a club's host or the app from ours.
+        self.assertNotIn(SCRIPT, loader.get_template("500.html").render())
 
 
 class HolidayEffectsOnClubSitesTests(ClubSiteCase):
