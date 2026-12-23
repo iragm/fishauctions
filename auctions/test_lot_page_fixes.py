@@ -1,5 +1,6 @@
 """The lot page and label fixes: the SOLD stamp, online labels only once sold, pasted images, the upload
-size page, what a copied lot starts with, and where watched lots are.
+size page, what a copied lot starts with, where watched lots are, and the share button, outbid tab title and
+win burst.
 """
 
 import datetime
@@ -279,3 +280,26 @@ class WatchNoteTests(StandardTestCase):
         response = self.client.get(self.unsoldLot.lot_link)
         self.assertContains(response, "You can view your watched lots from the")
         self.assertContains(response, reverse("buying"))
+
+
+class ShareOutbidAndWinBurstTests(StandardTestCase):
+    def test_signed_in_lot_page_has_share_and_the_win_burst(self):
+        self.client.force_login(self.user)
+        response = self.client.get(self.unsoldLot.lot_link)
+        self.assertContains(response, 'id="share-lot"')
+        self.assertContains(response, "js/fish_burst")
+        self.assertContains(response, "window.fishBurst(")
+        self.assertContains(response, "Outbid · ")
+
+    def test_signed_out_page_has_no_per_user_bits(self):
+        response = self.client.get(self.unsoldLot.lot_link)
+        self.assertNotContains(response, 'id="share-lot"')
+        self.assertNotContains(response, "window.fishBurst(")
+        self.assertNotContains(response, "js/fish_burst")
+        self.assertNotContains(response, "outbid = true")
+
+    def test_sealed_bid_lot_never_says_outbid(self):
+        self.unsoldLot.auction.sealed_bid = True
+        self.unsoldLot.auction.save()
+        self.client.force_login(self.user)
+        self.assertNotContains(self.client.get(self.unsoldLot.lot_link), "outbid = true")
