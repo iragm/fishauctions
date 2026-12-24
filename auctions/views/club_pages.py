@@ -402,12 +402,8 @@ def club_website(club) -> str:
     """The club's own website, once it's on and its home page is published; else blank."""
     from auctions import club_sites
 
-    if not club.site_enabled:
-        return ""
-    site = club_sites.site_for_club(club, create=False)
-    if site is None or not site.pages.filter(path="", published=True, members_only=False).exists():
-        return ""
-    return club_sites.site_url(site)
+    site = club_sites.live_site(club)
+    return club_sites.site_url(site) if site is not None else ""
 
 
 class ClubMemberByUUIDView(ClubViewMixin, TemplateView):

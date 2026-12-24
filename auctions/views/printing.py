@@ -368,6 +368,7 @@ class LotLabelView(TemplateView, WeasyTemplateResponseMixin, AuctionViewMixin):
 
         labels = self.get_queryset().select_related(
             "auction",
+            "auction__club",
             "auctiontos_seller",
             "auctiontos_winner",
             "auctiontos_winner__pickup_location",
