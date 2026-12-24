@@ -1,9 +1,11 @@
 """The lot page and label fixes: the SOLD stamp, online labels only once sold, pasted images, the upload
-size page, what a copied lot starts with, and where watched lots are.
+size page, what a copied lot starts with, where watched lots are, the share button, outbid tab title and win
+burst, and the seller's breeder level badge.
 """
 
 import datetime
 import io
+from unittest import mock
 
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import TestCase
@@ -11,7 +13,7 @@ from django.urls import reverse
 from django.utils import timezone
 
 from auctions.forms import CreateLotForm
-from auctions.models import Auction, AuctionTOS, Lot, LotImage, PickupLocation
+from auctions.models import Auction, AuctionTOS, Club, ClubDiscordRole, ClubMember, Lot, LotImage, PickupLocation
 from auctions.services import clone_lot_values
 
 from .tests import StandardTestCase, WritableMediaRoot, give_contact_info
@@ -279,3 +281,87 @@ class WatchNoteTests(StandardTestCase):
         response = self.client.get(self.unsoldLot.lot_link)
         self.assertContains(response, "You can view your watched lots from the")
         self.assertContains(response, reverse("buying"))
+
+
+class ShareOutbidAndWinBurstTests(StandardTestCase):
+    def test_signed_in_lot_page_has_share_and_the_win_burst(self):
+        self.client.force_login(self.user)
+        response = self.client.get(self.unsoldLot.lot_link)
+        self.assertContains(response, 'id="share-lot"')
+        self.assertContains(response, "js/fish_burst")
+        self.assertContains(response, "window.fishBurst(")
+        self.assertContains(response, "Outbid · ")
+
+    def test_signed_out_page_has_no_per_user_bits(self):
+        response = self.client.get(self.unsoldLot.lot_link)
+        self.assertNotContains(response, 'id="share-lot"')
+        self.assertNotContains(response, "window.fishBurst(")
+        self.assertNotContains(response, "js/fish_burst")
+        self.assertNotContains(response, "outbid = true")
+
+    def test_sealed_bid_lot_never_says_outbid(self):
+        self.unsoldLot.auction.sealed_bid = True
+        self.unsoldLot.auction.save()
+        self.client.force_login(self.user)
+        self.assertNotContains(self.client.get(self.unsoldLot.lot_link), "outbid = true")
+
+
+class WinnerBroadcastAnonymityTests(StandardTestCase):
+    def test_setting_a_winner_broadcasts_anonymous_for_a_hidden_username(self):
+        self.online_tos.user.userdata.username_visible = False
+        self.online_tos.user.userdata.save()
+        tos = AuctionTOS.objects.get(pk=self.online_tos.pk)
+        with mock.patch.object(Lot, "send_websocket_message") as send:
+            self.unsoldLot.add_winner_message(self.admin_user, tos, 10)
+        self.assertEqual(send.call_args[0][0]["high_bidder_name"], "Anonymous")
+
+
+class SellerBapLevelBadgeTests(StandardTestCase):
+    @classmethod
+    def setUpTestData(cls):
+        super().setUpTestData()
+        cls.club = Club.objects.create(name="Badge Club", enable_breeder_award_program=True)
+        cls.online_auction.club = cls.club
+        cls.online_auction.save()
+        ClubDiscordRole.objects.create(club=cls.club, role_name="Fry Wrangler", bap_points_for_role=10)
+        ClubDiscordRole.objects.create(club=cls.club, role_name="Master Breeder", bap_points_for_role=100)
+        ClubDiscordRole.objects.create(club=cls.club, role_name="Members", is_paid_role=True)
+        cls.member = ClubMember.objects.create(club=cls.club, user=cls.user, name="Seller", bap_points=40)
+        cls.unsoldLot.user = cls.user
+        cls.unsoldLot.save()
+
+    def badge(self):
+        return self.client.get(self.unsoldLot.lot_link)
+
+    def test_shows_the_highest_level_reached(self):
+        response = self.badge()
+        self.assertContains(response, "bi-award")
+        self.assertContains(response, "Fry Wrangler")
+        self.assertNotContains(response, "Master Breeder")
+
+    def test_no_badge_without_points(self):
+        ClubMember.objects.filter(pk=self.member.pk).update(bap_points=0)
+        self.assertNotContains(self.badge(), "bi-award")
+
+    def test_no_badge_below_the_first_level(self):
+        ClubMember.objects.filter(pk=self.member.pk).update(bap_points=5)
+        self.assertNotContains(self.badge(), "bi-award")
+
+    def test_no_badge_when_the_club_has_no_bap(self):
+        Club.objects.filter(pk=self.club.pk).update(enable_breeder_award_program=False)
+        self.assertNotContains(self.badge(), "bi-award")
+
+    def test_no_badge_for_a_deleted_member(self):
+        ClubMember.objects.filter(pk=self.member.pk).update(is_deleted=True)
+        self.assertNotContains(self.badge(), "bi-award")
+
+    def test_another_clubs_levels_never_count(self):
+        other = Club.objects.create(name="Other Badge Club", enable_breeder_award_program=True)
+        ClubDiscordRole.objects.create(club=other, role_name="Elsewhere Legend", bap_points_for_role=1)
+        ClubMember.objects.create(club=other, user=self.user, name="Seller", bap_points=500)
+        ClubMember.objects.filter(pk=self.member.pk).update(bap_points=0)
+        self.assertNotContains(self.badge(), "Elsewhere Legend")
+
+    def test_no_badge_beside_a_bare_bidder_number(self):
+        Lot.objects.filter(pk=self.unsoldLot.pk).update(user=None)
+        self.assertNotContains(self.badge(), "bi-award")

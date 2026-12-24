@@ -2012,6 +2012,22 @@ class ClubMember(CachedPropertiesMixin, ContactRecord):
         return "Membership"
 
     @cached_property
+    def bap_level(self):
+        """The name of the highest BAP level this member has reached, or "".
+
+        A club's BAP levels are its Discord roles that have a point threshold; the lot page shows the
+        seller's as a badge. Nothing when the club has no breeder award program.
+        """
+        if not self.club.enable_breeder_award_program or not self.bap_points:
+            return ""
+        level = (
+            self.club.discord_roles.filter(bap_points_for_role__gt=0, bap_points_for_role__lte=self.bap_points)
+            .order_by("-bap_points_for_role")
+            .first()
+        )
+        return level.role_name if level else ""
+
+    @cached_property
     def discord_role(self):
         """The ClubDiscordRole this member should have: manual override > None if unconfigured > unpaid role
         if expired > highest BAP/HAP threshold met > paid role > unpaid role > None.
@@ -4254,6 +4270,9 @@ class Species(models.Model):
                 synonym.save()
                 carried.add(synonym.name_normalized)
         lost_name = normalize_species_name(duplicate.scientific_name)
+        if lost_name and not duplicate.variety:
+            # Kept apart from the row now merged in: the two were the same fish after all.
+            self.synonyms.filter(name_normalized=lost_name, kept_apart=True).update(kept_apart=False)
         if (
             lost_name
             and not duplicate.variety
@@ -4530,6 +4549,11 @@ class SpeciesSynonym(models.Model):
     renamed_on.help_text = (
         "When the site found the rename.  The old name is shown as 'formerly' for FORMERLY_SHOWN_YEARS "
         "after this; blank means never shown."
+    )
+    kept_apart = models.BooleanField(default=False)
+    kept_apart.help_text = (
+        "An admin said the live species carrying this name is a different fish: the name never answers with "
+        "this species, and the pair leaves the renamed list.  Imports keep it."
     )
     created = models.DateTimeField(auto_now_add=True)
 
@@ -9450,7 +9474,7 @@ class Lot(CachedPropertiesMixin, models.Model):
                 "info": "LOT_END_WINNER",
                 "message": message,
                 "high_bidder_pk": tos.user.pk if tos.user else -1,
-                "high_bidder_name": tos.display_name_for_admins,
+                "high_bidder_name": tos.display_name,  # every viewer sees this: anonymity holds
                 "current_high_bid": winning_price,
             }
         )

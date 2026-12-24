@@ -105,6 +105,25 @@ class SynonymImportTests(StandardTestCase):
         self.assertEqual(synonym.renamed_on, timezone.localdate())
         self.assertTrue(Species.objects.filter(pk=old.pk).exists(), "the old row is left for an admin to merge")
 
+    def test_a_homonym_that_is_still_another_species_valid_name_is_not_an_old_name(self):
+        # FishBase lists the same binomial by another author as a synonym of species 2, while species 3 is
+        # still validly called that. An earlier run stored it.
+        valid = make_species("Gymnocorymbus", "ternetzi", "Black tetra", speccode=3)
+        species_synonyms.record(self.tetra, "Gymnocorymbus ternetzi", "fishbase")
+        cached = SpeciesSearchCache.objects.create(search_text="gymnocorymbus ternetzi long fin", species=self.tetra)
+        # A SeaLifeBase row's old name is never weighed against FishBase's numbers.
+        shrimp = make_species("Neocaridina", "davidi", "Cherry shrimp", speccode=2, source="sealifebase")
+        species_synonyms.record(shrimp, "Gymnocorymbus ternetzi", "fishbase")
+        accepted = {"pelvicachromis pulcher": 1, "gymnocorymbus thayeri": 2, "gymnocorymbus ternetzi": 3}
+        rows = species_synonyms.synonym_rows(FIXTURE)
+        added, renamed = species_synonyms.import_fishbase_synonyms(rows, accepted=accepted)
+        self.assertEqual((added, renamed), (1, 0))
+        self.assertFalse(SpeciesSynonym.objects.filter(species=self.tetra, source="fishbase").exists())
+        self.assertFalse(SpeciesSearchCache.objects.filter(pk=cached.pk).exists())
+        self.assertTrue(shrimp.synonyms.exists())
+        self.assertEqual([species for species, _row in species_synonyms.current_species(valid)], [shrimp])
+        self.assertNotIn(self.tetra.pk, [species.pk for species in exact_matches("Gymnocorymbus ternetzi")])
+
     def test_a_species_fishbase_renames_in_place_keeps_its_old_name(self):
         fields = {
             "genus": "Hyphessobrycon",
@@ -434,6 +453,30 @@ class RenamedDuplicatesReadTests(AdminEndpointCase):
         self.assertEqual(row["species"]["species_id"], self.old.pk)
         self.assertEqual(row["now_called"]["species_id"], self.current.pk)
         self.assertEqual(row["renamed_on"], timezone.localdate().isoformat())
+
+    def test_kept_apart_leaves_the_list_and_stays_off_it_after_an_import(self):
+        from auctions import species_admin
+
+        self.assertEqual(species_admin.dismiss_duplicate(self.old), self.current)
+        self.assertFalse(species_synonyms.renamed_duplicates().exists())
+        rows = [(2, "Gymnocorymbus ternetzi")]
+        self.assertEqual(species_synonyms.import_fishbase_synonyms(rows), (0, 0))
+        self.assertFalse(species_synonyms.renamed_duplicates().exists())
+        # The old name no longer answers with the current species, and "formerly" is left alone.
+        self.assertEqual(exact_matches("Gymnocorymbus ternetzi"), [self.old])
+        self.assertIsNotNone(SpeciesSynonym.objects.get(species=self.current).renamed_on)
+
+    def test_only_the_renamed_row_keeps_apart_and_a_later_merge_undoes_it(self):
+        from auctions import species_admin
+
+        # The current species' own number touches nothing: it may be in other pairs.
+        self.assertIsNone(species_admin.dismiss_duplicate(self.current))
+        self.assertTrue(species_synonyms.renamed_duplicates().exists())
+        cached = SpeciesSearchCache.objects.create(search_text="gymnocorymbus ternetzi pair", species=self.current)
+        species_admin.dismiss_duplicate(self.old)
+        self.assertFalse(SpeciesSearchCache.objects.filter(pk=cached.pk).exists())
+        self.current.merge_duplicate(self.old)
+        self.assertEqual(exact_matches("Gymnocorymbus ternetzi"), [self.current])
 
     def test_the_summary_counts_them_and_find_species_reaches_an_old_name(self):
         summary = self.call("species_dashboard", {})["structuredContent"]

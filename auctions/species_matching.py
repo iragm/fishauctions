@@ -396,7 +396,7 @@ def exact_matches(text, user=None, club=None):
         found[species.pk] = species
     # An old scientific name answers with the species it is now called. Exact only, and after the live names.
     for synonym in (
-        SpeciesSynonym.objects.filter(name_normalized__in=candidates, species__variety="")
+        SpeciesSynonym.objects.filter(name_normalized__in=candidates, species__variety="", kept_apart=False)
         .filter(_visible(user, club, prefix="species__"))
         .select_related("species")
         .order_by("species__trade_rank", "-renamed_on")[:MAX_SUGGESTIONS]
@@ -704,7 +704,7 @@ def search_matches(text, limit=MAX_SUGGESTIONS, category=None, user=None, club=N
     phrases = _phrases(normalized)
     if phrases and not any(score == STRONG_SCORE for score, _ in scored.values()):
         for synonym in (
-            SpeciesSynonym.objects.filter(name_normalized__in=phrases, species__variety="")
+            SpeciesSynonym.objects.filter(name_normalized__in=phrases, species__variety="", kept_apart=False)
             .filter(_visible(user, club, prefix="species__"))
             .select_related("species")[: LLM_SHORTLIST_SIZE * 2]
         ):
@@ -800,7 +800,7 @@ def _shortlist(words, normalized, user=None, club=None, reading=""):
 
     # An old scientific name in the text: the species it became, whose epithet may no longer be spelt alike.
     add(
-        SpeciesSynonym.objects.filter(name_normalized__in=phrases, species__variety="")
+        SpeciesSynonym.objects.filter(name_normalized__in=phrases, species__variety="", kept_apart=False)
         .filter(_visible(user, club, prefix="species__"))
         .select_related("species")
     )
@@ -906,7 +906,7 @@ def _species_named(scientific_name, user=None, club=None):
         return named
     # A name science has since changed.
     old = (
-        SpeciesSynonym.objects.filter(name_normalized=normalize(name), species__variety="")
+        SpeciesSynonym.objects.filter(name_normalized=normalize(name), species__variety="", kept_apart=False)
         .filter(_visible(user, club, prefix="species__"))
         .select_related("species")
         .order_by("species__trade_rank", "-renamed_on")
