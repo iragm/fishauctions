@@ -21,7 +21,7 @@
       <form action="{% url 'create_paypal_order' uuid=invoice.no_login_link %}" method="post" class="d-inline me-2">
         {% csrf_token %}
         <button type="submit" class="btn btn-success">
-          <i class="bi bi-paypal"></i> Pay with PayPal
+          <i class="bi bi-paypal"></i> Pay {{ invoice.currency_symbol }}{{ invoice.amount_to_pay|floatformat:"-2" }} with PayPal
         </button>
       </form>
       {% endif %}
@@ -29,7 +29,7 @@
       <form action="{% url 'create_square_payment_link' uuid=invoice.no_login_link %}" method="post" class="d-inline">
         {% csrf_token %}
         <button type="submit" class="btn btn-success">
-          <i class="bi bi-credit-card"></i> Pay with Square
+          <i class="bi bi-credit-card"></i> Pay {{ invoice.currency_symbol }}{{ invoice.amount_to_pay|floatformat:"-2" }} with Square
         </button>
       </form>
       {% endif %}

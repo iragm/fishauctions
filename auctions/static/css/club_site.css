@@ -62,7 +62,7 @@ iframe { max-width: 100%; }
 .theme-dark .site-header { background: #0d0e10; color: #fff; border-bottom: 3px solid var(--site-primary); }
 .theme-dark .site-card { background: #22252b; border-color: #33373f; }
 .theme-dark .site-muted, .theme-dark .site-footer { color: #b5b5b5; }
-.theme-dark .site-list li, .theme-dark .site-announcement { border-color: #33373f; }
+.theme-dark .site-list li { border-color: #33373f; }
 .theme-dark .site-form input:not([type="checkbox"]):not([type="radio"]), .theme-dark .site-form select, .theme-dark .site-form textarea { background: #22252b; color: #e8e8e8; border-color: #444; }
 .theme-dark .site-draft { background: #4a3b00; color: #ffe9a8; border-color: #6b5600; }
 
@@ -129,7 +129,7 @@ iframe { max-width: 100%; }
 .note-editor.note-frame { border-color: rgba(127, 127, 127, .4); }
 .site-menu .sorting { opacity: .5; }
 .site-announcements { margin-top: 2rem; }
-.site-announcement { padding: .75rem 0; border-top: 1px solid #e5e5e5; }
+.site-announcement { padding: .75rem 1rem; margin-bottom: .5rem; background: rgba(127, 127, 127, .08); border: 1px solid rgba(127, 127, 127, .3); border-left: 4px solid var(--site-accent); border-radius: .25rem; }
 
 /* Round three: the footer, signing out from the menu, the home page's coming-up list, leaderboards. */
 .site-footer-text { margin: 0 0 .5rem; }
@@ -138,7 +138,7 @@ iframe { max-width: 100%; }
 .site-sign-out { margin: 0; display: inline; }
 .site-sign-out button { background: none; border: 0; border-bottom: 2px solid transparent; border-radius: 0; margin: 0; font: inherit; line-height: inherit; letter-spacing: inherit; text-transform: none; vertical-align: baseline; cursor: pointer; }
 .site-cancel { margin-left: 1rem; }
-.site-coming-up { margin-top: 2rem; }
+.site-coming-up { margin: 0 0 2rem; }
 .site-leaderboard li { display: flex; gap: .5rem; align-items: baseline; }
 .site-leaderboard li .site-muted:last-child { margin-left: auto; }
 
@@ -182,7 +182,7 @@ iframe { max-width: 100%; }
 .theme-app .site-card { background: var(--bs-secondary-bg, #303030); border-color: #444; }
 .theme-app .site-muted, .theme-app .site-footer { color: #adb5bd; }
 .theme-app .site-footer { background: var(--bs-tertiary-bg, #292929); }
-.theme-app .site-list li, .theme-app .site-announcement { border-color: #444; }
+.theme-app .site-list li { border-color: #444; }
 .theme-app .site-form input:not([type="checkbox"]):not([type="radio"]), .theme-app .site-form select, .theme-app .site-form textarea { background: #303030; color: #dee2e6; border-color: #555; }
 .theme-app .site-draft { background: #4a3b00; color: #ffe9a8; border-color: #6b5600; }
 .theme-app h1, .theme-app h2, .theme-app h3 { color: inherit; }

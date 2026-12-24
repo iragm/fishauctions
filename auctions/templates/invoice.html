@@ -239,7 +239,7 @@ document.addEventListener("DOMContentLoaded", function() {
                   data-bs-content="Pay this invoice using PayPal  "
                   data-bs-template='<div class="popover" role="tooltip"><div class="popover-header bg-info text-white"></div><div class="popover-body"></div></div>'
                 >
-                  <i class="bi bi-paypal"></i> Pay now
+                  <i class="bi bi-paypal"></i> Pay {{ invoice.currency_symbol }}{{ invoice.amount_to_pay|floatformat:"-2" }} now
                 </button>
             </form>
             {% endif %}
@@ -257,7 +257,7 @@ document.addEventListener("DOMContentLoaded", function() {
                   data-bs-content="Pay this invoice using Square  "
                   data-bs-template='<div class="popover" role="tooltip"><div class="popover-header bg-info text-white"></div><div class="popover-body"></div></div>'
                 >
-                  <i class="bi bi-credit-card"></i> Pay with Square
+                  <i class="bi bi-credit-card"></i> Pay {{ invoice.currency_symbol }}{{ invoice.amount_to_pay|floatformat:"-2" }} with Square
                 </button>
             </form>
             {% endif %}

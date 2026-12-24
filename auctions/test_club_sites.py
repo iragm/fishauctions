@@ -1158,9 +1158,13 @@ class WebsiteFormTests(ClubSiteCase):
         self.client.logout()
         self.club.allow_joining = True
         self.club.save()
-        self.assertContains(self.get("/contact/"), "Sign in to join")
-        self.assertEqual(self.send().status_code, 200)
-        self.assertFalse(self.answers().exists())
+        # Signed out: the form itself, with a way in for an account, and joining waits on the emailed link.
+        page = self.get("/contact/")
+        self.assertContains(page, 'name="email"')
+        self.assertContains(page, "Have an account?")
+        self.assertEqual(self.send().status_code, 302)
+        self.assertIsNone(self.answers().get().member)
+        self.answers().delete()
         self.client.force_login(self.outsider)
         response = self.send()
         self.assertEqual(response.status_code, 302)
@@ -4148,3 +4152,131 @@ class JoinAndMembersTests(SkillTests):
     def test_mcp_says_what_a_page_shows_and_how_many_posts(self):
         self.assertEqual(self.run_skill("read_site_page", {"page": "/join/"})["shows"], "page")
         self.assertEqual(self.run_skill("club_site", {})["post_count"], 0)
+
+
+class JoinByEmailTests(ClubSiteCase):
+    """A club taking new members here: a newcomer only confirms their email; an account joins in a click."""
+
+    def setUp(self):
+        super().setUp()
+        from auctions.models import SiteForm, SiteFormField
+
+        Club.objects.filter(pk=self.club.pk).update(allow_joining=True, enable_membership=True)
+        self.club.refresh_from_db()
+        self.form = SiteForm.objects.create(site=self.site, title="Join", kind="join")
+        SiteFormField.objects.create(form=self.form, label="Tanks", kind="text", required=True)
+        club_sites.save_page(self.site, self.admin, title="Join", path="join", body="", form=self.form)
+        number = uuid.uuid4().int
+        self.address = f"10.{number % 250}.{number // 250 % 250}.{number // 62500 % 250}"
+
+    def ask(self, email, client):
+        import re
+
+        from post_office.models import Email
+
+        with self.captureOnCommitCallbacks(execute=True):
+            response = client.post(
+                "/join/", {"name": "Pat Smith", "email": email}, HTTP_HOST=self.host, REMOTE_ADDR=self.address
+            )
+        self.assertEqual(response.status_code, 302)
+        message = Email.objects.filter(to=[email]).latest("pk")
+        self.assertIn(self.club.name, message.subject)
+        return urlsplit(re.search(r"https?://\S+", message.message).group(0)).path
+
+    def test_a_newcomer_joins_by_confirming_their_email(self):
+        from allauth.account.models import EmailAddress
+
+        from auctions.models import ClubMember
+
+        client = Client()
+        self.assertContains(self.get(f"/join/?sent={self.form.pk}", client=client), "Check your email")
+        link = self.ask("new.person@example.com", client)
+        # Asking makes no account; opening the link (a mail scanner) joins nobody.
+        self.assertFalse(User.objects.filter(email="new.person@example.com").exists())
+        self.assertContains(self.get(link, client=client), "Confirm")
+        self.assertFalse(User.objects.filter(email="new.person@example.com").exists())
+        with self.captureOnCommitCallbacks(execute=True):
+            response = client.post(link, HTTP_HOST=self.host)
+        self.assertEqual(response.status_code, 302)
+        user = User.objects.get(email="new.person@example.com")
+        self.assertEqual(user.get_full_name(), "Pat Smith")
+        self.assertTrue(EmailAddress.objects.get(user=user).verified)
+        member = ClubMember.objects.get(club=self.club, user=user)
+        self.assertEqual(member.source, "website")
+        self.assertContains(self.get(response["Location"], client=client), "Welcome to the club")
+        # A second tap by the person it signed in just carries on.
+        self.assertEqual(client.post(link, HTTP_HOST=self.host).status_code, 302)
+        # Good once: the same link again signs nobody in.
+        other = Client()
+        self.assertContains(other.post(link, HTTP_HOST=self.host), "used already")
+        self.assertNotIn("_auth_user_id", other.session)
+
+    def test_the_link_signs_in_to_an_account_the_address_already_has(self):
+        from allauth.account.models import EmailAddress
+
+        from auctions.models import ClubMember
+
+        client = Client()
+        link = self.ask("o@example.com", client)
+        EmailAddress.objects.create(user=self.outsider, email="o@example.com", verified=True, primary=True)
+        client.post(link, HTTP_HOST=self.host)
+        self.assertEqual(int(client.session["_auth_user_id"]), self.outsider.pk)
+        self.assertTrue(ClubMember.objects.filter(club=self.club, user=self.outsider).exists())
+        self.assertEqual(User.objects.filter(email="o@example.com").count(), 1)
+
+    def test_a_signed_in_person_joins_in_one_click(self):
+        from auctions.models import ClubMember
+
+        client = Client()
+        client.force_login(self.outsider)
+        with self.captureOnCommitCallbacks(execute=True):
+            response = client.post("/join/", {"name": ""}, HTTP_HOST=self.host, REMOTE_ADDR=self.address)
+        self.assertEqual(response.status_code, 302)
+        self.assertTrue(ClubMember.objects.filter(club=self.club, user=self.outsider).exists())
+
+    def test_a_mailing_link_cant_join_anyone(self):
+        from django.core import signing
+
+        from auctions import site_forms
+        from auctions.models import SiteFormSubmission
+
+        answer = SiteFormSubmission.objects.create(form=self.form, name="", email="x@example.com", answers=[])
+        forged = signing.dumps(answer.pk, salt=site_forms.CONFIRM_SALT)
+        self.assertIsNone(site_forms.confirm(forged))
+
+    def test_members_arent_offered_join_but_editors_still_see_it(self):
+        member = Client()
+        member.force_login(self.member)
+        self.site.menu_links.create(label="Become a member", url="/join/", place="footer")
+        SitePage.objects.filter(site=self.site, path="join").update(show_in_menu=True)
+        chrome = self.get("/", client=member).context
+        self.assertNotIn("/join/", [item["url"] for item in chrome["menu"]])
+        self.assertNotIn("/join/", [link["url"] for link in chrome["footer_links"]])
+        visitor = self.get("/", client=Client()).context
+        self.assertIn("/join/", [item["url"] for item in visitor["menu"]])
+        self.assertIn("/join/", [link["url"] for link in visitor["footer_links"]])
+
+    def test_home_page_puts_join_and_coming_up_first_and_boxes_announcements(self):
+        html = self.get("/", client=Client()).content.decode()
+        self.assertLess(html.index("Join the club"), html.index("data-edit-body"))
+
+    def test_a_link_never_swaps_the_account_a_browser_is_signed_in_to(self):
+        from auctions.models import ClubMember
+
+        link = self.ask("someone.else@example.com", Client())
+        signed_in = Client()
+        signed_in.force_login(self.outsider)
+        self.assertContains(signed_in.post(link, HTTP_HOST=self.host), "another account")
+        self.assertEqual(int(signed_in.session["_auth_user_id"]), self.outsider.pk)
+        self.assertFalse(User.objects.filter(email="someone.else@example.com").exists())
+        # Not used up: the address's owner can still follow it.
+        fresh = Client()
+        self.assertEqual(fresh.post(link, HTTP_HOST=self.host).status_code, 302)
+        self.assertTrue(ClubMember.objects.filter(club=self.club, user__email="someone.else@example.com").exists())
+
+    def test_a_join_form_on_the_home_page_keeps_home_in_the_menu(self):
+        from auctions.models import SitePage
+
+        SitePage.objects.filter(pk=self.home.pk).update(form=self.form)
+        self.assertNotIn("/", club_sites.join_paths(self.site))
+        self.assertIn("/join", club_sites.join_paths(self.site))
