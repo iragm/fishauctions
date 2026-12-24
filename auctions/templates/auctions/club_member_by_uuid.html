@@ -13,8 +13,17 @@
       <p class="text-muted small text-center mt-3">You're all paid up. You can renew again when your membership is close to expiring.</p>
     {% endif %}
   </div>
-  <div class="border-top d-flex flex-wrap justify-content-center gap-2 p-3">
-    <a class="btn btn-link btn-sm" href="{% url 'club_detail' slug=club.slug %}">Club page</a>
+  <div class="border-top d-flex flex-wrap justify-content-center align-items-center gap-2 p-3">
+    <a class="btn btn-link btn-sm" href="{{ club_home_url }}">Club page</a>
+    {% if my_points_url %}<a class="btn btn-link btn-sm" href="{{ my_points_url }}">My points</a>{% endif %}
+    {% if is_membership_owner %}
+    {% comment %}As on the club page: clickable even when paid up, which the server then refuses with its reason.{% endcomment %}
+    <form method="post" action="{% url 'club_leave' club.slug %}?next={{ request.path|urlencode }}" class="d-inline"
+          {% if not is_paid_member %}data-confirm="Leave {{ club.name }}? You can join again later." data-confirm-title="Leave {{ club.name }}?" data-confirm-ok="Leave club" data-confirm-variant="danger"{% endif %}>
+      {% csrf_token %}
+      <button type="submit" class="btn btn-link btn-sm"><i class="bi bi-box-arrow-right"></i> Leave club</button>
+    </form>
+    {% endif %}
   </div>
 </div>
 {% endblock %}

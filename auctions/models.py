@@ -3208,11 +3208,17 @@ class ClubEvent(models.Model):
         return self.title
 
     def get_absolute_url(self):
-        """Auction and pickup events link to the auction; others to the club page."""
+        """Auction and pickup events link to the auction; others to their page on the club's own website,
+        else to the club page (``?tab=`` keeps a member there, rather than sent to the website's home)."""
         related_auction = self.related_auction
         if related_auction:
             return related_auction.get_absolute_url()
-        return reverse("club_detail", kwargs={"slug": self.club.slug}) + f"#event-{self.pk}"
+        from auctions import club_sites
+
+        on_site = club_sites.event_address(self.club, self)
+        if on_site:
+            return on_site
+        return reverse("club_detail", kwargs={"slug": self.club.slug}) + f"?tab=auctions#event-{self.pk}"
 
     @property
     def related_auction(self):

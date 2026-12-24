@@ -1013,6 +1013,20 @@ def home_extras(site, user=None) -> dict:
     }
 
 
+def event_address(club, event) -> str:
+    """An event's page on the club's own website, in full; blank when the club has no live website with
+    an events page."""
+    if not club.site_enabled:
+        return ""
+    site = site_for_club(club, create=False)
+    if site is None or not site.pages.filter(path="", published=True).exists():
+        return ""
+    events_page = site.pages.filter(kind="events", published=True, members_only=False).first()
+    if events_page is None:
+        return ""
+    return site_url(site).rstrip("/") + page_url(events_page.path) + f"{event.pk}/"
+
+
 def current_auction(club):
     """The club's auction people are looking for now: the one running or the next one, else the last one."""
     from django.db.models import Q
