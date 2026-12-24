@@ -7,7 +7,7 @@
     {% csrf_token %}
     <input type="hidden" name="member_pk" value="{{ member.pk }}">
     <button type="submit" class="btn btn-success btn-sm">
-      <i class="bi bi-paypal"></i> PayPal
+      <i class="bi bi-paypal"></i> Pay {{ membership_invoice.currency_symbol }}{{ membership_invoice.amount_to_pay|floatformat:"-2" }} with PayPal
     </button>
   </form>
   {% endif %}
@@ -17,7 +17,7 @@
     <input type="hidden" name="member_pk" value="{{ member.pk }}">
     {% if post_member_uuid %}<input type="hidden" name="member_uuid" value="{{ member.uuid }}">{% endif %}
     <button type="submit" class="btn btn-success btn-sm">
-      <i class="bi bi-credit-card"></i> Square
+      <i class="bi bi-credit-card"></i> Pay {{ membership_invoice.currency_symbol }}{{ membership_invoice.amount_to_pay|floatformat:"-2" }} with Square
     </button>
   </form>
   {% endif %}

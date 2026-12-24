@@ -12181,6 +12181,11 @@ class Invoice(CachedPropertiesMixin, models.Model):
         """Check if this invoice has any refunds (negative payment amounts)"""
         return self.payments.filter(amount__lt=0).exists()
 
+    @property
+    def amount_to_pay(self):
+        """What a Pay button charges: what's still owed, as a positive amount."""
+        return abs(self.rounded_net_after_payments)
+
     @cached_property
     def rounded_net_after_payments(self):
         """net_after_payments rounded for cash: with refunds and under $1 it's $0; otherwise rounded in the

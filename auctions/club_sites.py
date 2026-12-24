@@ -1065,14 +1065,28 @@ def next_footer_position(site) -> int:
     return (site.menu_links.filter(place="footer").aggregate(top=Max("menu_order"))["top"] or 0) + 1
 
 
-def footer_links(site) -> list[dict]:
-    """The footer's own links, in their order, as the menu's are: ``label``, ``url`` and ``key``."""
+def footer_links(site, hide=frozenset()) -> list[dict]:
+    """The footer's own links, in their order, as the menu's are: ``label``, ``url`` and ``key``.
+    Links to an address in ``hide`` (``join_paths``, for a member) are left out."""
     links = site.menu_links.filter(place="footer").order_by("menu_order", "label")
     return [
         {"label": link.label, "url": safe_link(link.url), "key": f"link-{link.pk}", "pk": link.pk}
         for link in links
-        if safe_link(link.url)
+        if safe_link(link.url) and _bare(safe_link(link.url)) not in hide
     ]
+
+
+def _bare(url: str) -> str:
+    return url.split("#")[0].split("?")[0].rstrip("/") or "/"
+
+
+def join_paths(site) -> frozenset:
+    """The addresses of the site's pages that carry a join form: what a member needn't be offered."""
+    from .models import SiteForm
+
+    # Not the home page, even with a join form on it: a member still needs a way home.
+    paths = site.pages.filter(form__kind=SiteForm.KIND_JOIN).exclude(path="").values_list("path", flat=True)
+    return frozenset(_bare(page_url(path)) for path in paths)
 
 
 @transaction.atomic
@@ -1190,10 +1204,11 @@ def current_auction_address(club) -> str:
     return "/a" + reverse("club_current_auction", kwargs={"slug": club.slug}, urlconf=settings.ROOT_URLCONF)
 
 
-def menu(site, user=None):
+def menu(site, user=None, hide=frozenset()):
     """The site's menu: its pages and its links, in one order, as ``(label, url)``.
 
-    A link to the club's current auction is left out while the club has no auction at all.
+    A link to the club's current auction is left out while the club has no auction at all, and so is
+    anything at an address in ``hide`` (``join_paths``, for a member).
     """
     items = [
         (page.menu_order, page.title, page_url(page.path), page.pk, f"page-{page.pk}")
@@ -1203,7 +1218,7 @@ def menu(site, user=None):
         (link.menu_order, link.label, safe_link(link.url), None, f"link-{link.pk}")
         for link in site.menu_links.filter(place="menu")
     ]
-    items = [item for item in items if item[2]]
+    items = [item for item in items if item[2] and _bare(item[2]) not in hide]
     auction_link = current_auction_address(site.club)
     if any(item[2].rstrip("/") == auction_link.rstrip("/") for item in items) and current_auction(site.club) is None:
         items = [item for item in items if item[2].rstrip("/") != auction_link.rstrip("/")]
@@ -1439,17 +1454,19 @@ def chrome(request, site, can_edit: bool = False) -> dict:
 
     club = site.club
     slug = club.slug
+    # A member isn't offered Join; an editor still sees every item, to arrange them.
+    hide = join_paths(site) if not can_edit and is_member(club, request.user) else frozenset()
     data = {
         "site": site,
         "club": club,
-        "menu": menu(site, request.user),
+        "menu": menu(site, request.user, hide),
         "can_edit": can_edit,
         "on_primary": text_on(site.primary_color),
         "on_accent": text_on(site.accent_color),
         "link": link_color(site),
         "link_rgb": ", ".join(str(int(link_color(site)[i : i + 2], 16)) for i in (1, 3, 5)),
         "palette_css": palette_css(site),
-        "footer_links": footer_links(site),
+        "footer_links": footer_links(site, hide),
         "social_links": social_links(site),
         "calendar": calendar_links(site),
         "analytics_id": site.google_analytics_id if valid_analytics_id(site.google_analytics_id) else "",

@@ -7,10 +7,9 @@
 {% if page.path %}<h1 data-edit-title>{{ page.title }}</h1>{% elif can_edit %}<h1 data-edit-title class="site-edit-only">{{ page.title }}</h1>{% else %}<h1 class="visually-hidden">{{ club.name }}</h1>{% endif %}
 {% if announcements %}
 <section class="site-announcements" aria-label="Announcements">
-  {% for announcement in announcements %}<div class="site-announcement"><div class="site-muted">{{ announcement.sent_at|date:"F j, Y" }}</div>{{ announcement.text|linebreaksbr }}</div>{% endfor %}
+  {% for announcement in announcements %}<div class="site-announcement">{{ announcement.text|linebreaksbr }}</div>{% endfor %}
 </section>
 {% endif %}
-<div class="site-body" data-edit-body{% if inline_url %} data-save-url="{{ inline_url }}"{% endif %}>{{ body|safe }}</div>
 {% if current_auction or coming_up or join_url %}
 <section class="site-coming-up" aria-label="Coming up">
   {% if current_auction or join_url %}<p>{% if current_auction %}<a class="site-button" href="{{ current_auction.get_absolute_url }}">{{ current_auction.title }}</a> {% endif %}{% if join_url %}<a class="site-button site-button-plain" href="{{ join_url }}">Join the club</a>{% endif %}</p>{% endif %}
@@ -20,6 +19,7 @@
   </ul>{% endif %}
 </section>
 {% endif %}
+<div class="site-body" data-edit-body{% if inline_url %} data-save-url="{{ inline_url }}"{% endif %}>{{ body|safe }}</div>
 {% if page.kind == "news" %}
 <ul class="site-list">
   {% for post, url in posts %}<li><a href="{{ url }}">{{ post.title }}</a> <span class="site-muted">{{ post.published_on|date:"F j, Y" }}</span></li>{% endfor %}
