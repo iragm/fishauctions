@@ -45,7 +45,11 @@ class LayoutTests(TestCase):
         for template in EmailTemplate.objects.exclude(name__in=TOOLKIT_EMAILS):
             for field in ("html_content", "content"):
                 body = (getattr(template, field) or "").split("{% block content %}")[-1].strip()
-                body = body.removeprefix("{% load email_tags %}")
+                body = (
+                    body.removeprefix("{% load email_tags %}")
+                    .removeprefix("{% club_links %}")
+                    .removeprefix("{% load email_tags %}")
+                )
                 if not body:
                     continue
                 with self.subTest(template.name, field=field):

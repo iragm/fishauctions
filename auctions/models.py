@@ -11019,9 +11019,15 @@ class Lot(CachedPropertiesMixin, models.Model):
 
     @cached_property
     def qr_code(self):
-        """Full domain name URL used to for QR codes"""
-        current_site = Site.objects.get_current()
-        return f"https://{current_site.domain}{reverse('lot_by_pk_qr', kwargs={'pk': self.pk})}"
+        """Full domain name URL used to for QR codes: on the club's own website when it has one. The app
+        reads any host, by the ``/qr/<pk>/`` path."""
+        from auctions import club_sites
+
+        club = self.auction.club if self.auction_id and self.auction.club_id else None
+        host = club_sites.qr_host(club) or Site.objects.get_current().domain
+        # The root URLconf: printed from a club host, ``reverse`` would add ``/a/``, which the app refuses.
+        path = reverse("lot_by_pk_qr", kwargs={"pk": self.pk}, urlconf=settings.ROOT_URLCONF)
+        return f"https://{host}{path}"
 
     @property
     def seller_string(self):

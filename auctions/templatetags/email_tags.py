@@ -22,15 +22,66 @@ from auctions.email_footer import mailing_address
 register = template.Library()
 
 
+def club_site_for_email(context):
+    """The website of the club an email is about, once it's live; else None. Asked once per render."""
+    memo = context.render_context
+    if "email_club_site" not in memo:
+        from auctions import club_sites
+
+        memo["email_club_site"] = club_sites.live_site(club_for_email(context))
+    return memo["email_club_site"]
+
+
 def _footer_context(context):
     # NAVBAR_BRAND, not Site.name: the brand is what the site calls itself everywhere else, and
     # Site.name is left at "example.com" on a deployment that only ever set the domain.
-    return {
+    domain = context.get("domain") or Site.objects.get_current().domain
+    unsubscribe = context.get("unsubscribe") or ""
+    footer = {
         "site_name": settings.NAVBAR_BRAND,
-        "domain": context.get("domain") or Site.objects.get_current().domain,
+        "domain": domain,
+        "home_url": f"https://{domain}/",
+        "icon_url": f"https://{domain}/static/icon-footer.png",
         "mailing_address": mailing_address(),
-        "unsubscribe": context.get("unsubscribe") or "",
+        "unsubscribe_url": f"https://{domain}/unsubscribe/{unsubscribe}/" if unsubscribe else "",
     }
+    site = club_site_for_email(context)
+    if site is not None:
+        # Links go to the club's website, and its logo is already at the top (``email_club_header``).
+        # The sender named stays this site: the address and the opt-out are ours.
+        from auctions import club_sites
+
+        base = club_sites.link_base(site)
+        footer.update(home_url=club_sites.club_link(base, "/") or footer["home_url"], icon_url="")
+        if unsubscribe:
+            footer["unsubscribe_url"] = (
+                club_sites.club_link(base, f"/unsubscribe/{unsubscribe}/") or footer["unsubscribe_url"]
+            )
+    return footer
+
+
+class ClubLinksNode(template.Node):
+    def __init__(self, nodelist):
+        self.nodelist = nodelist
+
+    def render(self, context):
+        html = self.nodelist.render(context)
+        site = club_site_for_email(context)
+        if site is None:
+            return html
+        from auctions import club_sites
+
+        return club_sites.on_club_site(html, site)
+
+
+@register.tag
+def club_links(parser, token):
+    """``{% club_links %}...{% endclub_links %}`` around a whole email, HTML (``email/base.html``) or text
+    (every stored template's ``content``, migration 0578): an email about a club with a live website links
+    to that website, not here (:func:`auctions.club_sites.on_club_site`)."""
+    nodelist = parser.parse(("endclub_links",))
+    parser.delete_first_token()
+    return ClubLinksNode(nodelist)
 
 
 @register.inclusion_tag("email/footer.html", takes_context=True)

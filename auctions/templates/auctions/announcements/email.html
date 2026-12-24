@@ -1,4 +1,4 @@
-{% comment %}The emailed version of a club announcement. Deliberately plain: this is the same
+{% load email_tags %}{% club_links %}{% comment %}The emailed version of a club announcement. Deliberately plain: this is the same
 sentence that went to Discord and to people's phones, and the moment it grows a layout it stops
 being the same message. A club that wants a designed newsletter already has a newsletter tool.
 
@@ -23,4 +23,4 @@ every place it goes, so a link would only lead somewhere that repeats it.
     {% endif %}
     <td style="vertical-align:middle;font-size:14px;color:#555555;">{{ club.name }}</td>
   </tr></table>
-</div>
+</div>{% endclub_links %}

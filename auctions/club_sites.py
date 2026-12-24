@@ -72,6 +72,7 @@ APP_SEGMENTS = frozenset(
         "offline",
         "panel",
         "preferences",
+        "qr",
         "signup",
         "speakers",
         "summernote",
@@ -355,7 +356,7 @@ def forget_site(site) -> None:
     ours = site_domain()
     hosts = [f"{site.subdomain}.{ours}"] if ours else []
     hosts += list(site.domains.values_list("hostname", flat=True))
-    cache.delete_many([_host_key(host) for host in hosts])
+    cache.delete_many([_host_key(host) for host in hosts] + [_qr_key(site.club_id)])
 
 
 def host_of(request) -> str:
@@ -540,6 +541,74 @@ def site_url(site, request=None) -> str:
     host = primary_host(site) or f"{site.subdomain}.{site_domain()}"
     scheme = "http" if settings.DEBUG else "https"
     return f"{scheme}://{host}/"
+
+
+#: First segments a link rewritten onto a club's website keeps on this site: files, and the pages a
+#: club host would only send straight back here (sign-in, accounts, admin).
+_LINKS_STAY = frozenset({"static", "media", "sso", ".well-known"}) | {s.replace("\\", "") for s in MAIN_SITE_ONLY}
+
+
+def link_base(site) -> str:
+    """Where emailed and printed links to a club's website point: its subdomain here, never a custom
+    domain. Those links carry tokens (invoices, unsubscribing) and outlive the email, and a custom
+    domain's DNS is the club's to point elsewhere, or to let lapse."""
+    ours = site_domain()
+    if not ours:
+        return ""
+    scheme = "http" if settings.DEBUG else "https"
+    return f"{scheme}://{site.subdomain}.{ours}"
+
+
+def club_link(base: str, path: str) -> str:
+    """``path`` on this site, as an address on a club's website at ``base`` (:func:`link_base`): ``/`` is
+    its home page, the rest is under ``/a/``. Blank for files and account pages, which stay here."""
+    first = path.lstrip("/").split("/", 1)[0].split("?", 1)[0].split("#", 1)[0]
+    if first in _LINKS_STAY or not base:
+        return ""
+    if path in ("", "/") or path[:2] in ("/?", "/#"):
+        return base + (path or "/")
+    return f"{base}/a{path}"
+
+
+def on_club_site(text: str, site) -> str:
+    """Every link to this site in ``text`` (an email, rendered), pointed at the club's own website by
+    :func:`club_link`: an email about a club with a website sends its members there."""
+    from django.contrib.sites.models import Site
+
+    base = link_base(site)
+    hosts = {site_domain()}
+    try:
+        hosts.add(Site.objects.get_current().domain.lower())
+    except Site.DoesNotExist:
+        pass
+    hosts = sorted({host for host in hosts if host}, key=len, reverse=True)
+    if not hosts or not base:
+        return text
+    pattern = re.compile(
+        r"https?://(?:www\.)?(?:"
+        + "|".join(re.escape(host) for host in hosts)
+        + r")(?P<path>/[^\s\"'<>]*)?(?=[\s\"'<>]|$)",
+        re.IGNORECASE,
+    )
+    return pattern.sub(lambda match: club_link(base, match.group("path") or "/") or match.group(0), text)
+
+
+def _qr_key(club_pk) -> str:
+    return f"club-qr-host:{club_pk}"
+
+
+def qr_host(club) -> str:
+    """The host a lot label's QR code names: the club's subdomain once it has a live website (``/qr/``
+    there goes on to the lot, and the app reads any host), else blank for this site. Cached, as a sheet
+    of labels asks once per lot; :func:`forget_site` clears it."""
+    if club is None or not getattr(club, "site_enabled", False):
+        return ""
+
+    def find():
+        site = live_site(club)
+        return f"{site.subdomain}.{site_domain()}" if site is not None and site_domain() else ""
+
+    return cache.get_or_set(_qr_key(club.pk), find, 300)
 
 
 def page_url(path: str) -> str:
@@ -1013,13 +1082,21 @@ def home_extras(site, user=None) -> dict:
     }
 
 
+def live_site(club):
+    """The club's own website once it's on and its home page is published for everyone; else None."""
+    if club is None or not getattr(club, "site_enabled", False):
+        return None
+    site = site_for_club(club, create=False)
+    if site is None or not site.pages.filter(path="", published=True, members_only=False).exists():
+        return None
+    return site
+
+
 def event_address(club, event) -> str:
     """An event's page on the club's own website, in full; blank when the club has no live website with
     an events page."""
-    if not club.site_enabled:
-        return ""
-    site = site_for_club(club, create=False)
-    if site is None or not site.pages.filter(path="", published=True).exists():
+    site = live_site(club)
+    if site is None:
         return ""
     events_page = site.pages.filter(kind="events", published=True, members_only=False).first()
     if events_page is None:

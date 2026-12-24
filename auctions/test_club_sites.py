@@ -4371,3 +4371,92 @@ class LayoutSettingsTests(SkillTests):
         form.save()
         self.site.refresh_from_db()
         self.assertTrue(self.site.home_events_first and self.site.home_buttons)
+
+
+@isolated_cache("club-links-in-email")
+class ClubLinksInEmailTests(ClubSiteCase):
+    """Emails about a club with a live website, and its lot labels, use the club's address."""
+
+    def setUp(self):
+        super().setUp()
+        cache.clear()  # this class's own cache (isolated_cache), so a QR host from another test can't stick
+        self.base = club_sites.site_url(self.site).rstrip("/")
+
+    def test_links_to_this_site_move_onto_the_clubs_website(self):
+        html = (
+            f'<a href="https://{DOMAIN}/">home</a> <a href="https://www.{DOMAIN}/auctions/spring/?x=1">a</a> '
+            f'<img src="https://{DOMAIN}/static/icon.png"> <a href="https://{DOMAIN}/login/">in</a> '
+            f"https://{DOMAIN}.example.net/ https://{DOMAIN}/lots/5/."
+        )
+        out = club_sites.on_club_site(html, self.site)
+        self.assertIn(f'href="{self.base}/"', out)
+        self.assertIn(f'href="{self.base}/a/auctions/spring/?x=1"', out)
+        # Files and account pages stay here; another host that merely starts with ours is left alone.
+        self.assertIn(f"https://{DOMAIN}/static/icon.png", out)
+        self.assertIn(f"https://{DOMAIN}/login/", out)
+        self.assertIn(f"https://{DOMAIN}.example.net/", out)
+        self.assertIn(f"{self.base}/a/lots/5/.", out)
+
+    def test_an_email_about_the_club_names_the_club_and_links_to_its_website(self):
+        from django.template import Context, Template
+
+        source = (
+            '{% extends "email/base.html" %}{% block content %}'
+            '<a href="https://{{ domain }}/auctions/x/">See it</a>{% endblock %}'
+        )
+        out = Template(source).render(Context({"club": self.club, "domain": DOMAIN, "unsubscribe": "tok"}))
+        self.assertIn(f"{self.base}/a/auctions/x/", out)
+        self.assertIn(f"{self.base}/a/unsubscribe/tok/", out)
+        self.assertIn(f'href="{self.base}/"', out)
+        self.assertNotIn("icon-footer.png", out)
+        # Before the home page is published, nothing changes.
+        SitePage.objects.filter(pk=self.home.pk).update(published=False)
+        out = Template(source).render(Context({"club": self.club, "domain": DOMAIN}))
+        self.assertIn(f"https://{DOMAIN}/auctions/x/", out)
+        self.assertIn("icon-footer.png", out)
+
+    def test_a_label_qr_code_names_the_clubs_subdomain_and_still_opens_the_lot(self):
+        from auctions.models import Auction, Lot
+
+        auction = Auction.objects.create(
+            title="Spring",
+            created_by=self.admin,
+            club=self.club,
+            is_online=False,
+            date_start=timezone.now(),
+            date_end=timezone.now() + datetime.timedelta(days=1),
+        )
+        lot = Lot.objects.create(lot_name="Guppy", auction=auction, user=self.admin, quantity=1)
+        self.assertEqual(lot.qr_code, f"https://{self.host}/qr/{lot.pk}/")
+        response = self.get(f"/qr/{lot.pk}/")
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response["Location"], f"/a/qr/{lot.pk}/")
+        no_club = Lot.objects.create(lot_name="Tetra", user=self.admin, quantity=1)
+        self.assertNotIn(self.host, no_club.qr_code)
+
+    def test_the_text_part_moves_too_and_every_stored_template_is_wrapped(self):
+        from django.template import Context, Template
+        from post_office.models import EmailTemplate
+
+        unwrapped = [
+            t.name
+            for t in EmailTemplate.objects.all()
+            if (t.content or "").strip() and not t.content.startswith("{% load email_tags %}{% club_links %}")
+        ]
+        self.assertEqual(unwrapped, [], "Wrap a new template's text part in {% club_links %}, as 0578 did.")
+        text = "{% load email_tags %}{% club_links %}See https://{{ domain }}/lots/3/{% endclub_links %}"
+        out = Template(text).render(Context({"club": self.club, "domain": DOMAIN}))
+        self.assertEqual(out, f"See {self.base}/a/lots/3/")
+
+    def test_a_qr_code_printed_on_the_club_host_keeps_the_path_the_app_reads(self):
+        from django.urls import set_urlconf
+
+        from auctions.models import Lot
+
+        lot = Lot.objects.create(lot_name="Pleco", user=self.admin, quantity=1)
+        set_urlconf("auctions.club_site_urls")
+        try:
+            self.assertTrue(lot.qr_code.endswith(f"/qr/{lot.pk}/"))
+            self.assertNotIn("/a/qr/", lot.qr_code)
+        finally:
+            set_urlconf(None)
