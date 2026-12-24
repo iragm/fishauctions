@@ -583,5 +583,5 @@ class SiteFormFieldForm(forms.ModelForm):
 
 
 SiteFormFieldFormSet = forms.inlineformset_factory(
-    SiteForm, SiteFormField, form=SiteFormFieldForm, extra=3, can_delete=True, max_num=50, validate_max=True
+    SiteForm, SiteFormField, form=SiteFormFieldForm, extra=1, can_delete=True, max_num=50, validate_max=True
 )

@@ -1152,13 +1152,16 @@ class WebsiteFormTests(ClubSiteCase):
 
         self.form.kind = "join"
         self.form.save()
+        self.assertContains(self.get("/contact/"), "isn&#x27;t taking new members")
+        self.client.force_login(self.outsider)
+        self.assertContains(self.send(), "isn&#x27;t taking new members")
+        self.client.logout()
+        self.club.allow_joining = True
+        self.club.save()
         self.assertContains(self.get("/contact/"), "Sign in to join")
         self.assertEqual(self.send().status_code, 200)
         self.assertFalse(self.answers().exists())
         self.client.force_login(self.outsider)
-        self.assertContains(self.send(), "isn&#x27;t taking new members")
-        self.club.allow_joining = True
-        self.club.save()
         response = self.send()
         self.assertEqual(response.status_code, 302)
         member = ClubMember.objects.get(club=self.club, user=self.outsider)
@@ -4027,3 +4030,121 @@ class SupportProofTests(ClubSiteCase):
     def test_a_stale_sign_in_without_cookies_says_so(self):
         response = self.get("/sso/callback/?state=x&code=y", client=Client())
         self.assertContains(response, "cookies", status_code=400)
+
+
+class JoinAndMembersTests(SkillTests):
+    """Join goes to the club's own join page, and knows who's in already."""
+
+    def setUp(self):
+        super().setUp()
+        from auctions.models import SiteForm
+
+        Club.objects.filter(pk=self.club.pk).update(allow_joining=True, enable_membership=True)
+        self.club.refresh_from_db()
+        self.form = SiteForm.objects.create(site=self.site, title="Join", kind="join")
+        self.join = club_sites.save_page(self.site, self.admin, title="Join", path="join", body="", form=self.form)
+        number = uuid.uuid4().int
+        self.address = f"10.{number % 250}.{number // 250 % 250}.{number // 62500 % 250}"
+
+    def home_join(self, user=None):
+        client = Client()
+        if user:
+            client.force_login(user)
+        return self.get("/", client=client).context.get("join_url")
+
+    def test_home_join_goes_to_the_sites_join_page_and_not_for_members(self):
+        self.assertEqual(self.home_join(), "/join/")
+        self.assertEqual(self.home_join(self.outsider), "/join/")
+        self.assertEqual(self.home_join(self.member), "")
+        # A closed form, a draft page or joining turned off: the club page's Join instead.
+        self.form.is_open = False
+        self.form.save()
+        club_page = "/a" + reverse("club_detail", kwargs={"slug": self.club.slug})
+        self.assertEqual(self.home_join(), club_page)
+        self.form.is_open = True
+        self.form.save()
+        Club.objects.filter(pk=self.club.pk).update(allow_joining=False)
+        self.assertEqual(self.home_join(), club_page)
+        Club.objects.filter(pk=self.club.pk).update(enable_membership=False)
+        self.assertEqual(self.home_join(), "")
+
+    def test_a_member_sees_their_membership_not_the_form(self):
+        client = Client()
+        client.force_login(self.member)
+        page = self.get("/join/", client=client)
+        self.assertContains(page, "You're a member")
+        self.assertContains(page, "Your membership")
+        self.assertNotContains(page, 'name="email"')
+        self.assertNotContains(page, "Sign in")
+        # Even with self-joining off, a member still sees where they stand.
+        Club.objects.filter(pk=self.club.pk).update(allow_joining=False)
+        self.assertNotContains(self.get("/join/", client=client), "taking new members")
+        # In a club that charges dues, someone who never paid isn't told they're a member.
+        Club.objects.filter(pk=self.club.pk).update(membership_system="january_first", membership_annual_fee=10)
+        self.assertContains(self.get("/join/", client=client), "dues are due")
+
+    def test_joining_signed_in_asks_no_name_or_email_and_tells_the_club_once(self):
+        from post_office.models import Email
+
+        from auctions.models import ClubMember, SiteFormSubmission
+
+        Club.objects.filter(pk=self.club.pk).update(contact_email="board@example.com")
+        self.form.notify = "board@example.com"
+        self.form.save()
+        client = Client()
+        client.force_login(self.outsider)
+        page = self.get("/join/", client=client)
+        self.assertNotContains(page, 'name="email"')
+        self.assertNotContains(page, "Sign in")
+        # No name on the account: asked for it, rather than putting the username on the member list.
+        self.assertContains(page, 'name="name"')
+        self.outsider.first_name, self.outsider.last_name = "Pat", "Smith"
+        self.outsider.save()
+        self.assertNotContains(self.get("/join/", client=client), 'name="name"')
+        before = Email.objects.filter(to=["board@example.com"]).count()
+        with self.captureOnCommitCallbacks(execute=True):
+            response = client.post("/join/", {}, HTTP_HOST=self.host, REMOTE_ADDR=self.address)
+        self.assertEqual(response.status_code, 302)
+        answer = SiteFormSubmission.objects.get(form=self.form)
+        self.assertEqual(answer.email, "o@example.com")
+        self.assertEqual(answer.member, ClubMember.objects.get(club=self.club, user=self.outsider))
+        sent = Email.objects.filter(to=["board@example.com"])
+        self.assertEqual(sent.count(), before + 1)
+        self.assertIn("member list", sent.latest("pk").message)
+
+    def test_the_form_editor_can_add_a_question(self):
+        editor = Client()
+        editor.force_login(self.admin)
+        page = editor.get(reverse("club_site_form_edit", kwargs={"slug": self.club.slug, "pk": self.form.pk}))
+        self.assertContains(page, "data-add-question")
+        self.assertContains(page, "fields-__prefix__-label")
+
+    def test_the_library_lists_by_year_with_author(self):
+        from auctions.documents.models import Document
+
+        old = Document.objects.create(
+            club=self.club,
+            title="Old one",
+            author="A. Writer",
+            year=1999,
+            visibility="web",
+            status=Document.READY,
+            original_name="old.pdf",
+        )
+        new = Document.objects.create(
+            club=self.club,
+            title="New one",
+            author="B. Writer",
+            year=2020,
+            visibility="web",
+            status=Document.READY,
+            original_name="new.pdf",
+        )
+        self.assertEqual(list(club_sites.public_articles(self.club)), [new, old])
+        page = club_sites.save_page(self.site, self.admin, title="Articles", path="articles", body="", kind="library")
+        response = self.get(club_sites.page_url(page.path))
+        self.assertContains(response, "A. Writer, 1999")
+
+    def test_mcp_says_what_a_page_shows_and_how_many_posts(self):
+        self.assertEqual(self.run_skill("read_site_page", {"page": "/join/"})["shows"], "page")
+        self.assertEqual(self.run_skill("club_site", {})["post_count"], 0)

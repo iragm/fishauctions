@@ -8937,6 +8937,7 @@ def _site_page_row(page) -> dict[str, Any]:
         "members_only": page.members_only,
         "in_menu": page.show_in_menu,
         "menu_position": page.menu_order,
+        "shows": page.kind,
     }
 
 
@@ -8972,6 +8973,7 @@ def club_site(request, params: dict[str, Any]) -> dict[str, Any]:
             }
             for post in site.posts.all()[:LIST_LIMIT]
         ],
+        "post_count": site.posts.count(),
         "board": [{"role": officer.title, "name": officer.name} for officer in site.officers.all()],
         "menu_links": [{"label": link.label, "link": link.url, "place": link.place} for link in site.menu_links.all()],
         "last_import": site_import.last_report(site),
@@ -15040,7 +15042,7 @@ register(
                 "read_site_page. Pictures stay; scripts go, and so does any embed except Google Forms, "
                 "Docs, Drive, Maps and Calendar, YouTube, Vimeo, Facebook, JotForm and Instagram."
             ),
-            "shows": "string, optional, default page. page, or news, events, board, sponsors or bap (the breeder award leaderboards) to list those under the text; a site has one board page.",
+            "shows": "string, optional, default page. page, or news, events, board, sponsors, bap (the breeder award leaderboards) or library (the club's public articles) to list those under the text; a site has one board page.",
             "published": "boolean, optional, default true. False keeps it as a draft only editors see.",
             "members_only": "boolean, optional, default false. Only the club's members can read it.",
             "in_menu": "boolean, optional, default true. Listed in the website's menu.",

@@ -2,6 +2,9 @@
   {% if site_form.title %}<h2>{{ site_form.title }}</h2>{% endif %}
   {% if form_sent %}
   <p class="site-form-thanks">{{ form_thanks }}</p>
+  {% elif membership %}
+  <p>{% if membership.current %}You're a member{% if membership.until %} until {{ membership.until|date:"F j, Y" }}{% endif %}.{% else %}Your membership dues are due.{% endif %}</p>
+  <p>{% if membership.renew_url %}<a class="site-button" href="{{ membership.renew_url }}">Renew</a> {% endif %}<a class="site-button{% if membership.renew_url %} site-button-plain{% endif %}" href="{{ membership.card_url }}">Your membership</a></p>
   {% elif form_closed %}
   <p class="site-muted">{{ form_closed }}</p>
   {% elif needs_sign_in %}
@@ -27,5 +30,5 @@
     <button type="submit" class="site-button">{% if site_form.kind == "join" %}Join{% elif site_form.kind == "mailing" %}Sign up{% elif pays_online %}Sign up and pay{% else %}Send{% endif %}</button>
   </form>
   {% endif %}
-  {% if signed_out and not form_sent %}{% include "auctions/club_site/_accounts_note.html" with muted=True %}{% endif %}
+  {% if signed_out and not form_sent and not form_closed %}{% include "auctions/club_site/_accounts_note.html" with muted=True %}{% endif %}
 </section>

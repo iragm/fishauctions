@@ -89,9 +89,14 @@ class VisitorForm(forms.Form):
     name = forms.CharField(max_length=200)
     email = forms.EmailField(max_length=255)
 
-    def __init__(self, *args, site_form, **kwargs):
+    def __init__(self, *args, site_form, user=None, **kwargs):
         super().__init__(*args, **kwargs)
         self.site_form = site_form
+        if site_form.kind == site_form.KIND_JOIN and user is not None and user.is_authenticated:
+            # Joining is done as the account, so its email is the one that counts, and its name if it has one.
+            del self.fields["email"]
+            if user.get_full_name().strip():
+                del self.fields["name"]
         self.questions = list(site_form.fields.all())
         if site_form.kind == site_form.KIND_EVENT:
             self.fields["people"] = forms.IntegerField(
@@ -125,7 +130,7 @@ def build(site_form, data=None, user=None) -> VisitorForm:
     initial = {}
     if user is not None and user.is_authenticated:
         initial = {"name": user.get_full_name().strip(), "email": user.email}
-    return VisitorForm(data, site_form=site_form, initial=initial)
+    return VisitorForm(data, site_form=site_form, user=user, initial=initial)
 
 
 def club_addresses(club) -> set[str]:
@@ -253,8 +258,8 @@ def submit(site_form, visitor: VisitorForm, user=None):
 
     user = user if user is not None and user.is_authenticated else None
     data = visitor.cleaned_data
-    email = data["email"].strip()
-    name = data["name"].strip()
+    email = (data.get("email") or (user.email if user else "")).strip()
+    name = (data.get("name") or (user.get_full_name() or user.username if user else "")).strip()
     people = data.get("people") or 1
     with transaction.atomic():
         # Locked, so two people can't take the last place.
@@ -286,6 +291,7 @@ def submit(site_form, visitor: VisitorForm, user=None):
                     transaction.on_commit(lambda: _ask_to_confirm(existing.pk))
                 return existing
         member = None
+        joined_now = False
         if site_form.kind == SiteForm.KIND_JOIN:
             if user is None:
                 msg = "Sign in to join."
@@ -304,6 +310,7 @@ def submit(site_form, visitor: VisitorForm, user=None):
                     source="website",
                     admin_edited=False,
                 )
+                joined_now = True
                 ClubHistory.objects.create(
                     club=club,
                     user=user,
@@ -336,7 +343,8 @@ def submit(site_form, visitor: VisitorForm, user=None):
         )
         if site_form.kind == SiteForm.KIND_MAILING:
             transaction.on_commit(lambda: _ask_to_confirm(submission.pk))
-        else:
+        elif site_form.kind != SiteForm.KIND_JOIN or joined_now:
+            # A member sending the join form again has joined already: the club has heard.
             transaction.on_commit(lambda: _tell_the_club(submission.pk))
     return submission
 
@@ -489,6 +497,8 @@ def _tell_the_club(submission_pk: int) -> None:
     if not to:
         return
     lines = [f"Name: {submission.name}", f"Email: {submission.email}"]
+    if site_form.kind == site_form.KIND_JOIN and submission.member_id:
+        lines.append("Joined: on the club's member list now.")
     if site_form.kind == site_form.KIND_EVENT:
         lines.append(f"People: {submission.people}")
     lines += [f"{row['label']}: {row['value']}" for row in submission.answers]

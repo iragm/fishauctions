@@ -63,7 +63,7 @@
 <script>document.querySelectorAll('canvas[data-palette]').forEach(function (canvas) { buildBapChart(canvas); });</script>{% endif %}
 {% elif page.kind == "library" %}
 <ul class="site-list">
-  {% for article, url in articles %}<li><a href="{{ url }}">{{ article.display_title }}</a> <span class="site-muted">{{ article.createdon|date:"F j, Y" }}</span></li>{% endfor %}
+  {% for article, url in articles %}<li><a href="{{ url }}">{{ article.display_title }}</a> {% if article.author or article.year %}<span class="site-muted">{{ article.author }}{% if article.author and article.year %}, {% endif %}{{ article.year|default_if_none:"" }}</span>{% endif %}</li>{% endfor %}
 </ul>
 {% elif page.kind == "sponsors" %}
 <div class="site-cards">

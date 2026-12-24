@@ -14,20 +14,10 @@
   {{ questions.management_form }}
   {% for error in questions.non_form_errors %}<div class="text-danger">{{ error }}</div>{% endfor %}
   <div data-sortable="" data-questions>
-  {% for question in questions %}
-  <div class="card mb-2" data-key="{{ forloop.counter0 }}"><div class="card-body">
-    {{ question.id }}{{ question.order }}
-    <div class="row g-2">
-      <div class="col-auto pt-4"><i class="bi bi-grip-vertical fs-5 text-muted" data-drag role="button" aria-label="Drag to move this question"></i></div>
-      <div class="col">{{ question.label|as_crispy_field }}</div>
-      <div class="col-md-3">{{ question.kind|as_crispy_field }}</div>
-      <div class="col-md-2">{{ question.required|as_crispy_field }}{% if question.instance.pk %}{{ question.DELETE|as_crispy_field }}{% endif %}</div>
-      <div class="col-md-6" data-choices>{{ question.choices|as_crispy_field }}</div>
-      <div class="col-md-6">{{ question.help|as_crispy_field }}</div>
-    </div>
-  </div></div>
-  {% endfor %}
+  {% for question in questions %}{% include "auctions/club_site/_question_card.html" with key=forloop.counter0 %}{% endfor %}
   </div>
+  <template data-empty-question>{% include "auctions/club_site/_question_card.html" with question=questions.empty_form key="__prefix__" %}</template>
+  <button type="button" class="btn btn-sm btn-outline-secondary" data-add-question><i class="bi bi-plus-lg"></i> Add a question</button>
   <div class="d-flex flex-wrap align-items-center gap-2 mt-3">
     <button type="submit" class="btn btn-success text-dark">Save</button>
     <a href="{% url 'club_site_forms' club.slug %}" class="btn btn-secondary">Cancel</a>
