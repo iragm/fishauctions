@@ -2944,10 +2944,12 @@ class ClubLookEverywhereTests(ClubSiteCase):
         response = self.client.get(url)
         self.assertEqual(response.status_code, 302)
         self.assertIn(self.host, response["Location"])
-        # A tab, a member's card, or someone who runs the club stays here.
+        # A tab stays here; so does the app. Those who run the club go too (Ira, 2026-12-24): their tools
+        # are under Club tools on the website, which links back to the tab.
         self.assertEqual(self.client.get(url + "?tab=auctions").status_code, 200)
         self.client.force_login(self.admin)
-        self.assertEqual(self.client.get(url).status_code, 200)
+        self.assertEqual(self.client.get(url).status_code, 302)
+        self.assertEqual(self.client.get(url, HTTP_USER_AGENT="Mozilla/5.0 FishAuctionsApp/1.0").status_code, 200)
         club_sites.set_enabled(self.club, False)
         self.client.logout()
         self.assertEqual(self.client.get(url).status_code, 200)
@@ -3067,7 +3069,9 @@ class ReviewFixTests(ClubSiteCase):
         ClubMember.objects.create(club=self.club, email="nameless@example.com", bap_points=40)
         Club.objects.filter(pk=self.club.pk).update(enable_breeder_award_program=True)
         self.club.refresh_from_db()
-        rows = [row for board in club_sites.leaderboards(self.club) for row in board["rows"]]
+        rows = [
+            row for award in club_sites.leaderboards(self.club) for board in award["boards"] for row in board["rows"]
+        ]
         self.assertTrue(rows)
         self.assertNotIn("nameless@example.com", str(rows))
 
@@ -3754,10 +3758,22 @@ class RoundFiveSiteTests(ClubSiteCase):
         Club.objects.filter(pk=self.club.pk).update(enable_breeder_award_program=True)
         club_sites.save_page(self.site, self.admin, title="Awards", path="awards", body="", kind="bap")
         page = self.get("/awards/")
-        self.assertContains(page, 'id="bap-chart-1"')
-        self.assertContains(page, 'id="bap-chart-1-data"')
+        self.assertContains(page, 'id="bap-chart-ytd"')
+        self.assertContains(page, 'id="bap-chart-ytd-data"')
+        self.assertContains(page, 'id="bap-chart-all"')
         self.assertContains(page, "js/bap_chart")
+        self.assertContains(page, "js/club_site_awards")
+        self.assertContains(page, "Year to date only")
         self.assertContains(page, "Top Breeder")
+        # One award: no tabs. Culture counted apart, with points: a tab each.
+        self.assertNotContains(page, "data-award-tab")
+        Club.objects.filter(pk=self.club.pk).update(separate_cap=True)
+        ClubMember.objects.filter(club=self.club, name="Top Breeder").update(culture_points=5)
+        page = self.get("/awards/")
+        self.assertContains(page, 'data-award-tab="culture"')
+        self.assertContains(page, 'id="culture-chart-all"')
+        # No culture points this year: the year-to-date side says so, rather than an empty chart.
+        self.assertContains(page, "No points yet this year.")
         # Never an address in the legend: a member without a name is "A member".
         ClubMember.objects.create(club=self.club, email="nameless@example.com", bap_points=30)
         self.assertNotContains(self.get("/awards/"), "nameless@example.com")
@@ -4460,3 +4476,71 @@ class ClubLinksInEmailTests(ClubSiteCase):
             self.assertNotIn("/a/qr/", lot.qr_code)
         finally:
             set_urlconf(None)
+
+
+class ClubToolsTests(ClubSiteCase):
+    """The club page's sidebar, as Club tools in the club website's menu, by permission."""
+
+    def labels(self, user):
+        return [label for group in club_sites.club_tools(user, self.club) for label, _url in group["links"]]
+
+    def test_each_tool_shows_only_with_its_permission(self):
+        self.assertEqual(club_sites.club_tools(self.member, self.club), [])
+        self.assertEqual(club_sites.club_tools(self.outsider, self.club), [])
+        admin = self.labels(self.admin)
+        for label in ("Auctions and events", "Members", "Announcements", "Setup", "Club history"):
+            self.assertIn(label, admin)
+        ClubMember.objects.filter(club=self.club, user=self.member).update(permission_send_announcements=True)
+        labels = self.labels(self.member)
+        self.assertEqual(labels[:2], ["Auctions and events", "Announcements"])
+        for label in ("Members", "Map", "Setup", "Club history", "Treasurer's report"):
+            self.assertNotIn(label, labels)
+
+    def test_the_menu_has_them_and_replaces_the_sidebar_on_the_club_host(self):
+        self.client.force_login(self.admin)
+        home = self.get("/")
+        self.assertContains(home, "Club tools")
+        self.assertContains(home, "/a/clubs/")
+        page = self.get("/a" + reverse("club_detail", kwargs={"slug": self.club.slug}) + "?tab=auctions")
+        self.assertContains(page, "Club tools")
+        self.assertNotContains(page, 'id="clubSidebar"')
+        # Off the club host, the club page keeps its sidebar.
+        self.assertContains(
+            self.client.get(reverse("club_detail", kwargs={"slug": self.club.slug}) + "?tab=auctions"),
+            'id="clubSidebar"',
+        )
+        self.client.force_login(self.member)
+        self.assertNotContains(self.get("/"), "Club tools")
+
+    def test_a_change_made_on_the_club_page_is_shown_there_not_lost_on_the_website(self):
+        from django.contrib.messages import constants
+        from django.contrib.messages.storage.base import Message
+        from django.contrib.messages.storage.cookie import CookieStorage
+
+        self.client.force_login(self.admin)
+        url = reverse("club_detail", kwargs={"slug": self.club.slug})
+        self.assertEqual(self.client.get(url).status_code, 302)
+        storage = CookieStorage(RequestFactory().get("/"))
+        self.client.cookies["messages"] = storage._encode([Message(constants.SUCCESS, "Saved the club.")])
+        self.assertContains(self.client.get(url), "Saved the club.")
+
+    def test_an_auction_page_on_the_club_host_keeps_its_own_sidebar(self):
+        from auctions.models import Auction
+
+        auction = Auction.objects.create(
+            title="Spring swap",
+            created_by=self.admin,
+            club=self.club,
+            is_online=False,
+            date_start=timezone.now(),
+            date_end=timezone.now() + datetime.timedelta(days=1),
+        )
+        self.client.force_login(self.admin)
+        page = self.get("/a" + reverse("auction_main", kwargs={"slug": auction.slug}))
+        self.assertContains(page, 'id="clubSidebar"')
+        self.assertContains(page, "Club tools")
+        # Library and the BAP lots waiting on the current auction are in Club tools too.
+        Club.objects.filter(pk=self.club.pk).update(enable_breeder_award_program=True, current_auction=auction)
+        self.club.refresh_from_db()
+        urls = [url for group in club_sites.club_tools(self.admin, self.club) for _label, url in group["links"]]
+        self.assertTrue(any("pending" in url for url in urls))

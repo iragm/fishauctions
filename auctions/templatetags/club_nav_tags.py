@@ -6,6 +6,25 @@ from django.urls import reverse
 register = template.Library()
 
 
+@register.simple_tag(takes_context=True)
+def club_sidebar_shown(context):
+    """Whether the page draws the club sidebar: whenever the view allows it, except on the club's own
+    website, where the same links are under Club tools in its menu (``club_sites.club_tools``)."""
+    view = context.get("view")
+    if not getattr(view, "club_sidebar_can_view", False):
+        return False
+    chrome = context.get("club_chrome")
+    request = context.get("request")
+    club = getattr(view, "club_sidebar_club", None)
+    if getattr(view, "auction", None) is not None:
+        # An auction page's sidebar holds that auction's own links (Add user, Rules, Paddles...), for its
+        # admins, who may hold no club permission at all: it stays.
+        return True
+    if chrome and chrome.get("tools") and not getattr(request, "is_mobile_app", False):
+        return getattr(club, "pk", None) != chrome["club"].pk
+    return True
+
+
 @register.inclusion_tag("club_sidebar.html", takes_context=True)
 def club_sidebar(context):
     """Render the club navigation sidebar.

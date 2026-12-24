@@ -210,3 +210,22 @@ iframe { max-width: 100%; }
 .site-menu-more .site-club-tools button { display: block; width: 100%; text-align: left; padding: .4rem 1rem; border: 0; }
 .site-has-club-tools [data-bs-target="#clubSidebar"].btn { display: none !important; }
 @media (min-width: 992px) { .site-club-tools { display: none !important; } }
+.site-tabs { display: flex; flex-wrap: wrap; gap: .25rem; margin: 0 0 1rem; border-bottom: 1px solid currentColor; border-color: rgba(127, 127, 127, .35); }
+.site-tab { background: none; border: 0; border-bottom: 3px solid transparent; padding: .5rem .9rem; color: inherit; font: inherit; cursor: pointer; }
+.site-tab.active { border-bottom-color: var(--site-accent, currentColor); font-weight: 600; }
+.site-ytd { display: inline-flex; gap: .4rem; align-items: center; margin: 0 0 1rem; }
+
+/* Club tools beside the menu, for those who run the club (club_sites.club_tools): the club page's sidebar, as a
+   dropdown. Outside .site-menu, whose overflow is hidden to measure it; the panel hangs from the header. */
+.site-tools-menu { flex: none; }
+.site-tools-menu summary { cursor: pointer; list-style: none; padding: .25rem 0; border-bottom: 2px solid transparent; white-space: nowrap; }
+.site-tools-menu summary::-webkit-details-marker { display: none; }
+.site-tools-menu summary::after { content: " \25BE"; }
+.site-tools-menu summary:hover, .site-tools-menu[open] summary { border-bottom-color: var(--site-accent); }
+.site-tools-panel { position: absolute; right: 1rem; top: 100%; z-index: 30; min-width: 14rem; max-width: calc(100vw - 2rem); max-height: 75vh; overflow-y: auto; padding: .5rem 0; background: #fff; color: #1d1d1d; border-radius: .25rem; box-shadow: 0 6px 24px rgba(0, 0, 0, .25); }
+.theme-dark .site-tools-panel, .theme-app .site-tools-panel { background: #2b2e34; color: #e8e8e8; }
+.site-tools-panel ul, .site-tools-panel li { display: block; list-style: none; margin: 0; padding: 0; }
+.site-tools-panel ul { margin-bottom: .25rem; }
+.site-tools-panel a { display: block; padding: .3rem 1rem; color: inherit; text-decoration: none; border: 0; white-space: nowrap; }
+.site-tools-panel a:hover { background: rgba(127, 127, 127, .15); }
+.site-tools-heading { margin: .4rem 1rem .1rem; font-size: .8rem; font-weight: 600; opacity: .7; text-transform: uppercase; letter-spacing: .03em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
