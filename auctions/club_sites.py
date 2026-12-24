@@ -996,17 +996,20 @@ def join_address(site, user=None) -> str:
 
 
 def home_extras(site, user=None) -> dict:
-    """What every club's home page shows under its own text: what's coming up and the current auction."""
+    """The home page's own block: what's coming up, and the current auction and Join buttons. How many
+    events, whether the buttons show, and whether it comes before the text are the site's to choose."""
     from . import club_events
 
     club = site.club
-    upcoming, _past = club_events.upcoming_events(club, limit=3, exclude_pickups=True)
+    upcoming = []
+    if site.home_events:
+        upcoming, _past = club_events.upcoming_events(club, limit=site.home_events, exclude_pickups=True)
     events_page = site.pages.filter(kind="events", published=True, members_only=False).first()
     base = page_url(events_page.path) if events_page else ""
     return {
         "coming_up": [(event, f"{base}{event.pk}/" if base else "") for event in upcoming],
-        "current_auction": current_auction(club),
-        "join_url": join_address(site, user),
+        "current_auction": current_auction(club) if site.home_buttons else None,
+        "join_url": join_address(site, user) if site.home_buttons else "",
     }
 
 

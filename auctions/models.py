@@ -3478,6 +3478,19 @@ class ClubSite(models.Model):
     #: How many upcoming and past events an events page lists.
     events_upcoming = models.PositiveSmallIntegerField(default=10)
     events_past = models.PositiveSmallIntegerField(default=0)
+    # The home page's own block (``club_sites.home_extras``): how many events its Coming up lists (0 for
+    # none), whether it comes before the page's text, and whether it has the auction and Join buttons.
+    home_events = models.PositiveSmallIntegerField(default=3)
+    home_events_first = models.BooleanField(default=True)
+    home_buttons = models.BooleanField(default=True)
+    # Rarely changed, so set over MCP only (``set_club_site``): a list page's list before its text,
+    # pages' own titles shown, the footer's copyright line, and the date on each announcement.
+    lists_first = models.BooleanField(default=False)
+    page_titles = models.BooleanField(default=True)
+    footer_copyright = models.BooleanField(default=True)
+    announcement_dates = models.BooleanField(default=False)
+    #: The club's name beside its logo in the header; off for a logo that already says it.
+    header_name = models.BooleanField(default=True)
     #: The footer's own line, under the club's name; blank for just the name.
     footer_text = models.CharField(max_length=500, blank=True, default="")
     #: Whether the footer carries the links to subscribe to the club's calendar.

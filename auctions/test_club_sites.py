@@ -4280,3 +4280,61 @@ class JoinByEmailTests(ClubSiteCase):
         SitePage.objects.filter(pk=self.home.pk).update(form=self.form)
         self.assertNotIn("/", club_sites.join_paths(self.site))
         self.assertIn("/join", club_sites.join_paths(self.site))
+
+
+class LayoutSettingsTests(SkillTests):
+    """How a club's pages are laid out is a setting, live once saved: common ones in the editor, rare ones over MCP."""
+
+    def test_the_home_page_block_moves_and_its_buttons_go(self):
+        Club.objects.filter(pk=self.club.pk).update(enable_membership=True)
+        html = self.get("/", client=Client()).content.decode()
+        self.assertLess(html.index("Join the club"), html.index("data-edit-body"))
+        result = self.run_skill("set_club_site", {"home_events_first": False})
+        self.assertNotIn("error", result, result)
+        html = self.get("/", client=Client()).content.decode()
+        self.assertGreater(html.index("Join the club"), html.index("data-edit-body"))
+        self.run_skill("set_club_site", {"home_buttons": False})
+        self.assertNotContains(self.get("/", client=Client()), "Join the club")
+        self.site.refresh_from_db()
+        self.assertFalse(self.site.home_events_first)
+
+    def test_the_editor_shows_the_common_ones_only(self):
+        editor = Client()
+        editor.force_login(self.admin)
+        page = editor.get(reverse("club_site_theme", kwargs={"slug": self.club.slug}))
+        for shown in ("home_events", "home_events_first", "home_buttons"):
+            self.assertContains(page, f'name="{shown}"')
+        for hidden in ("lists_first", "page_titles", "footer_copyright", "announcement_dates", "header_name"):
+            self.assertNotContains(page, f'name="{hidden}"')
+
+    def test_the_rare_ones_over_mcp(self):
+        about = club_sites.save_page(self.site, self.admin, title="About us", path="about", body="<p>Hi</p>")
+        result = self.run_skill(
+            "set_club_site",
+            {"page_titles": False, "footer_copyright": False, "footer_text": "A non-profit club.", "home_events": 0},
+        )
+        self.assertNotIn("error", result, result)
+        html = self.get(club_sites.page_url(about.path), client=Client()).content.decode()
+        self.assertIn('class="visually-hidden">About us</h1>', html)
+        self.assertNotIn("&copy;", html)
+        self.assertIn("A non-profit club.", html)
+        layout = self.run_skill("club_site", {})["layout"]
+        self.assertFalse(layout["page_titles"])
+        self.assertEqual(layout["home_events"], 0)
+        self.assertTrue(ClubHistory.objects.filter(club=self.club, action__contains="page titles").exists())
+        # Saying nothing about one leaves it as it was.
+        self.run_skill("set_club_site", {"theme": "dark"})
+        self.site.refresh_from_db()
+        self.assertFalse(self.site.page_titles)
+        self.assertTrue(self.site.home_buttons)
+
+    def test_a_theme_page_from_before_keeps_the_home_page_as_it_was(self):
+        from auctions.club_site_forms import ClubSiteForm
+
+        data = {name: getattr(self.site, name) for name in ClubSiteForm.Meta.fields}
+        data = {k: v for k, v in data.items() if k not in ("home_events", "home_events_first", "home_buttons")}
+        form = ClubSiteForm(data, instance=self.site)
+        self.assertTrue(form.is_valid(), form.errors)
+        form.save()
+        self.site.refresh_from_db()
+        self.assertTrue(self.site.home_events_first and self.site.home_buttons)
