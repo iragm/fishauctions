@@ -72,6 +72,7 @@ APP_SEGMENTS = frozenset(
         "offline",
         "panel",
         "preferences",
+        "qr",
         "signup",
         "speakers",
         "summernote",
@@ -355,7 +356,7 @@ def forget_site(site) -> None:
     ours = site_domain()
     hosts = [f"{site.subdomain}.{ours}"] if ours else []
     hosts += list(site.domains.values_list("hostname", flat=True))
-    cache.delete_many([_host_key(host) for host in hosts])
+    cache.delete_many([_host_key(host) for host in hosts] + [_qr_key(site.club_id)])
 
 
 def host_of(request) -> str:
@@ -540,6 +541,74 @@ def site_url(site, request=None) -> str:
     host = primary_host(site) or f"{site.subdomain}.{site_domain()}"
     scheme = "http" if settings.DEBUG else "https"
     return f"{scheme}://{host}/"
+
+
+#: First segments a link rewritten onto a club's website keeps on this site: files, and the pages a
+#: club host would only send straight back here (sign-in, accounts, admin).
+_LINKS_STAY = frozenset({"static", "media", "sso", ".well-known"}) | {s.replace("\\", "") for s in MAIN_SITE_ONLY}
+
+
+def link_base(site) -> str:
+    """Where emailed and printed links to a club's website point: its subdomain here, never a custom
+    domain. Those links carry tokens (invoices, unsubscribing) and outlive the email, and a custom
+    domain's DNS is the club's to point elsewhere, or to let lapse."""
+    ours = site_domain()
+    if not ours:
+        return ""
+    scheme = "http" if settings.DEBUG else "https"
+    return f"{scheme}://{site.subdomain}.{ours}"
+
+
+def club_link(base: str, path: str) -> str:
+    """``path`` on this site, as an address on a club's website at ``base`` (:func:`link_base`): ``/`` is
+    its home page, the rest is under ``/a/``. Blank for files and account pages, which stay here."""
+    first = path.lstrip("/").split("/", 1)[0].split("?", 1)[0].split("#", 1)[0]
+    if first in _LINKS_STAY or not base:
+        return ""
+    if path in ("", "/") or path[:2] in ("/?", "/#"):
+        return base + (path or "/")
+    return f"{base}/a{path}"
+
+
+def on_club_site(text: str, site) -> str:
+    """Every link to this site in ``text`` (an email, rendered), pointed at the club's own website by
+    :func:`club_link`: an email about a club with a website sends its members there."""
+    from django.contrib.sites.models import Site
+
+    base = link_base(site)
+    hosts = {site_domain()}
+    try:
+        hosts.add(Site.objects.get_current().domain.lower())
+    except Site.DoesNotExist:
+        pass
+    hosts = sorted({host for host in hosts if host}, key=len, reverse=True)
+    if not hosts or not base:
+        return text
+    pattern = re.compile(
+        r"https?://(?:www\.)?(?:"
+        + "|".join(re.escape(host) for host in hosts)
+        + r")(?P<path>/[^\s\"'<>]*)?(?=[\s\"'<>]|$)",
+        re.IGNORECASE,
+    )
+    return pattern.sub(lambda match: club_link(base, match.group("path") or "/") or match.group(0), text)
+
+
+def _qr_key(club_pk) -> str:
+    return f"club-qr-host:{club_pk}"
+
+
+def qr_host(club) -> str:
+    """The host a lot label's QR code names: the club's subdomain once it has a live website (``/qr/``
+    there goes on to the lot, and the app reads any host), else blank for this site. Cached, as a sheet
+    of labels asks once per lot; :func:`forget_site` clears it."""
+    if club is None or not getattr(club, "site_enabled", False):
+        return ""
+
+    def find():
+        site = live_site(club)
+        return f"{site.subdomain}.{site_domain()}" if site is not None and site_domain() else ""
+
+    return cache.get_or_set(_qr_key(club.pk), find, 300)
 
 
 def page_url(path: str) -> str:
@@ -873,7 +942,12 @@ def section(page, user=None) -> dict:
     if page.kind == "bap":
         return {"leaderboards": leaderboards(site.club)}
     if page.kind == "library":
-        return {"articles": [(doc, doc.get_absolute_url()) for doc in public_articles(site.club)[:200]]}
+        return {
+            "articles": [
+                (doc, doc.get_absolute_url())
+                for doc in public_articles(site.club).defer("text", "notes", "error")[:1000]
+            ]
+        }
     if page.kind == "sponsors":
         return {
             "sponsors": [
@@ -907,11 +981,16 @@ def event_actions(club, user) -> dict:
 
 
 def public_articles(club):
-    """The club's articles anyone may read, signed in or not: what a Library page lists, newest first."""
+    """The club's articles anyone may read, signed in or not: what a Library page lists, newest written
+    first (by the year on the article, then when it was added)."""
+    from django.db.models import F
+
     from .documents.models import Document
     from .documents.search import web_documents
 
-    return web_documents().filter(club=club, status=Document.READY).order_by("-createdon")
+    return (
+        web_documents().filter(club=club, status=Document.READY).order_by(F("year").desc(nulls_last=True), "-createdon")
+    )
 
 
 def leaderboards(club) -> list[dict]:
@@ -962,22 +1041,67 @@ def _points_chart(club, field):
     )
 
 
-def home_extras(site) -> dict:
-    """What every club's home page shows under its own text: what's coming up and the current auction."""
+def join_page(site):
+    """The site's own page that people join the club on: published, public, with an open join form."""
+    from .models import SiteForm
+
+    return (
+        site.pages.filter(published=True, members_only=False, form__kind=SiteForm.KIND_JOIN, form__is_open=True)
+        .order_by("menu_order", "pk")
+        .first()
+    )
+
+
+def join_address(site, user=None) -> str:
+    """Where a home page's Join goes: the site's own join page if it has one, else the club page's Join.
+    Blank for a club that takes no members, and for someone already in it."""
     from django.urls import reverse
 
+    club = site.club
+    if not club.enable_membership or is_member(club, user):
+        return ""
+    page = join_page(site) if club.allow_joining else None
+    return page_url(page.path) if page else reverse("club_detail", kwargs={"slug": club.slug})
+
+
+def home_extras(site, user=None) -> dict:
+    """The home page's own block: what's coming up, and the current auction and Join buttons. How many
+    events, whether the buttons show, and whether it comes before the text are the site's to choose."""
     from . import club_events
 
     club = site.club
-    upcoming, _past = club_events.upcoming_events(club, limit=3, exclude_pickups=True)
+    upcoming = []
+    if site.home_events:
+        upcoming, _past = club_events.upcoming_events(club, limit=site.home_events, exclude_pickups=True)
     events_page = site.pages.filter(kind="events", published=True, members_only=False).first()
     base = page_url(events_page.path) if events_page else ""
     return {
         "coming_up": [(event, f"{base}{event.pk}/" if base else "") for event in upcoming],
-        "current_auction": current_auction(club),
-        # The club page's Join, for a club that takes members here.
-        "join_url": reverse("club_detail", kwargs={"slug": club.slug}) if club.enable_membership else "",
+        "current_auction": current_auction(club) if site.home_buttons else None,
+        "join_url": join_address(site, user) if site.home_buttons else "",
     }
+
+
+def live_site(club):
+    """The club's own website once it's on and its home page is published for everyone; else None."""
+    if club is None or not getattr(club, "site_enabled", False):
+        return None
+    site = site_for_club(club, create=False)
+    if site is None or not site.pages.filter(path="", published=True, members_only=False).exists():
+        return None
+    return site
+
+
+def event_address(club, event) -> str:
+    """An event's page on the club's own website, in full; blank when the club has no live website with
+    an events page."""
+    site = live_site(club)
+    if site is None:
+        return ""
+    events_page = site.pages.filter(kind="events", published=True, members_only=False).first()
+    if events_page is None:
+        return ""
+    return site_url(site).rstrip("/") + page_url(events_page.path) + f"{event.pk}/"
 
 
 def current_auction(club):
@@ -1035,14 +1159,28 @@ def next_footer_position(site) -> int:
     return (site.menu_links.filter(place="footer").aggregate(top=Max("menu_order"))["top"] or 0) + 1
 
 
-def footer_links(site) -> list[dict]:
-    """The footer's own links, in their order, as the menu's are: ``label``, ``url`` and ``key``."""
+def footer_links(site, hide=frozenset()) -> list[dict]:
+    """The footer's own links, in their order, as the menu's are: ``label``, ``url`` and ``key``.
+    Links to an address in ``hide`` (``join_paths``, for a member) are left out."""
     links = site.menu_links.filter(place="footer").order_by("menu_order", "label")
     return [
         {"label": link.label, "url": safe_link(link.url), "key": f"link-{link.pk}", "pk": link.pk}
         for link in links
-        if safe_link(link.url)
+        if safe_link(link.url) and _bare(safe_link(link.url)) not in hide
     ]
+
+
+def _bare(url: str) -> str:
+    return url.split("#")[0].split("?")[0].rstrip("/") or "/"
+
+
+def join_paths(site) -> frozenset:
+    """The addresses of the site's pages that carry a join form: what a member needn't be offered."""
+    from .models import SiteForm
+
+    # Not the home page, even with a join form on it: a member still needs a way home.
+    paths = site.pages.filter(form__kind=SiteForm.KIND_JOIN).exclude(path="").values_list("path", flat=True)
+    return frozenset(_bare(page_url(path)) for path in paths)
 
 
 @transaction.atomic
@@ -1160,10 +1298,11 @@ def current_auction_address(club) -> str:
     return "/a" + reverse("club_current_auction", kwargs={"slug": club.slug}, urlconf=settings.ROOT_URLCONF)
 
 
-def menu(site, user=None):
+def menu(site, user=None, hide=frozenset()):
     """The site's menu: its pages and its links, in one order, as ``(label, url)``.
 
-    A link to the club's current auction is left out while the club has no auction at all.
+    A link to the club's current auction is left out while the club has no auction at all, and so is
+    anything at an address in ``hide`` (``join_paths``, for a member).
     """
     items = [
         (page.menu_order, page.title, page_url(page.path), page.pk, f"page-{page.pk}")
@@ -1173,7 +1312,7 @@ def menu(site, user=None):
         (link.menu_order, link.label, safe_link(link.url), None, f"link-{link.pk}")
         for link in site.menu_links.filter(place="menu")
     ]
-    items = [item for item in items if item[2]]
+    items = [item for item in items if item[2] and _bare(item[2]) not in hide]
     auction_link = current_auction_address(site.club)
     if any(item[2].rstrip("/") == auction_link.rstrip("/") for item in items) and current_auction(site.club) is None:
         items = [item for item in items if item[2].rstrip("/") != auction_link.rstrip("/")]
@@ -1409,17 +1548,19 @@ def chrome(request, site, can_edit: bool = False) -> dict:
 
     club = site.club
     slug = club.slug
+    # A member isn't offered Join; an editor still sees every item, to arrange them.
+    hide = join_paths(site) if not can_edit and is_member(club, request.user) else frozenset()
     data = {
         "site": site,
         "club": club,
-        "menu": menu(site, request.user),
+        "menu": menu(site, request.user, hide),
         "can_edit": can_edit,
         "on_primary": text_on(site.primary_color),
         "on_accent": text_on(site.accent_color),
         "link": link_color(site),
         "link_rgb": ", ".join(str(int(link_color(site)[i : i + 2], 16)) for i in (1, 3, 5)),
         "palette_css": palette_css(site),
-        "footer_links": footer_links(site),
+        "footer_links": footer_links(site, hide),
         "social_links": social_links(site),
         "calendar": calendar_links(site),
         "analytics_id": site.google_analytics_id if valid_analytics_id(site.google_analytics_id) else "",

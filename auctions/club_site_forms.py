@@ -36,6 +36,9 @@ class ClubSiteForm(forms.ModelForm):
             "primary_color",
             "accent_color",
             "home_announcements",
+            "home_events",
+            "home_events_first",
+            "home_buttons",
             "events_upcoming",
             "events_past",
             "subdomain",
@@ -52,6 +55,9 @@ class ClubSiteForm(forms.ModelForm):
             "primary_color": "Main colour",
             "accent_color": "Second colour",
             "home_announcements": "Announcements on the home page",
+            "home_events": "Coming up on the home page",
+            "home_events_first": "Coming up before the home page's text",
+            "home_buttons": "Current auction and Join buttons on the home page",
             "events_upcoming": "Upcoming events on an events page",
             "events_past": "Past events on an events page",
             "google_analytics_id": "Google Analytics",
@@ -67,6 +73,7 @@ class ClubSiteForm(forms.ModelForm):
             "accent_color": forms.TextInput(attrs={"type": "color"}),
             **{f"{kind}_color": forms.TextInput(attrs={"type": "color"}) for kind in club_sites.BUTTON_KINDS[1:]},
             "home_announcements": forms.NumberInput(attrs={"min": 0, "max": 20}),
+            "home_events": forms.NumberInput(attrs={"min": 0, "max": 20}),
             "events_upcoming": forms.NumberInput(attrs={"min": 0, "max": 50}),
             "events_past": forms.NumberInput(attrs={"min": 0, "max": 50}),
         }
@@ -90,6 +97,8 @@ class ClubSiteForm(forms.ModelForm):
         self.fields["google_analytics_id"].widget.attrs["placeholder"] = "G-XXXXXXXXXX"
         self.fields["google_analytics_id"].help_text = "Your own measurement ID, if you use Google Analytics."
         self.fields["home_announcements"].help_text = "The latest ones you sent from Announcements; 0 for none."
+        self.fields["home_events"].help_text = "How many events; 0 for none."
+        self.fields["home_events"].required = False
         self.fields["events_upcoming"].help_text = "On a page set to show events."
         self.fields["events_past"].help_text = "0 shows only what's coming up."
         # A colour left blank is the theme's default; show what it is, and keep it blank if it isn't changed.
@@ -113,6 +122,11 @@ class ClubSiteForm(forms.ModelForm):
             *[f"{kind}_color" for kind in club_sites.BUTTON_KINDS[1:]],
             HTML("</div>"),
             "home_announcements",
+            "home_events",
+            "home_events_first",
+            "home_buttons",
+            # Says the two checkboxes above were on the page posted: an unticked one isn't sent at all.
+            HTML('<input type="hidden" name="layout_shown" value="1">'),
             "events_upcoming",
             "events_past",
             "subdomain",
@@ -152,6 +166,24 @@ class ClubSiteForm(forms.ModelForm):
 
     def clean_home_announcements(self):
         return self._count("home_announcements", 20)
+
+    def _shown_flag(self, name):
+        if "layout_shown" not in self.data:
+            # A page from before these settings: unticked here means "not on the page", not "off".
+            return getattr(self.instance, name)
+        return self.cleaned_data.get(name)
+
+    def clean_home_events_first(self):
+        return self._shown_flag("home_events_first")
+
+    def clean_home_buttons(self):
+        return self._shown_flag("home_buttons")
+
+    def clean_home_events(self):
+        if "home_events" not in self.data:
+            # Left out of a post (an older page, or a script): unchanged, not "none".
+            return self.instance.home_events
+        return self._count("home_events", 20)
 
     def clean_events_upcoming(self):
         return self._count("events_upcoming", 50)
@@ -583,5 +615,5 @@ class SiteFormFieldForm(forms.ModelForm):
 
 
 SiteFormFieldFormSet = forms.inlineformset_factory(
-    SiteForm, SiteFormField, form=SiteFormFieldForm, extra=3, can_delete=True, max_num=50, validate_max=True
+    SiteForm, SiteFormField, form=SiteFormFieldForm, extra=1, can_delete=True, max_num=50, validate_max=True
 )

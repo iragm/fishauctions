@@ -3208,11 +3208,17 @@ class ClubEvent(models.Model):
         return self.title
 
     def get_absolute_url(self):
-        """Auction and pickup events link to the auction; others to the club page."""
+        """Auction and pickup events link to the auction; others to their page on the club's own website,
+        else to the club page (``?tab=`` keeps a member there, rather than sent to the website's home)."""
         related_auction = self.related_auction
         if related_auction:
             return related_auction.get_absolute_url()
-        return reverse("club_detail", kwargs={"slug": self.club.slug}) + f"#event-{self.pk}"
+        from auctions import club_sites
+
+        on_site = club_sites.event_address(self.club, self)
+        if on_site:
+            return on_site
+        return reverse("club_detail", kwargs={"slug": self.club.slug}) + f"?tab=auctions#event-{self.pk}"
 
     @property
     def related_auction(self):
@@ -3478,6 +3484,19 @@ class ClubSite(models.Model):
     #: How many upcoming and past events an events page lists.
     events_upcoming = models.PositiveSmallIntegerField(default=10)
     events_past = models.PositiveSmallIntegerField(default=0)
+    # The home page's own block (``club_sites.home_extras``): how many events its Coming up lists (0 for
+    # none), whether it comes before the page's text, and whether it has the auction and Join buttons.
+    home_events = models.PositiveSmallIntegerField(default=3)
+    home_events_first = models.BooleanField(default=True)
+    home_buttons = models.BooleanField(default=True)
+    # Rarely changed, so set over MCP only (``set_club_site``): a list page's list before its text,
+    # pages' own titles shown, the footer's copyright line, and the date on each announcement.
+    lists_first = models.BooleanField(default=False)
+    page_titles = models.BooleanField(default=True)
+    footer_copyright = models.BooleanField(default=True)
+    announcement_dates = models.BooleanField(default=False)
+    #: The club's name beside its logo in the header; off for a logo that already says it.
+    header_name = models.BooleanField(default=True)
     #: The footer's own line, under the club's name; blank for just the name.
     footer_text = models.CharField(max_length=500, blank=True, default="")
     #: Whether the footer carries the links to subscribe to the club's calendar.
@@ -11000,9 +11019,15 @@ class Lot(CachedPropertiesMixin, models.Model):
 
     @cached_property
     def qr_code(self):
-        """Full domain name URL used to for QR codes"""
-        current_site = Site.objects.get_current()
-        return f"https://{current_site.domain}{reverse('lot_by_pk_qr', kwargs={'pk': self.pk})}"
+        """Full domain name URL used to for QR codes: on the club's own website when it has one. The app
+        reads any host, by the ``/qr/<pk>/`` path."""
+        from auctions import club_sites
+
+        club = self.auction.club if self.auction_id and self.auction.club_id else None
+        host = club_sites.qr_host(club) or Site.objects.get_current().domain
+        # The root URLconf: printed from a club host, ``reverse`` would add ``/a/``, which the app refuses.
+        path = reverse("lot_by_pk_qr", kwargs={"pk": self.pk}, urlconf=settings.ROOT_URLCONF)
+        return f"https://{host}{path}"
 
     @property
     def seller_string(self):
@@ -12180,6 +12205,11 @@ class Invoice(CachedPropertiesMixin, models.Model):
     def has_refunds(self):
         """Check if this invoice has any refunds (negative payment amounts)"""
         return self.payments.filter(amount__lt=0).exists()
+
+    @property
+    def amount_to_pay(self):
+        """What a Pay button charges: what's still owed, as a positive amount."""
+        return abs(self.rounded_net_after_payments)
 
     @cached_property
     def rounded_net_after_payments(self):
@@ -16525,6 +16555,33 @@ class AgentProposal(models.Model):
 
     def __str__(self):
         return f"{self.summary} ({self.get_status_display()})"
+
+
+class AgentCheck(models.Model):
+    """One thing the hourly agent should hear about: an error kind, a planned request, a waiting scan.
+
+    Written by the ``agent_checks`` Celery task (:mod:`auctions.agent_checks`), which works out what the
+    project's scheduled agents used to look for themselves, and read by ``agent_checks`` on
+    ``/mcp/admin/``, which writes nothing: what is new is judged against that tool's previous call in
+    :class:`MCPCall`. ``what`` is always the site's own words, never a member's or a log line's.
+    """
+
+    key = models.CharField(max_length=120, unique=True)
+    check_name = models.CharField(max_length=30, db_index=True, help_text="The check that found it.")
+    routine = models.CharField(max_length=30, help_text="Which agent routine deals with it.")
+    what = models.CharField(max_length=200)
+    counts = models.JSONField(default=dict, blank=True)
+    first_seen = models.DateTimeField(help_text="Since when it has been found without a break.")
+    last_seen = models.DateTimeField()
+    cleared_at = models.DateTimeField(null=True, blank=True, db_index=True)
+    muted_until = models.DateTimeField(null=True, blank=True, help_text="Not listed until then.")
+    mute_reason = models.CharField(max_length=200, blank=True, default="")
+
+    class Meta:
+        ordering = ["first_seen", "pk"]
+
+    def __str__(self):
+        return self.key
 
 
 class AppCrash(models.Model):

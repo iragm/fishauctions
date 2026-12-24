@@ -38,7 +38,7 @@ this only quotes its opening sentence.
 - **`account_nav.py`** (201 lines)
   The **Account setup** menu: which pages are in it, which one you're on, and where /account/setup/ lands.
   `Row`, `Group`, `active_page`, `remember`, `landing_url`, `groups_for`
-- **`admin.py`** (1689 lines)
+- **`admin.py`** (1700 lines)
   The Django admin: staff-only, and the few jobs that only live here.
 - **`admin_paginator.py`** (50 lines)
   Paginate the admin's biggest changelists without counting the whole table.
@@ -49,6 +49,8 @@ this only quotes its opening sentence.
 - **`ads_admin.py`** (122 lines)
   The advertising admin: campaign groups, the campaigns in one, and what they cost to show.
   `AdCampaignResponseInline`, `AdCampaignInline`, `AdCampaignAdmin`, `AdCampaignGroupAdmin`
+- **`agent_checks.py`** (646 lines)
+  What the owner's hourly agent is told: the "is there anything to do?" half of every scheduled routine.
 - **`ai_page.py`** (389 lines)
   ``/ai/``: ask the site anything, answered by its cheapest model with the tools ``/mcp/`` serves.
 - **`announcements.py`** (414 lines)
@@ -128,11 +130,11 @@ this only quotes its opening sentence.
 - **`club_onboarding.py`** (137 lines)
   Putting a club on the site: the checks an admin's ``add_club`` proposal and a member's own "add your
   `web_address`, `club_fields`, `waiting_for`, `add_my_club`
-- **`club_site_forms.py`** (587 lines)
+- **`club_site_forms.py`** (619 lines)
   Forms for a club's website: its settings and its pages. The rules live in ``club_sites``.
 - **`club_site_urls.py`** (35 lines)
   The URLconf a club website's host is answered with (``ClubSiteHostMiddleware`` picks it).
-- **`club_sites.py`** (1763 lines)
+- **`club_sites.py`** (1904 lines)
   Club websites: a club's own site, served by this app on the club's domain.
 - **`command_palette.py`** (1704 lines)
   Shared logic for the command palette, behind the JSON views.
@@ -241,7 +243,7 @@ this only quotes its opening sentence.
 - **`model_caching.py`** (79 lines)
   ``@cached_property`` on a model, and the invalidation that makes it safe.
   `InvalidatesRelatedCache`, `CachedPropertiesMixin`
-- **`models.py`** (16801 lines)
+- **`models.py`** (16858 lines)
   The database: 80 models, mostly in one file because 29 of them form a single dependency cycle
 - **`moderation_admin.py`** (175 lines)
   The Django admin for the moderation queue: reports, copyright notices, strikes, and library documents.
@@ -261,7 +263,7 @@ this only quotes its opening sentence.
 - **`notifications.py`** (386 lines)
   Email to mobile-push routing.
   `push_configured`, `user_prefers_push`, `user_has_app_push`, `notify_user`, `hold_emails`, `held_emails_already_went`, `settle_held_emails`, `notify_running_total`, `send_fcm_message`, `send_fcm_data_message`
-- **`palette_actions.py`** (19252 lines)
+- **`palette_actions.py`** (19291 lines)
   The things the command palette's assist, and ``/mcp/``, are allowed to do.
 - **`palette_assist.py`** (2319 lines)
   Natural-language orchestration for the command palette.
@@ -310,7 +312,7 @@ this only quotes its opening sentence.
 - **`site_checks.py`** (259 lines)
   Checks for the site quietly not doing its job, which no error line would show. Read by ``site_health``.
   `connect_celery`, `task_outcome`, `periodic_tasks`, `rates`, `invariants`
-- **`site_forms.py`** (524 lines)
+- **`site_forms.py`** (634 lines)
   Forms on a club's website (``SiteForm``): building one for a visitor, taking what they send, and forgetting it.
 - **`site_import.py`** (1375 lines)
   Bring a club's old website over to its ``ClubSite``, as it was: WordPress in full, anything else page by page.
@@ -356,7 +358,7 @@ this only quotes its opening sentence.
   `script_tag`, `club_url`, `auction_summary`, `auction_description`, `auction_event`, `club_events`
 - **`tables.py`** (1832 lines)
   The ``django_tables2`` tables behind every list on the site.
-- **`tasks.py`** (2250 lines)
+- **`tasks.py`** (2282 lines)
   Celery tasks for the auctions app. Many wrap the management command of the same name.
 - **`template_a11y.py`** (93 lines)
   Two accessibility rules a template cannot break twice, checked against template source.
@@ -384,6 +386,9 @@ this only quotes its opening sentence.
 - **`test_admin_performance.py`** (342 lines)
   The admin's own query counts: no dropdown over an unbounded table, and no query per inline row.
   `NoDropdownOverAnUnboundedTableTests`, `AdminChangePageGrowthTests`
+- **`test_agent_checks.py`** (364 lines)
+  The hourly agent check: what the Celery side stores, what ``agent_checks`` hands over, and the email.
+  `store`, `StoringTests`, `WeeklyTests`, `run`, `run_row`, `GitHubTests`, `ReadTests`, `MuteTests`, `WatchdogTests`
 - **`test_ai_page.py`** (419 lines)
   ``/ai/`` (auctions/ai_page.py): the question box, the reads-only tool loop, the daily allowance.
   `answer`, `lookup`, `AIPageTests`, `AIPageLinkTests`, `LibraryAllowanceTests`, `AskWhereSearchFailsTests`
@@ -514,7 +519,7 @@ this only quotes its opening sentence.
 - **`test_club_settings.py`** (743 lines)
   A club's own settings pages: BAP, general settings and email routing.
   `ClubBapSettingsViewTests`, `ClubSettingsViewTests`, `ClubEmailRoutingTests`, `RoutedSenderDisplayNameTests`, `SesSendsTheMessagesOwnFromAddressTests`, `InboundEmailRoutingAPITests`, `AuctionSlugSanitizationTests`, `AuctionEmailSenderTests`, `ClubEmailSettingsFormTests`, `ClubContactEmailPrivacyTests`
-- **`test_club_sites.py`** (4029 lines)
+- **`test_club_sites.py`** (4462 lines)
   Club websites (``auctions/club_sites.py``): routing by host, sign-in across, the editor and its skills.
 - **`test_club_users.py`** (1490 lines)
   Managing people through a club rather than through an auction, and the bid API.
@@ -556,7 +561,7 @@ this only quotes its opening sentence.
 - **`test_email_compliance.py`** (151 lines)
   The parts of an outgoing email that anti-spam law requires, and the donation opt-out.
   `render`, `EveryEmailTemplateCarriesTheFooterTests`, `FooterContentsTests`, `UnconfiguredAddressTests`, `DonationRequestNeedsAnAddressTests`
-- **`test_email_layout.py`** (218 lines)
+- **`test_email_layout.py`** (222 lines)
   The HTML email layout: every seeded template and allauth's mail render on it, greet the same way,
   `render`, `LayoutTests`, `ClubHeaderTests`, `AllauthEmailTests`, `AllauthFlowTests`
 - **`test_email_review_fixes.py`** (268 lines)
@@ -1128,8 +1133,11 @@ The library: documents people upload, read into text, and searched from ``/libra
 
 The site's Model Context Protocol server, and the tool catalogue behind it.
 
-- **`admin.py`** (4301 lines)
+- **`admin.py`** (4305 lines)
   ``/mcp/admin/``: the site as its superusers' agents read it, and the changes they may only propose.
+- **`admin_checks.py`** (173 lines)
+  ``agent_checks`` on ``/mcp/admin/``: the one read the owner's hourly agent makes, and muting an item.
+  `read_agent_checks`, `mute_agent_check`
 - **`admin_reports.py`** (2212 lines)
   Nineteen reports on ``/mcp/admin/`` that each settle one growth decision, read-only and with nobody named.
 - **`admin_species.py`** (1328 lines)
@@ -1259,7 +1267,7 @@ The site's Model Context Protocol server, and the tool catalogue behind it.
   `currency_symbol`, `format_price`
 - **`distance_filters.py`** (56 lines)
   `convert_distance`, `distance_display`
-- **`email_tags.py`** (220 lines)
+- **`email_tags.py`** (271 lines)
   Tags for emailed templates: the footer, the club header, the button and the greeting's first name.
 - **`help_tags.py`** (459 lines)
   Tags for writing help guides (``auctions/templates/help/guides/``).
@@ -1323,13 +1331,13 @@ Every view on the site, split by the part of it the view belongs to.
   The outside accounts a club connects: Mailchimp, Brevo, Google Calendar, Square links.
 - **`club_members.py`** (1108 lines)
   The club's list of people: joining, renewing, permissions, cards.
-- **`club_pages.py`** (669 lines)
+- **`club_pages.py`** (694 lines)
   A club's public page, the two links that identify a member on it, and the answer link in a club email.
-  `ClubDetailView`, `ClubLeave`, `ClubMemberByUUIDView`, `ClubMemberByNumberView`, `ClubAdminView`, `ClubCadenceAnswerView`
+  `ClubDetailView`, `ClubLeave`, `club_website`, `ClubMemberByUUIDView`, `ClubMemberByNumberView`, `ClubAdminView`, `ClubCadenceAnswerView`
 - **`club_reports.py`** (858 lines)
   What a club's officers read: history, stats, the treasurer's report, money in and out.
   `ClubHistoryView`, `ClubStatsView`, `ClubTreasurerReportView`, `ClubTreasurerReportExportView`, `ClubMoneyCreateView`, `ClubMoneyBalanceView`, `ClubMemberCSVImportView`, `ClubMemberCSVExportView`
-- **`club_site.py`** (1462 lines)
+- **`club_site.py`** (1566 lines)
   A club's own website: the pages it serves on its own host, sign-in across to it, and the editor.
 - **`discord.py`** (982 lines)
   Discord: verifying signatures, answering interactions, and syncing roles.
@@ -1362,9 +1370,9 @@ Every view on the site, split by the part of it the view belongs to.
   `paper_for`, `needs_paper_check`, `font_path`, `width_in_ems`, `barcode_svg`, `lay_out`, `PaddleViewMixin`, `AuctionPaddles`, `AuctionPaddlesPDF`
 - **`palette.py`** (649 lines)
   The command palette's views (ask, execute, cancel, report), ``/ai/`` (asking the site's own model,
-- **`payments.py`** (1191 lines)
+- **`payments.py`** (1197 lines)
   Connecting PayPal and Square accounts and taking payments through them.
-- **`printing.py`** (534 lines)
+- **`printing.py`** (535 lines)
   Labels: what gets drawn on them, and getting them to a printer.
   `LotLabelView`, `UnprintedLotLabelsView`, `SingleLotLabelView`, `RemotePrintJobMixin`, `RemotePrintJobStatusView`, `RemotePrintJobRetryView`, `RemotePrintJobCancelView`
 - **`selling.py`** (1175 lines)
@@ -1400,11 +1408,11 @@ This will make sure the app is always imported when
 - **`_env.py`** (74 lines)
   Helpers for parsing environment variables in settings.
   `parse_bool_env`, `require_secure_prod_secrets`, `env_has_real_value`
-- **`asgi.py`** (112 lines)
+- **`asgi.py`** (117 lines)
   `LogWebsocketExceptions`, `ClubSiteOriginValidator`
 - **`asgi_old.py`** (25 lines)
   ASGI config for fishauctions project.
-- **`celery.py`** (363 lines)
+- **`celery.py`** (373 lines)
   Celery configuration: the app, its beat schedule, and the self-scheduling tasks started at boot.
   `use_django_logging`, `start_auction_stats_task`, `start_bap_recalculation_tasks`, `record_container_start`, `debug_task`
 - **`custom_scheduler.py`** (53 lines)
@@ -1416,7 +1424,7 @@ This will make sure the app is always imported when
 - **`retired_models.py`** (23 lines)
   OpenAI's retired model ids and the replacements it names, so a .env naming an old model keeps working.
   `current_openai_model`
-- **`settings.py`** (1374 lines)
+- **`settings.py`** (1382 lines)
   Django settings for fishauctions. Reads .env; variables are documented in .env.example.
 - **`static_storage.py`** (52 lines)
   Content-hashed names for `/static/`, tolerant of the two things that would break a deploy.

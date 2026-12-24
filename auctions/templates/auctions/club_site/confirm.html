@@ -1,7 +1,7 @@
 {% extends "auctions/club_site/base.html" %}
 {% block title %}{{ club.name }}{% endblock %}
 {% block content %}
-{% if done %}<p>You're on the list.</p>{% elif expired %}<p>That link has expired. Sign up again to get a new one.</p>{% else %}
+{% if done %}<p>You're on the list.</p>{% elif expired %}<p>That link has expired. Sign up again to get a new one.</p>{% elif used %}<p>That link was used already. <a href="{{ sign_in_url }}">Sign in</a> to carry on.</p>{% elif elsewhere %}<p>You're signed in to another account. Sign out, then open the link again.</p>{% elif refused %}<p>That address can't be used to join here. <a href="{{ sign_in_url }}">Sign in</a> instead.</p>{% else %}
 <form method="post">{% csrf_token %}<button type="submit" class="site-button">Confirm</button></form>
 {% endif %}
 {% endblock %}

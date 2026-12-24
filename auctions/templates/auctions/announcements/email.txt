@@ -1,7 +1,7 @@
-{% autoescape off %}{% if greeting %}{{ greeting }}
+{% load email_tags %}{% club_links %}{% autoescape off %}{% if greeting %}{{ greeting }}
 
 {% endif %}{{ announcement.text }}
 
 --
 {{ club.name }}
-{% endautoescape %}
+{% endautoescape %}{% endclub_links %}

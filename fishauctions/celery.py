@@ -143,6 +143,16 @@ app.conf.beat_schedule = {
         "task": "auctions.tasks.sync_cares_species",
         "schedule": crontab(day_of_week=6, hour=4, minute=20),
     },
+    # What the owner's hourly agent should hear about (auctions/agent_checks.py), and the email when it
+    # stops reading. GitHub's checks are their own entry, so a slow GitHub can't hold up the rest.
+    "agent_checks": {
+        "task": "auctions.tasks.agent_checks",
+        "schedule": 1800.0,  # Run every 30 minutes
+    },
+    "agent_checks_github": {
+        "task": "auctions.tasks.agent_checks_github",
+        "schedule": 3600.0,  # Run every hour
+    },
     # Send notifications about unread chats - every 24 hours
     "email_unseen_chats": {
         "task": "auctions.tasks.email_unseen_chats",

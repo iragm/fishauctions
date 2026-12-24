@@ -54,6 +54,7 @@ from auctions.club_site_forms import (
 from auctions.history import record_club_history
 from auctions.models import (
     ClubEvent,
+    ClubMember,
     ClubSite,
     ClubSiteDomain,
     DonationVendor,
@@ -194,7 +195,7 @@ def club_site_page(request, path=""):
             structured=[club_sites.organization_ld(site)] if not page.path else [],
         ),
         "discord_banner": club_discord.banner_for(request, site.club),
-        **(club_sites.home_extras(site) if not page.path else {}),
+        **(club_sites.home_extras(site, request.user) if not page.path else {}),
         # Arrived from "Edit" on the editor's list of pages: start in edit mode.
         "start_editing": can_edit and request.GET.get("edit") == "1",
         **_form_context(request, site_form, visitor),
@@ -220,25 +221,65 @@ def _counted(request, site, path, response):
 def _form_context(request, site_form, visitor):
     if site_form is None:
         return {}
+    club = site_form.site.club
     closed = ""
+    membership = _join_membership(request, site_form)
     if not site_form.is_open:
         closed = "This form is closed."
     elif site_form.kind == SiteForm.KIND_EVENT and site_forms.spaces_left(site_form) == 0:
         closed = "It's full."
+    elif site_form.kind == SiteForm.KIND_JOIN and not membership and not club.allow_joining:
+        closed = "This club isn't taking new members here right now."
     sent = request.GET.get("sent") == str(site_form.pk)
     return {
+        "membership": membership,
         "site_form": site_form,
         "visitor_form": visitor,
         "form_closed": closed,
         "form_sent": sent,
-        "form_thanks": site_form.thanks
-        or ("Check your email to confirm." if site_form.kind == SiteForm.KIND_MAILING else "Thanks, it's sent."),
+        "form_thanks": _thanks(request, site_form, membership),
         "needs_sign_in": site_form.kind == SiteForm.KIND_JOIN and not request.user.is_authenticated,
         "sign_in_url": f"{reverse('account_login')}?{urlencode({'next': request.path})}",
-        "honeypot": site_forms.HONEYPOT,
         "signed_out": not request.user.is_authenticated,
+        "honeypot": site_forms.HONEYPOT,
         "accounts_host": club_sites.site_domain(),
         "pays_online": bool(site_form.price) and site_forms.takes_payment(site_form.site.club),
+    }
+
+
+def _thanks(request, site_form, membership) -> str:
+    if site_form.kind == SiteForm.KIND_JOIN and not request.user.is_authenticated:
+        return "Check your email for the link that finishes joining."
+    if site_form.kind == SiteForm.KIND_JOIN and membership:
+        # Shown in place of the form from now on, so the thanks says what happened.
+        return site_form.thanks or "Welcome to the club!"
+    if site_form.thanks:
+        return site_form.thanks
+    return "Check your email to confirm." if site_form.kind == SiteForm.KIND_MAILING else "Thanks, it's sent."
+
+
+def _join_membership(request, site_form) -> dict:
+    """For someone already in the club looking at its join form: until when, where their card is, and
+    where to renew if it's due. Empty for everyone else."""
+    if site_form.kind != SiteForm.KIND_JOIN or not request.user.is_authenticated:
+        return {}
+    club = site_form.site.club
+    member = (
+        ClubMember.objects.filter(club=club, user=request.user, is_deleted=False)
+        .select_related("club", "membership_carried_by__club")
+        .order_by("-pk")
+        .first()
+    )
+    if member is None:
+        return {}
+    _, _, should_pay, _ = _membership_renewal_state(club, member)
+    paid = member.renews_through.is_paid_member
+    return {
+        # Dues not paid (never, or lapsed): they're on the list, but not "a member until" anything.
+        "current": paid or not club.charges_dues,
+        "until": member.renews_through.membership_expiration_date if paid else None,
+        "card_url": reverse("club_member_by_uuid", kwargs={"slug": club.slug, "uuid": member.uuid}),
+        "renew_url": reverse("club_membership_pay", kwargs={"slug": club.slug}) if should_pay else "",
     }
 
 
@@ -366,21 +407,84 @@ def _may_see(request, site, page) -> bool:
 
 
 def club_site_confirm(request, token):
-    """A mailing-list sign-up's confirmation link: a button, so a mail scanner opening it confirms nothing."""
+    """A mailing-list sign-up's, or a join's, confirmation link: a button, so a mail scanner opening it
+    confirms nothing. A join's button signs the person in (making the account if there isn't one) and
+    joins them, then on to their dues as the join form itself would."""
+    from auctions import login_code
+
     site = _club_site_or_404(request)
-    done = False
+    done = used = elsewhere = refused = False
     if request.method == "POST":
-        submission = site_forms.confirm(token)
-        if submission is not None and submission.form.site_id != site.pk:
+        found = site_forms.link_for(token)
+        if found is not None and found.form.site_id != site.pk:
             raise Http404
-        # An old or mangled link: say so, rather than a page that isn't there.
-        expired = submission is None
-        done = not expired
+        joining = found is not None and found.form.kind == SiteForm.KIND_JOIN
+        if joining and not club_sites.signs_in_here(club_sites.host_of(request)):
+            raise Http404
+        signed_in = request.user.is_authenticated
+        if joining and signed_in and not login_code.counts_for(request.user, found.email):
+            # Signed in as somebody else: never swap accounts on a link that could be anyone's.
+            elsewhere = True
+            expired = False
+        else:
+            submission = site_forms.confirm(token) if found is not None else None
+            # An old or mangled link: say so, rather than a page that isn't there.
+            expired = submission is None
+            done = not expired
+            if done and joining:
+                if not submission.confirmed_now and signed_in:
+                    # A second tap, by the person the first one signed in.
+                    return _joined(site, submission, request.user)
+                response = _finish_join(request, site, submission) if submission.confirmed_now else None
+                if response is not None:
+                    return response
+                done = False
+                used = not submission.confirmed_now
+                refused = submission.confirmed_now
+                if refused:
+                    # Nobody was signed in or joined, so the link still works once that's sorted out.
+                    SiteFormSubmission.objects.filter(pk=submission.pk).update(confirmed_on=None)
     else:
         expired = False
     # No analytics here: the address holds the token.
-    context = {**_chrome(request, site, False), "done": done, "expired": expired, "analytics_id": ""}
+    context = {
+        **_chrome(request, site, False),
+        "done": done,
+        "expired": expired,
+        "used": used,
+        "elsewhere": elsewhere,
+        "refused": refused,
+        "sign_in_url": f"{reverse('account_login')}?{urlencode({'next': '/'})}",
+        "analytics_id": "",
+    }
     return render(request, "auctions/club_site/confirm.html", context)
+
+
+def _finish_join(request, site, submission):
+    """A join link's first click: signed in and joined, then ``_joined``. None when its address can't
+    sign in here (they sign in the usual way instead)."""
+    user = site_forms.finish_join(request, submission)
+    if user is None:
+        return None
+    return _joined(site, submission, user)
+
+
+def _joined(site, submission, user):
+    """After joining by link: on to the dues if they're owed, else the join page saying they're in."""
+    club = site.club
+    member = ClubMember.objects.filter(club=club, user=user, is_deleted=False).first()
+    if member is not None:
+        _, _, should_pay, _ = _membership_renewal_state(club, member)
+        if should_pay:
+            invoice = _get_or_create_membership_invoice(club, member)
+            response = redirect(reverse("invoice_no_login", kwargs={"uuid": invoice.no_login_link}))
+            response.delete_cookie(_SIGNED_OUT_COOKIE)
+            return response
+    page = site.pages.filter(form=submission.form, published=True).order_by("menu_order", "pk").first()
+    where = f"{club_sites.page_url(page.path)}?sent={submission.form_id}" if page else "/"
+    response = HttpResponseRedirect(where)
+    response.delete_cookie(_SIGNED_OUT_COOKIE)
+    return response
 
 
 def club_site_logout(request):

@@ -4,8 +4,10 @@ Every form asks a name and an email, then the club's own questions (``SiteFormFi
 answer depends on the form's kind:
 
 - contact and other: kept, and emailed to the club.
-- join: only for someone signed in; makes them a member the way the club page's Join does, then the view
-  sends them to pay dues if the club charges them.
+- join: only while the club takes new members here (``Club.allow_joining``), and every question is
+  optional. Someone signed in joins with the one click; anyone else gets one email with a link, and
+  following it makes (or finds) their account, signs them in and joins them (``finish_join``). Either
+  way the view then sends them to pay dues if the club charges them.
 - event sign-up: kept, emailed to the club, for up to ``MAX_PEOPLE`` people under one email, each taking a
   place, refused once ``capacity`` is reached; with a ``price`` (each) it opens an invoice the view sends
   them to pay.
@@ -44,6 +46,9 @@ HOLD_MINUTES = 30
 HONEYPOT = "website_address"
 CONFIRM_SALT = "site-mailing-confirm"
 CONFIRM_DAYS = 14
+#: A join link signs somebody in, so it is salted apart from mailing-list links and lives an hour.
+JOIN_SALT = "site-join-confirm"
+JOIN_LINK_SECONDS = 3600
 CONFIRMS_PER_DAY = 100
 LIST_TAG = "Website sign-up"
 
@@ -89,16 +94,27 @@ class VisitorForm(forms.Form):
     name = forms.CharField(max_length=200)
     email = forms.EmailField(max_length=255)
 
-    def __init__(self, *args, site_form, **kwargs):
+    def __init__(self, *args, site_form, user=None, **kwargs):
         super().__init__(*args, **kwargs)
         self.site_form = site_form
+        if site_form.kind == site_form.KIND_JOIN and user is not None and user.is_authenticated:
+            # Joining is done as the account, so its email is the one that counts, and its name if it has one.
+            del self.fields["email"]
+            if user.get_full_name().strip():
+                del self.fields["name"]
         self.questions = list(site_form.fields.all())
+        joining = site_form.kind == site_form.KIND_JOIN
         if site_form.kind == site_form.KIND_EVENT:
             self.fields["people"] = forms.IntegerField(
                 label="How many people", min_value=1, max_value=MAX_PEOPLE, initial=1, required=False
             )
         for question in self.questions:
             self.fields[_key(question)] = _django_field(question)
+            if joining:
+                # Joining is an email confirmed, or one click: the club's questions never stand in the way.
+                self.fields[_key(question)].required = False
+        if joining and "name" in self.fields:
+            self.fields["name"].required = False
         # Left empty by people; filled in by most bots.
         self.fields[HONEYPOT] = forms.CharField(required=False, label="Leave this empty")
 
@@ -125,7 +141,7 @@ def build(site_form, data=None, user=None) -> VisitorForm:
     initial = {}
     if user is not None and user.is_authenticated:
         initial = {"name": user.get_full_name().strip(), "email": user.email}
-    return VisitorForm(data, site_form=site_form, initial=initial)
+    return VisitorForm(data, site_form=site_form, user=user, initial=initial)
 
 
 def club_addresses(club) -> set[str]:
@@ -249,12 +265,12 @@ def submit(site_form, visitor: VisitorForm, user=None):
 
     Raises ``Refused`` for a closed or full form, or a join by someone not signed in or not allowed to.
     """
-    from .models import Club, ClubHistory, ClubMember, Invoice, InvoiceAdjustment, SiteForm, SiteFormSubmission
+    from .models import ClubMember, Invoice, InvoiceAdjustment, SiteForm, SiteFormSubmission
 
     user = user if user is not None and user.is_authenticated else None
     data = visitor.cleaned_data
-    email = data["email"].strip()
-    name = data["name"].strip()
+    email = (data.get("email") or (user.email if user else "")).strip()
+    name = (data.get("name") or (user.get_full_name() or user.username if user else "")).strip()
     people = data.get("people") or 1
     with transaction.atomic():
         # Locked, so two people can't take the last place.
@@ -273,11 +289,18 @@ def submit(site_form, visitor: VisitorForm, user=None):
         if left is not None and people > left:
             msg = f"Only {left} place{'s' if left != 1 else ''} left."
             raise Refused(msg)
-        if site_form.kind == SiteForm.KIND_MAILING:
-            if _confirms_sent(site_form.site) >= CONFIRMS_PER_DAY:
+        emailed = site_form.kind == SiteForm.KIND_MAILING or (site_form.kind == SiteForm.KIND_JOIN and user is None)
+        if site_form.kind == SiteForm.KIND_JOIN and user is None and not club.allow_joining:
+            msg = "This club isn't taking new members here right now."
+            raise Refused(msg)
+        if emailed:
+            if _confirms_sent(site_form.site, site_form.kind) >= CONFIRMS_PER_DAY:
                 msg = "Sign-ups are paused for today. Try again tomorrow."
                 raise Refused(msg)
-            existing = site_form.submissions.filter(email__iexact=email).first()
+            existing = site_form.submissions.filter(email__iexact=email)
+            if site_form.kind == SiteForm.KIND_JOIN:
+                existing = existing.filter(confirmed_on__isnull=True, member__isnull=True)
+            existing = existing.first()
             if existing:
                 # Asked again: send the link again, at most once a day for one address.
                 if not existing.confirmed_on and cache.add(
@@ -286,32 +309,10 @@ def submit(site_form, visitor: VisitorForm, user=None):
                     transaction.on_commit(lambda: _ask_to_confirm(existing.pk))
                 return existing
         member = None
-        if site_form.kind == SiteForm.KIND_JOIN:
-            if user is None:
-                msg = "Sign in to join."
-                raise Refused(msg)
-            club = Club.objects.select_for_update().get(pk=club.pk)
-            member = ClubMember.objects.filter(club=club, user=user, is_deleted=False).first()
-            if member is None:
-                if not club.allow_joining:
-                    msg = "This club isn't taking new members here right now."
-                    raise Refused(msg)
-                member = ClubMember.objects.create(
-                    club=club,
-                    user=user,
-                    name=name or user.get_full_name().strip(),
-                    email=user.email,
-                    source="website",
-                    admin_edited=False,
-                )
-                ClubHistory.objects.create(
-                    club=club,
-                    user=user,
-                    action=f"{user.get_full_name()} joined the club on its website",
-                    applies_to="MEMBERS",
-                    member=member,
-                )
-        elif user is not None:
+        joined_now = False
+        if site_form.kind == SiteForm.KIND_JOIN and user is not None:
+            member, joined_now = _add_member(club, user, name)
+        elif site_form.kind != SiteForm.KIND_JOIN and user is not None:
             member = ClubMember.objects.filter(club=club, user=user, is_deleted=False).first()
         invoice = None
         if site_form.kind == SiteForm.KIND_EVENT and site_form.price and takes_payment(club):
@@ -334,29 +335,106 @@ def submit(site_form, visitor: VisitorForm, user=None):
             member=member,
             invoice=invoice,
         )
-        if site_form.kind == SiteForm.KIND_MAILING:
+        if emailed:
             transaction.on_commit(lambda: _ask_to_confirm(submission.pk))
-        else:
+        elif site_form.kind != SiteForm.KIND_JOIN or joined_now:
+            # A member sending the join form again has joined already: the club has heard.
             transaction.on_commit(lambda: _tell_the_club(submission.pk))
     return submission
 
 
-def _confirms_key(site) -> str:
-    return f"site-confirm-sends:{site.pk}:{site.subdomain}:{timezone.now().date()}"
+def _add_member(club, user, name):
+    """``(member, joined_now)``: the account's row in the club, made now if there wasn't one.
+
+    Raises ``Refused`` for a newcomer while the club takes no new members here.
+    """
+    from .models import Club, ClubHistory, ClubMember
+
+    club = Club.objects.select_for_update().get(pk=club.pk)
+    member = ClubMember.objects.filter(club=club, user=user, is_deleted=False).first()
+    if member is not None:
+        return member, False
+    if not club.allow_joining:
+        msg = "This club isn't taking new members here right now."
+        raise Refused(msg)
+    member = ClubMember.objects.create(
+        club=club,
+        user=user,
+        name=name or user.get_full_name().strip() or user.username,
+        email=user.email,
+        source="website",
+        admin_edited=False,
+    )
+    ClubHistory.objects.create(
+        club=club,
+        user=user,
+        action=f"{member.name} joined the club on its website",
+        applies_to="MEMBERS",
+        member=member,
+    )
+    return member, True
 
 
-def _confirms_sent(site) -> int:
-    return int(cache.get(_confirms_key(site)) or 0)
+def finish_join(request, submission):
+    """A join link followed: the account for its address (found, or made now), signed in on this site and
+    now a member of the club.
+
+    Returns the account, or None when the address belongs to nobody who can sign in with it and can't be
+    given a new account (``login_code`` decides, as it does for an emailed sign-in code).
+    """
+    from . import login_code
+    from .models import SiteFormSubmission
+
+    email = submission.email
+    user = login_code.resolve_code_account(request, email, user=login_code.account_for_code(email), new_account=True)
+    if user is None:
+        return None
+    if request.user.is_authenticated and request.user.pk != user.pk:
+        # Never swap the account a browser is signed in to (the view checks first, too).
+        return None
+    # The link proved the inbox, as a sign-in code would.
+    from allauth.account.models import EmailAddress
+
+    EmailAddress.objects.filter(user=user, email__iexact=email).update(verified=True)
+    if submission.name and not user.get_full_name().strip():
+        first, _, last = submission.name.strip().partition(" ")
+        user.first_name, user.last_name = first[:30], last.strip()[:150]
+        user.save(update_fields=["first_name", "last_name"])
+    # Signed in first: that links the club's own rows for this address (``signals.on_sign_in``), so a
+    # member the club typed in by hand is found below rather than made twice.
+    from django.contrib.auth import login
+
+    login(request, user, backend="django.contrib.auth.backends.ModelBackend")
+    with transaction.atomic():
+        try:
+            member, joined_now = _add_member(submission.form.site.club, user, submission.name)
+        except Refused:
+            # Joining was turned off since the link went out: signed in, not joined.
+            return user
+        SiteFormSubmission.objects.filter(pk=submission.pk).update(user=user, member=member)
+        if joined_now:
+            transaction.on_commit(lambda: _tell_the_club(submission.pk))
+    return user
+
+
+def _confirms_key(site, kind="mailing") -> str:
+    # Joins count apart from mailing-list sign-ups, so a bot filling one can't shut the other.
+    return f"site-confirm-sends:{site.pk}:{site.subdomain}:{kind}:{timezone.now().date()}"
+
+
+def _confirms_sent(site, kind="mailing") -> int:
+    return int(cache.get(_confirms_key(site, kind)) or 0)
 
 
 def confirm_token(submission) -> str:
     from django.core import signing
 
-    return signing.dumps(submission.pk, salt=CONFIRM_SALT)
+    return signing.dumps(submission.pk, salt=JOIN_SALT if submission.form.kind == "join" else CONFIRM_SALT)
 
 
 def _ask_to_confirm(submission_pk: int) -> None:
-    """The one email a mailing-list sign-up sends to the address typed: a link, and the club's name."""
+    """The one email a mailing-list sign-up, or a join by someone signed out, sends to the address typed:
+    a link, and the club's name."""
     from django.urls import reverse
     from post_office import mail
 
@@ -370,46 +448,76 @@ def _ask_to_confirm(submission_pk: int) -> None:
     site = submission.form.site
     club = site.club
     # A ceiling on what one site's forms can send to typed-in addresses, whatever a bot does.
-    key = _confirms_key(site)
+    key = _confirms_key(site, submission.form.kind)
     cache.add(key, 0, 86400)
     if cache.incr(key) > CONFIRMS_PER_DAY:
         logger.warning("Website %s hit its daily mailing-list confirmation limit", site.pk)
         return
     path = reverse("club_site_confirm", kwargs={"token": confirm_token(submission)}, urlconf="auctions.club_site_urls")
-    link = club_sites.site_url(site).rstrip("/") + path
+    if submission.form.kind == "join":
+        # It signs somebody in, so only on the address this site always answers for (``signs_in_here``).
+        scheme = "http" if settings.DEBUG else "https"
+        link = f"{scheme}://{site.subdomain}.{club_sites.site_domain()}{path}"
+    else:
+        link = club_sites.site_url(site).rstrip("/") + path
+    if submission.form.kind == "join":
+        subject = f"Join {club.name}"
+        message = f"To finish joining {club.name}, open this link within an hour:\n\n{link}\n\nIf you didn't ask, ignore this."
+    else:
+        subject = f"Confirm {club.name} emails"
+        message = f"Confirm you'd like emails from {club.name}:\n\n{link}\n\nIf you didn't ask, ignore this."
     try:
         mail.send(
             [submission.email],
             sender_with_display_name(club.name, parseaddr(settings.DEFAULT_FROM_EMAIL)[1]),
-            subject=f"Confirm {club.name} emails"[:200],
-            message=f"Confirm you'd like emails from {club.name}:\n\n{link}\n\nIf you didn't ask, ignore this.",
+            subject=subject[:200],
+            message=message,
         )
     except Exception:
         logger.exception("Could not queue the mailing-list confirmation for submission %s", submission_pk)
 
 
-def confirm(token: str):
-    """The sign-up a confirmation link names, now confirmed and on its way to the club's list; or None."""
+def link_for(token: str):
+    """The sign-up a confirmation link names, without using the link up; or None for a bad or old one."""
     from django.core import signing
 
     from .models import SiteFormSubmission
 
-    try:
-        pk = signing.loads(token or "", salt=CONFIRM_SALT, max_age=CONFIRM_DAYS * 86400)
-    except signing.BadSignature:
-        return None
-    submission = SiteFormSubmission.objects.select_related("form__site__club").filter(pk=pk).first()
+    for salt, seconds, kind in (
+        (JOIN_SALT, JOIN_LINK_SECONDS, "join"),
+        (CONFIRM_SALT, CONFIRM_DAYS * 86400, "mailing"),
+    ):
+        try:
+            pk = signing.loads(token or "", salt=salt, max_age=seconds)
+        except signing.BadSignature:
+            continue
+        return SiteFormSubmission.objects.select_related("form__site__club").filter(pk=pk, form__kind=kind).first()
+    return None
+
+
+def confirm(token: str):
+    """The sign-up a confirmation link names, now confirmed and on its way to the club's list; or None.
+
+    A join link (its own salt, an hour's life) is good once: ``submission.confirmed_now`` says whether
+    this was the click that used it, and only that click may sign anybody in.
+    """
+    from .models import SiteFormSubmission
+
+    submission = link_for(token)
     if submission is None:
         return None
+    pk = submission.pk
+    submission.confirmed_now = False
     if not submission.confirmed_on:
         updated = SiteFormSubmission.objects.filter(pk=pk, confirmed_on__isnull=True).update(
             confirmed_on=timezone.now()
         )
-        if updated:
+        if updated and submission.form.kind == "mailing":
             from .tasks import add_site_signup_to_list
 
             transaction.on_commit(lambda: add_site_signup_to_list.delay(pk))
         submission.refresh_from_db()
+        submission.confirmed_now = bool(updated)
     return submission
 
 
@@ -489,6 +597,8 @@ def _tell_the_club(submission_pk: int) -> None:
     if not to:
         return
     lines = [f"Name: {submission.name}", f"Email: {submission.email}"]
+    if site_form.kind == site_form.KIND_JOIN and submission.member_id:
+        lines.append("Joined: on the club's member list now.")
     if site_form.kind == site_form.KIND_EVENT:
         lines.append(f"People: {submission.people}")
     lines += [f"{row['label']}: {row['value']}" for row in submission.answers]
