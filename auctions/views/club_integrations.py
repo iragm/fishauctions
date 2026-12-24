@@ -569,7 +569,8 @@ class ClubEventCreateView(LoginRequiredMixin, ClubViewMixin, View):
         event.save()
         _push_event_to_integrations(request, event)
         messages.success(request, f"Added {event.title}.")
-        return redirect(reverse("club_detail", kwargs={"slug": self.club.slug}))
+        # ?tab= keeps them on the club page to see it, rather than sent on to the club's website.
+        return redirect(reverse("club_detail", kwargs={"slug": self.club.slug}) + "?tab=auctions")
 
     def _context(self, form):
         return {"club": self.club, "view": self, "form": form, "is_edit": False}

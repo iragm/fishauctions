@@ -134,7 +134,7 @@ this only quotes its opening sentence.
   Forms for a club's website: its settings and its pages. The rules live in ``club_sites``.
 - **`club_site_urls.py`** (35 lines)
   The URLconf a club website's host is answered with (``ClubSiteHostMiddleware`` picks it).
-- **`club_sites.py`** (1904 lines)
+- **`club_sites.py`** (1983 lines)
   Club websites: a club's own site, served by this app on the club's domain.
 - **`command_palette.py`** (1704 lines)
   Shared logic for the command palette, behind the JSON views.
@@ -519,7 +519,7 @@ this only quotes its opening sentence.
 - **`test_club_settings.py`** (743 lines)
   A club's own settings pages: BAP, general settings and email routing.
   `ClubBapSettingsViewTests`, `ClubSettingsViewTests`, `ClubEmailRoutingTests`, `RoutedSenderDisplayNameTests`, `SesSendsTheMessagesOwnFromAddressTests`, `InboundEmailRoutingAPITests`, `AuctionSlugSanitizationTests`, `AuctionEmailSenderTests`, `ClubEmailSettingsFormTests`, `ClubContactEmailPrivacyTests`
-- **`test_club_sites.py`** (4462 lines)
+- **`test_club_sites.py`** (4546 lines)
   Club websites (``auctions/club_sites.py``): routing by host, sign-in across, the editor and its skills.
 - **`test_club_users.py`** (1490 lines)
   Managing people through a club rather than through an auction, and the bid API.
@@ -1261,8 +1261,8 @@ The site's Model Context Protocol server, and the tool catalogue behind it.
   `auction_nav_groups`, `ai_agent_banner`, `club_auction_banner`
 - **`bap_filters.py`** (9 lines)
   `get_attr`
-- **`club_nav_tags.py`** (107 lines)
-  `club_sidebar`
+- **`club_nav_tags.py`** (126 lines)
+  `club_sidebar_shown`, `club_sidebar`
 - **`currency_filters.py`** (38 lines)
   `currency_symbol`, `format_price`
 - **`distance_filters.py`** (56 lines)
@@ -1327,11 +1327,11 @@ Every view on the site, split by the part of it the view belongs to.
 - **`club_finder.py`** (233 lines)
   The public club finder: a map of clubs, and the same clubs as a filtered list.
   `ClubFinderView`, `ClubAddView`
-- **`club_integrations.py`** (1309 lines)
+- **`club_integrations.py`** (1310 lines)
   The outside accounts a club connects: Mailchimp, Brevo, Google Calendar, Square links.
 - **`club_members.py`** (1108 lines)
   The club's list of people: joining, renewing, permissions, cards.
-- **`club_pages.py`** (694 lines)
+- **`club_pages.py`** (713 lines)
   A club's public page, the two links that identify a member on it, and the answer link in a club email.
   `ClubDetailView`, `ClubLeave`, `club_website`, `ClubMemberByUUIDView`, `ClubMemberByNumberView`, `ClubAdminView`, `ClubCadenceAnswerView`
 - **`club_reports.py`** (858 lines)

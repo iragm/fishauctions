@@ -502,9 +502,10 @@
         {% endif %}
         {% comment %}The one main landmark on the page, and what the skip link at the top of the body targets. `undiv_content` is inside it: a page that renders everything there (the lot page, the printing screens) still has its content in the landmark rather than after it.{% endcomment %}
         <main id="content">
-        <div class="{% if view.club_sidebar_can_view %}container-fluid{% else %}container{% endif %} mt-5 mb-5">
+        {% club_sidebar_shown as show_club_sidebar %}
+        <div class="{% if show_club_sidebar %}container-fluid{% else %}container{% endif %} mt-5 mb-5">
             <div class="row">
-              {% if view.club_sidebar_can_view %}
+              {% if show_club_sidebar %}
               <div class="col-lg-3 col-xl-2 mb-3 min-w-0">{% club_sidebar %}</div>
               {% elif account_nav_active %}
               {% comment %}The account pages stay in the narrow `container` above: they are forms, not the wide tables the club sidebar's container-fluid is for.{% endcomment %}
@@ -512,7 +513,7 @@
               {% elif help_nav_active %}
               <div class="col-lg-3 mb-3 min-w-0">{% include "help/sidebar.html" %}</div>
               {% endif %}
-              <div class="{% if view.club_sidebar_can_view %}col-lg-9 col-xl-10{% elif account_nav_active or help_nav_active %}col-lg-9{% else %}col-md-12{% endif %}">
+              <div class="{% if show_club_sidebar %}col-lg-9 col-xl-10{% elif account_nav_active or help_nav_active %}col-lg-9{% else %}col-md-12{% endif %}">
                 {% block content %}{% endblock %}
                 {% block extra_content %}{% endblock %}
               </div>

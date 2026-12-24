@@ -31,15 +31,27 @@
 </div>
 {% if can_edit %}<p class="site-edit-only"><button type="button" class="site-edit-button" data-dialog="officer/">+ Add someone to the board</button></p>{% endif %}
 {% elif page.kind == "bap" %}
-{% for board in leaderboards %}
-<h2>{{ board.title }}</h2>
-{% if board.chart %}<div class="bap-chart" style="position:relative;height:320px"><canvas id="{{ board.canvas_id }}" data-palette></canvas></div>{{ board.chart|json_script:board.data_id }}{% endif %}
-<ol class="site-list site-leaderboard">{% for rank, name, points in board.rows %}<li><span class="site-muted">{{ rank }}.</span> {{ name }} <span class="site-muted">{{ points }} point{{ points|pluralize }}</span></li>{% endfor %}</ol>
-{% empty %}<p class="site-muted">No points yet.</p>
-{% endfor %}
-{% if leaderboards %}<script src="{% static 'js/vendor/Chart.min.js' %}"></script>
+{% if leaderboards %}
+<div class="site-awards" data-awards>
+  {% if leaderboards|length > 1 %}<div class="site-tabs" role="tablist">{% for award in leaderboards %}<button type="button" role="tab" class="site-tab{% if forloop.first %} active{% endif %}" data-award-tab="{{ award.key }}" aria-selected="{% if forloop.first %}true{% else %}false{% endif %}">{{ award.title }}</button>{% endfor %}</div>{% endif %}
+  <label class="site-ytd"><input type="checkbox" data-ytd checked> Year to date only</label>
+  {% for award in leaderboards %}
+  <section data-award="{{ award.key }}" aria-label="{{ award.title }}"{% if not forloop.first %} hidden{% endif %}>
+    {% for board in award.boards %}
+    <div data-period="{{ board.period }}"{% if board.period == "all" %} hidden{% endif %}>
+      {% if board.rows %}
+      <div class="bap-chart" style="position:relative;height:320px"><canvas id="{{ board.canvas_id }}" data-palette></canvas></div>{{ board.chart|json_script:board.data_id }}
+      <ol class="site-list site-leaderboard">{% for rank, name, points in board.rows %}<li><span class="site-muted">{{ rank }}.</span> {{ name }} <span class="site-muted">{{ points }} point{{ points|pluralize }}</span></li>{% endfor %}</ol>
+      {% else %}<p class="site-muted">No points yet this year.</p>{% endif %}
+    </div>
+    {% endfor %}
+  </section>
+  {% endfor %}
+</div>
+<script src="{% static 'js/vendor/Chart.min.js' %}"></script>
 <script src="{% static 'js/bap_chart.js' %}"></script>
-<script>document.querySelectorAll('canvas[data-palette]').forEach(function (canvas) { buildBapChart(canvas); });</script>{% endif %}
+<script src="{% static 'js/club_site_awards.js' %}"></script>
+{% else %}<p class="site-muted">No points yet.</p>{% endif %}
 {% elif page.kind == "library" %}
 <ul class="site-list">
   {% for article, url in articles %}<li><a href="{{ url }}">{{ article.display_title }}</a> {% if article.author or article.year %}<span class="site-muted">{{ article.author }}{% if article.author and article.year %}, {% endif %}{{ article.year|default_if_none:"" }}</span>{% endif %}</li>{% endfor %}
