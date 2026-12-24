@@ -2248,3 +2248,35 @@ def sync_cares_species(self):
         logger.error("CARES sync stopped: %s", error)
         return
     logger.info("CARES sync: %s", counts)
+
+
+#: Held past the hard limit, so a run that outlasts its 30-minute beat is never doubled.
+AGENT_CHECKS_LOCK_SECONDS = 660
+
+
+def _locked(key, do_it):
+    from django.core.cache import cache
+
+    if not cache.add(key, "1", timeout=AGENT_CHECKS_LOCK_SECONDS):
+        logger.info("%s is already running; skipping this tick.", key)
+        return None
+    try:
+        return do_it()
+    finally:
+        cache.delete(key)
+
+
+@shared_task(bind=True, ignore_result=True)
+def agent_checks(self):
+    """What the owner's hourly agent should hear about, and the email when it stops reading (auctions/agent_checks.py)."""
+    from auctions import agent_checks as checks
+
+    _locked("lock:agent_checks", checks.refresh)
+
+
+@shared_task(bind=True, ignore_result=True)
+def agent_checks_github(self):
+    """The agent checks that read GitHub: red CI nobody owns, the rolling PR, open issues. Hourly."""
+    from auctions import agent_checks as checks
+
+    _locked("lock:agent_checks_github", checks.refresh_github)
