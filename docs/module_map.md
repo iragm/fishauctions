@@ -132,7 +132,7 @@ this only quotes its opening sentence.
   Forms for a club's website: its settings and its pages. The rules live in ``club_sites``.
 - **`club_site_urls.py`** (35 lines)
   The URLconf a club website's host is answered with (``ClubSiteHostMiddleware`` picks it).
-- **`club_sites.py`** (1763 lines)
+- **`club_sites.py`** (1793 lines)
   Club websites: a club's own site, served by this app on the club's domain.
 - **`command_palette.py`** (1704 lines)
   Shared logic for the command palette, behind the JSON views.
@@ -261,7 +261,7 @@ this only quotes its opening sentence.
 - **`notifications.py`** (386 lines)
   Email to mobile-push routing.
   `push_configured`, `user_prefers_push`, `user_has_app_push`, `notify_user`, `hold_emails`, `held_emails_already_went`, `settle_held_emails`, `notify_running_total`, `send_fcm_message`, `send_fcm_data_message`
-- **`palette_actions.py`** (19252 lines)
+- **`palette_actions.py`** (19254 lines)
   The things the command palette's assist, and ``/mcp/``, are allowed to do.
 - **`palette_assist.py`** (2319 lines)
   Natural-language orchestration for the command palette.
@@ -310,7 +310,7 @@ this only quotes its opening sentence.
 - **`site_checks.py`** (259 lines)
   Checks for the site quietly not doing its job, which no error line would show. Read by ``site_health``.
   `connect_celery`, `task_outcome`, `periodic_tasks`, `rates`, `invariants`
-- **`site_forms.py`** (524 lines)
+- **`site_forms.py`** (534 lines)
   Forms on a club's website (``SiteForm``): building one for a visitor, taking what they send, and forgetting it.
 - **`site_import.py`** (1375 lines)
   Bring a club's old website over to its ``ClubSite``, as it was: WordPress in full, anything else page by page.
@@ -514,7 +514,7 @@ this only quotes its opening sentence.
 - **`test_club_settings.py`** (743 lines)
   A club's own settings pages: BAP, general settings and email routing.
   `ClubBapSettingsViewTests`, `ClubSettingsViewTests`, `ClubEmailRoutingTests`, `RoutedSenderDisplayNameTests`, `SesSendsTheMessagesOwnFromAddressTests`, `InboundEmailRoutingAPITests`, `AuctionSlugSanitizationTests`, `AuctionEmailSenderTests`, `ClubEmailSettingsFormTests`, `ClubContactEmailPrivacyTests`
-- **`test_club_sites.py`** (4029 lines)
+- **`test_club_sites.py`** (4150 lines)
   Club websites (``auctions/club_sites.py``): routing by host, sign-in across, the editor and its skills.
 - **`test_club_users.py`** (1490 lines)
   Managing people through a club rather than through an auction, and the bid API.
@@ -1329,7 +1329,7 @@ Every view on the site, split by the part of it the view belongs to.
 - **`club_reports.py`** (858 lines)
   What a club's officers read: history, stats, the treasurer's report, money in and out.
   `ClubHistoryView`, `ClubStatsView`, `ClubTreasurerReportView`, `ClubTreasurerReportExportView`, `ClubMoneyCreateView`, `ClubMoneyBalanceView`, `ClubMemberCSVImportView`, `ClubMemberCSVExportView`
-- **`club_site.py`** (1462 lines)
+- **`club_site.py`** (1493 lines)
   A club's own website: the pages it serves on its own host, sign-in across to it, and the editor.
 - **`discord.py`** (982 lines)
   Discord: verifying signatures, answering interactions, and syncing roles.

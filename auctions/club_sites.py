@@ -873,7 +873,12 @@ def section(page, user=None) -> dict:
     if page.kind == "bap":
         return {"leaderboards": leaderboards(site.club)}
     if page.kind == "library":
-        return {"articles": [(doc, doc.get_absolute_url()) for doc in public_articles(site.club)[:200]]}
+        return {
+            "articles": [
+                (doc, doc.get_absolute_url())
+                for doc in public_articles(site.club).defer("text", "notes", "error")[:1000]
+            ]
+        }
     if page.kind == "sponsors":
         return {
             "sponsors": [
@@ -907,11 +912,16 @@ def event_actions(club, user) -> dict:
 
 
 def public_articles(club):
-    """The club's articles anyone may read, signed in or not: what a Library page lists, newest first."""
+    """The club's articles anyone may read, signed in or not: what a Library page lists, newest written
+    first (by the year on the article, then when it was added)."""
+    from django.db.models import F
+
     from .documents.models import Document
     from .documents.search import web_documents
 
-    return web_documents().filter(club=club, status=Document.READY).order_by("-createdon")
+    return (
+        web_documents().filter(club=club, status=Document.READY).order_by(F("year").desc(nulls_last=True), "-createdon")
+    )
 
 
 def leaderboards(club) -> list[dict]:
@@ -962,10 +972,31 @@ def _points_chart(club, field):
     )
 
 
-def home_extras(site) -> dict:
-    """What every club's home page shows under its own text: what's coming up and the current auction."""
+def join_page(site):
+    """The site's own page that people join the club on: published, public, with an open join form."""
+    from .models import SiteForm
+
+    return (
+        site.pages.filter(published=True, members_only=False, form__kind=SiteForm.KIND_JOIN, form__is_open=True)
+        .order_by("menu_order", "pk")
+        .first()
+    )
+
+
+def join_address(site, user=None) -> str:
+    """Where a home page's Join goes: the site's own join page if it has one, else the club page's Join.
+    Blank for a club that takes no members, and for someone already in it."""
     from django.urls import reverse
 
+    club = site.club
+    if not club.enable_membership or is_member(club, user):
+        return ""
+    page = join_page(site) if club.allow_joining else None
+    return page_url(page.path) if page else reverse("club_detail", kwargs={"slug": club.slug})
+
+
+def home_extras(site, user=None) -> dict:
+    """What every club's home page shows under its own text: what's coming up and the current auction."""
     from . import club_events
 
     club = site.club
@@ -975,8 +1006,7 @@ def home_extras(site) -> dict:
     return {
         "coming_up": [(event, f"{base}{event.pk}/" if base else "") for event in upcoming],
         "current_auction": current_auction(club),
-        # The club page's Join, for a club that takes members here.
-        "join_url": reverse("club_detail", kwargs={"slug": club.slug}) if club.enable_membership else "",
+        "join_url": join_address(site, user),
     }
 
 
