@@ -12,6 +12,11 @@ from django.urls import re_path
 os.environ.setdefault("DJANGO_SETTINGS_MODULE", "fishauctions.settings")
 django_asgi_app = get_asgi_application()
 
+from auctions import uptime  # noqa: E402
+
+# The workers' checks read when this container started from the cache (auctions/agent_checks.py).
+uptime.record_start("web")
+
 import logging  # noqa: E402
 
 from channels.auth import AuthMiddlewareStack

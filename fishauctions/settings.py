@@ -829,6 +829,14 @@ PLAY_TESTERS_GROUP_URL = os.environ.get("PLAY_TESTERS_GROUP_URL", "")
 PLAY_TESTING_URL = os.environ.get("PLAY_TESTING_URL", "https://play.google.com/apps/testing/com.fishauctions.app")
 MAILING_ADDRESS = os.environ.get("MAILING_ADDRESS", "No address configured")
 
+# Public GitHub repositories whose CI, issues and rolling staging PR the hourly agent check reads
+# (auctions/agent_checks.py). Comma-separated; empty turns those checks off.
+AGENT_CHECKS_GITHUB_REPOS = [
+    repo.strip()
+    for repo in os.environ.get("AGENT_CHECKS_GITHUB_REPOS", "iragm/fishauctions,iragm/fishauctions-app").split(",")
+    if repo.strip()
+]
+
 # --- DMCA designated agent ---------------------------------------------------------------------
 # Published at /dmca/ only if all five resolve, and must match the Copyright Office filing (which
 # lapses after three years). ADMIN_EMAIL and MAILING_ADDRESS stand in for the last two.
