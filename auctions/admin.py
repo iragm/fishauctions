@@ -19,6 +19,7 @@ from .admin_performance import FlatInline, use_lookup_widgets
 from .lot_feedback import record_change
 from .models import (
     FAQ,
+    AgentCheck,
     AppleDeviceRegistration,
     AssistantSkillRequest,
     Auction,
@@ -328,6 +329,16 @@ class UserAdmin(BaseUserAdmin):
     # Doesn't seem to work; use admin/auth/user/?o=-4.
     last_activity.admin_order_field = "userdata__last_activity"
     last_activity.short_description = "Last activity"
+
+
+@admin.register(AgentCheck)
+class AgentCheckAdmin(admin.ModelAdmin):
+    """What the hourly agent check found (auctions/agent_checks.py). Mute a known one here."""
+
+    list_display = ("key", "routine", "what", "first_seen", "last_seen", "cleared_at", "muted_until")
+    list_filter = ("routine", "check_name")
+    search_fields = ("key",)
+    readonly_fields = ("key", "check_name", "routine", "what", "counts", "first_seen", "last_seen", "cleared_at")
 
 
 @admin.register(FeatureEmailPause)

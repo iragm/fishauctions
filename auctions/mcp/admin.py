@@ -57,7 +57,7 @@ from auctions import club_onboarding, palette_actions, palette_routes
 from auctions.helper_functions import scrub_emails
 from auctions.palette_actions import DANGER_CONFIRM, DANGER_SAFE, Action, _error, _int, _need, _ok, _str
 
-from . import admin_reports, admin_species, admin_struggles, admin_usage, problems, tools
+from . import admin_checks, admin_reports, admin_species, admin_struggles, admin_usage, problems, tools
 
 logger = logging.getLogger(__name__)
 
@@ -65,7 +65,7 @@ INSTRUCTIONS = (
     "The site owner's read-only view of this auction site. Every tool here reads: the same reads "
     "the public MCP endpoint offers, with a superuser's reach, plus read_admin_page for any admin "
     "dashboard, species_dashboard, species_backfill, lots_by_species and species_flags for the species list's upkeep, "
-    "list_feature_requests, list_proposals, read_logs, list_app_crashes, site_health, "
+    "list_feature_requests, list_proposals, read_logs, list_app_crashes, site_health, agent_checks (the owner's hourly check), "
     "palette_shortcut_candidates, mcp_usage, tool_problems (where its own tools let agents down, and whether each fix held), usage_stats (what people use: AI, commands, the app, auction features), list_clubs, square_reconnects, untrusted_auction_creators, nineteen growth "
     "reports (signup_funnel, entry_page_outcomes, club_retention, unclaimed_people, dead_ends, "
     "help_search_misses, referrers_without_club, seller_reach, feature_adoption_by_club, "
@@ -3630,6 +3630,7 @@ APPROVAL_ONLY: dict[str, Action] = {
         ),
         # The species gaps page's buttons and the backfill command's answers.
         *admin_species.APPROVAL_ONLY,
+        *admin_checks.APPROVAL_ONLY,
     ]
 }
 
@@ -3659,6 +3660,7 @@ PROPOSAL_CHECKS = {
     "unblock_user_agent": _unblock_agent_problem,
     "save_transcription": _transcription_problem,
     **admin_species.PROPOSAL_CHECKS,
+    **admin_checks.PROPOSAL_CHECKS,
 }
 
 
@@ -4251,6 +4253,7 @@ ADMIN_TOOLS: dict[str, Action] = {
             danger=DANGER_CONFIRM,
             resolver=propose_change,
         ),
+        *admin_checks.READS,
     ]
 }
 

@@ -16527,6 +16527,33 @@ class AgentProposal(models.Model):
         return f"{self.summary} ({self.get_status_display()})"
 
 
+class AgentCheck(models.Model):
+    """One thing the hourly agent should hear about: an error kind, a planned request, a waiting scan.
+
+    Written by the ``agent_checks`` Celery task (:mod:`auctions.agent_checks`), which works out what the
+    project's scheduled agents used to look for themselves, and read by ``agent_checks`` on
+    ``/mcp/admin/``, which writes nothing: what is new is judged against that tool's previous call in
+    :class:`MCPCall`. ``what`` is always the site's own words, never a member's or a log line's.
+    """
+
+    key = models.CharField(max_length=120, unique=True)
+    check_name = models.CharField(max_length=30, db_index=True, help_text="The check that found it.")
+    routine = models.CharField(max_length=30, help_text="Which agent routine deals with it.")
+    what = models.CharField(max_length=200)
+    counts = models.JSONField(default=dict, blank=True)
+    first_seen = models.DateTimeField(help_text="Since when it has been found without a break.")
+    last_seen = models.DateTimeField()
+    cleared_at = models.DateTimeField(null=True, blank=True, db_index=True)
+    muted_until = models.DateTimeField(null=True, blank=True, help_text="Not listed until then.")
+    mute_reason = models.CharField(max_length=200, blank=True, default="")
+
+    class Meta:
+        ordering = ["first_seen", "pk"]
+
+    def __str__(self):
+        return self.key
+
+
 class AppCrash(models.Model):
     """One crash the mobile app reported about itself, from ``POST /api/mobile/crashes/``.
 
