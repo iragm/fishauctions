@@ -8958,6 +8958,11 @@ def club_site(request, params: dict[str, Any]) -> dict[str, Any]:
         "theme": site.theme,
         "primary_color": site.primary_color,
         "accent_color": site.accent_color,
+        "layout": {
+            name: getattr(site, name)
+            for name in ("home_announcements", "home_events", "home_events_first", "home_buttons", "footer_text")
+            + _RARE_SITE_SETTINGS
+        },
         "pages": pages,
         "deleted_pages": [
             {"title": page.title, "path": club_sites.page_url(page.path), "deleted": str(page.deleted_at.date())}
@@ -9010,6 +9015,10 @@ def read_site_page(request, params: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+#: Site settings only set here: what most clubs leave alone, so the editor doesn't show them.
+_RARE_SITE_SETTINGS = ("lists_first", "page_titles", "footer_copyright", "announcement_dates", "header_name")
+
+
 def set_club_site(request, params: dict[str, Any]) -> dict[str, Any]:
     """Change a website's address or colours through ``ClubSiteForm``, as its settings page does."""
     from . import club_sites
@@ -9027,6 +9036,12 @@ def set_club_site(request, params: dict[str, Any]) -> dict[str, Any]:
         "home_announcements": _int(params, "home_announcements", site.home_announcements),
         "events_upcoming": _int(params, "upcoming_events", site.events_upcoming),
         "events_past": _int(params, "past_events", site.events_past),
+        "home_events": _int(params, "home_events", site.home_events),
+        "layout_shown": "1",
+        **{
+            name: site_flag if (site_flag := _flag(params, name)) is not None else getattr(site, name)
+            for name in ("home_events_first", "home_buttons")
+        },
         "google_analytics_id": site.google_analytics_id,
         **{f"{kind}_color": getattr(site, f"{kind}_color") for kind in club_sites.BUTTON_KINDS[1:]},
     }
@@ -9037,10 +9052,22 @@ def set_club_site(request, params: dict[str, Any]) -> dict[str, Any]:
     if form.cleaned_data["subdomain"] != old_subdomain:
         club_sites.forget_site(club_sites.site_for_club(club, create=False))
     form.save()
+    # The rarely wanted ones, with no place in the editor (Ira, 2026-12-24: below 80/20 is MCP only).
+    rare = {name: _flag(params, name) for name in _RARE_SITE_SETTINGS}
+    rare = {name: value for name, value in rare.items() if value is not None}
+    if "footer_text" in params:
+        rare["footer_text"] = _str(params, "footer_text")[:500]
+    if rare:
+        for name, value in rare.items():
+            setattr(site, name, value)
+        site.save(update_fields=list(rare))
     club_sites.forget_site(site)
     club_sites.sync_homepage(site, moved_from={f"{old_subdomain}.{club_sites.site_domain()}"})
     if form.has_changed():
         record_club_history(club, "SETTINGS", "Changed the website's", request.user, form)
+    if rare:
+        named = ", ".join(name.replace("_", " ") for name in rare)
+        record_club_history(club, "SETTINGS", f"Changed the website's {named}", request.user)
     return _ok(
         f"Saved {club.name}'s website settings.",
         club=club.name,
@@ -15004,8 +15031,9 @@ register(
     Action(
         name="set_club_site",
         description=(
-            "Change a club website's address on this site, its look and colours, or how many announcements "
-            "and events it lists. Name only what changes."
+            "Change a club website's address on this site, its look and colours, how many announcements "
+            "and events it lists, and how its pages are laid out (what the home page shows and in what order, "
+            "page titles, the footer). Name only what changes."
         ),
         params={
             "subdomain": "string, optional. The first part of its address here, lowercase letters, numbers and dashes.",
@@ -15013,6 +15041,15 @@ register(
             "home_announcements": "integer, optional. How many of the club's latest announcements the home page shows, 0 to 20.",
             "upcoming_events": "integer, optional. How many upcoming events an events page lists, 0 to 50.",
             "past_events": "integer, optional. How many past events an events page lists, 0 to 50.",
+            "home_events": "integer, optional. How many events the home page's Coming up lists, 0 (none) to 20.",
+            "home_events_first": "boolean, optional. The home page's Coming up (and its buttons) before the page's text; false puts it after.",
+            "home_buttons": "boolean, optional. The current auction and Join buttons on the home page.",
+            "lists_first": "boolean, optional. On a page that lists news, events, the board, sponsors, breeder awards or the library, the list before the page's text.",
+            "page_titles": "boolean, optional. Each page's title shown at its top; false keeps it for screen readers only.",
+            "footer_copyright": "boolean, optional. The copyright line with the club's name in the footer.",
+            "announcement_dates": "boolean, optional. The date on each announcement shown on the home page.",
+            "header_name": "boolean, optional. The club's name beside its logo in the header; false for a logo that already says it.",
+            "footer_text": "string, optional. The footer's own line of text, up to 500 characters; blank for none.",
             "primary_color": "string, optional. The main colour, like #1f5f8b.",
             "accent_color": "string, optional. The second colour, like #e07a1f.",
             "club": _SITE_CLUB,
