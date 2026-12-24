@@ -49,7 +49,7 @@ this only quotes its opening sentence.
 - **`ads_admin.py`** (122 lines)
   The advertising admin: campaign groups, the campaigns in one, and what they cost to show.
   `AdCampaignResponseInline`, `AdCampaignInline`, `AdCampaignAdmin`, `AdCampaignGroupAdmin`
-- **`agent_checks.py`** (597 lines)
+- **`agent_checks.py`** (646 lines)
   What the owner's hourly agent is told: the "is there anything to do?" half of every scheduled routine.
 - **`ai_page.py`** (389 lines)
   ``/ai/``: ask the site anything, answered by its cheapest model with the tools ``/mcp/`` serves.
@@ -386,7 +386,7 @@ this only quotes its opening sentence.
 - **`test_admin_performance.py`** (342 lines)
   The admin's own query counts: no dropdown over an unbounded table, and no query per inline row.
   `NoDropdownOverAnUnboundedTableTests`, `AdminChangePageGrowthTests`
-- **`test_agent_checks.py`** (334 lines)
+- **`test_agent_checks.py`** (364 lines)
   The hourly agent check: what the Celery side stores, what ``agent_checks`` hands over, and the email.
   `store`, `StoringTests`, `WeeklyTests`, `run`, `run_row`, `GitHubTests`, `ReadTests`, `MuteTests`, `WatchdogTests`
 - **`test_ai_page.py`** (419 lines)
@@ -1133,9 +1133,9 @@ The library: documents people upload, read into text, and searched from ``/libra
 
 The site's Model Context Protocol server, and the tool catalogue behind it.
 
-- **`admin.py`** (4304 lines)
+- **`admin.py`** (4305 lines)
   ``/mcp/admin/``: the site as its superusers' agents read it, and the changes they may only propose.
-- **`admin_checks.py`** (171 lines)
+- **`admin_checks.py`** (173 lines)
   ``agent_checks`` on ``/mcp/admin/``: the one read the owner's hourly agent makes, and muting an item.
   `read_agent_checks`, `mute_agent_check`
 - **`admin_reports.py`** (2212 lines)

@@ -1130,13 +1130,14 @@ def _kind_row(group: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _log_problems(since: datetime, known: set[str], restarts=()) -> dict[str, Any]:
+def _log_problems(since: datetime, known: set[str], restarts=(), kinds: int | None = ERROR_KINDS) -> dict[str, Any]:
     """ERROR+ and WARNING records in every log since ``since``, grouped by kind, minus the ``known`` ones.
 
     Every log, not just ``django.log``: that one only holds Django's own loggers. The site's code, every
     Celery task, beat and the documents worker write to the ``root*`` logs. Slow-request warnings are
     left out here; they have their own section. Records from around a container start (``restarts``) are
     counted in the total and listed under ``during_restart`` with their fingerprints, but never as new kinds.
+    ``kinds`` caps the new kinds named, most common first; ``None`` names every one.
     """
     groups, _seen = _groups(log_names(), since, older=True, floor=_LEVELS.index("WARNING"), restarts=restarts)
     found: dict[str, Any] = {}
@@ -1152,7 +1153,7 @@ def _log_problems(since: datetime, known: set[str], restarts=()) -> dict[str, An
         restarting = [group for group in rows if group.get("during_restart")]
         rows = [group for group in rows if not group.get("during_restart")]
         fresh = [group for group in rows if group["fingerprint"] not in known]
-        ranked = sorted(fresh, key=lambda group: -group["times"])[:ERROR_KINDS]
+        ranked = sorted(fresh, key=lambda group: -group["times"])[:kinds]
         found[label] = {
             "since": since.isoformat(),
             "total": sum(by_log.values()),

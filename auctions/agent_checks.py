@@ -57,6 +57,15 @@ CI_WINDOW = timedelta(days=3)
 #: A failed proposal is worth a look for this long after it stopped.
 PROPOSAL_WINDOW = timedelta(days=14)
 GITHUB_TIMEOUT = 15
+#: Comments on the rolling PR read back this far; one older has been handed over already.
+COMMENT_WINDOW = timedelta(days=7)
+#: Issues the github-issues routine already took (``queued``) or set aside (``not-queued``) stay open.
+ISSUE_LABELS_HANDLED = {"queued", "not-queued"}
+#: The routine takes issues opened from this date on.
+ISSUES_SINCE = "2026-10-09"
+#: Routines whose items the daily relist leaves out: each is handed over once and stays open on purpose
+#: (a week's review, a deploy, a request waiting on the owner's own decision card).
+NOT_RELISTED = {"blockers", "outreach", "scout", "species", "after_deploy", "liveness", "decide"}
 
 
 @dataclass
@@ -144,7 +153,8 @@ def check_health(now: datetime) -> list[Item]:
             "rates_vs_usual", "Page views, signups or emails are far from a normal day.", kinds=len(rates["unusual"])
         )
 
-    found = admin._log_problems(now - ERROR_WINDOW, set(), restarts=_restarts())["errors"]
+    # Every kind, not site_health's ten commonest: a new 500 seen twice ranks below ten noisy ones.
+    found = admin._log_problems(now - ERROR_WINDOW, set(), restarts=_restarts(), kinds=None)["errors"]
     for row in found["most_common"]:
         test = "ZeroDivisionError" in row.get("exception", "") and "admin-error" in row.get("error", "")
         items.append(
@@ -352,11 +362,11 @@ def check_github(now: datetime) -> list[Item]:
         )["workflow_runs"]
         newest: dict[tuple, dict] = {}
         for run in runs:
-            slot = (run["workflow_id"], run["head_branch"])
+            slot = (run["workflow_id"], run.get("head_branch") or "")
             if slot not in newest or run["created_at"] > newest[slot]["created_at"]:
                 newest[slot] = run
         for run in newest.values():
-            if run["conclusion"] != "failure" or run["head_branch"] in watched:
+            if run["conclusion"] != "failure" or (run.get("head_branch") or "") in watched:
                 continue
             if now - _when(run["updated_at"]) < CI_ORPHAN_AFTER:
                 continue
@@ -364,29 +374,34 @@ def check_github(now: datetime) -> list[Item]:
                 Item(
                     f"ci:{repo}:{run['id']}",
                     "orphan_ci",
-                    f"CI failed on {repo} branch {run['head_branch'][:60]} and nobody picked it up.",
+                    # Not the branch: whoever opens a PR names it, so it is somebody else's text.
+                    f"CI failed on {repo} and nobody picked it up.",
                     {"repo": repo, "run": run["id"]},
                 )
             )
         for issue in _github(f"repos/{repo}/issues", state="open", per_page=100):
-            if "pull_request" not in issue:
-                number = issue["number"]
-                items.append(
-                    Item(
-                        f"issue:{repo}:{number}",
-                        "scout",
-                        f"Issue {number} is open on {repo}.",
-                        {"repo": repo, "issue": number},
-                    )
+            labels = {label.get("name") for label in issue.get("labels") or []}
+            if "pull_request" in issue or labels & ISSUE_LABELS_HANDLED or issue.get("created_at", "") < ISSUES_SINCE:
+                continue
+            number = issue["number"]
+            items.append(
+                Item(
+                    f"issue:{repo}:{number}",
+                    "scout",
+                    f"Issue {number} is open on {repo}.",
+                    {"repo": repo, "issue": number},
                 )
+            )
         rolling = [pull for pull in pulls if pull["head"]["ref"] == "staging" and pull["base"]["ref"] == "master"]
         if not rolling:
             items.extend(_staging_ahead(repo))
+        # Oldest first, a page at a time: only the recent ones, so a long-lived PR's newest aren't past page one.
+        since = (now - COMMENT_WINDOW).isoformat()
         for pull in rolling:
             number = pull["number"]
             comments = [
-                *_github(f"repos/{repo}/issues/{number}/comments", per_page=100),
-                *_github(f"repos/{repo}/pulls/{number}/comments", per_page=100),
+                *_github(f"repos/{repo}/issues/{number}/comments", per_page=100, since=since),
+                *_github(f"repos/{repo}/pulls/{number}/comments", per_page=100, since=since),
             ]
             for comment in comments:
                 if (comment.get("user") or {}).get("login") != owner:
@@ -452,11 +467,29 @@ def _owner_request():
     return request
 
 
-def _store(name: str, items: list[Item], now: datetime) -> None:
+def _dedupe(items: list[Item]) -> list[Item]:
+    """One item per key: an error kind logged to two logs is one kind, its ``times`` added up."""
+    merged: dict[str, Item] = {}
+    for item in items:
+        if item.key not in merged:
+            merged[item.key] = item
+        elif "times" in item.counts:
+            merged[item.key].counts["times"] = merged[item.key].counts.get("times", 0) + item.counts["times"]
+    return list(merged.values())
+
+
+def _store(name: str, items: list[Item], now: datetime | None = None) -> None:
+    """Write one check's open items, clearing the ones it no longer found.
+
+    Stamped when written, not when the run began: a read between the two would otherwise see a row
+    dated before it that it never saw, and never call it new.
+    """
     from auctions.models import AgentCheck
 
+    items = _dedupe(items)
     keys = {item.key for item in items}
     with transaction.atomic():
+        now = now or timezone.now()
         AgentCheck.objects.filter(check_name=name, cleared_at__isnull=True).exclude(key__in=keys).update(cleared_at=now)
         existing = {row.key: row for row in AgentCheck.objects.select_for_update().filter(key__in=keys)}
         for item in items:
@@ -489,11 +522,11 @@ def _run(checks: dict[str, Callable[[datetime], list[Item]]]) -> dict[str, int]:
     """Each check in turn; one that raises keeps its rows as they were and becomes an item itself."""
     from celery.exceptions import SoftTimeLimitExceeded
 
-    now = timezone.now()
     found = {}
     for name, check in checks.items():
         try:
-            items = check(now)
+            items = check(timezone.now())
+            _store(name, items)
         except SoftTimeLimitExceeded:
             raise
         except Exception as exc:
@@ -501,11 +534,9 @@ def _run(checks: dict[str, Callable[[datetime], list[Item]]]) -> dict[str, int]:
             _store(
                 f"failed:{name}",
                 [Item(f"check_failed:{name}", "health", f"The site's {name} check failed ({type(exc).__name__}).")],
-                now,
             )
             continue
-        _store(name, items, now)
-        _store(f"failed:{name}", [], now)
+        _store(f"failed:{name}", [])
         found[name] = len(items)
     return found
 
@@ -543,20 +574,38 @@ def open_items(now: datetime):
     return [row for row in rows if listable_at(row) <= now]
 
 
-def previous_read(before: datetime | None = None):
-    """When the hourly agent last read this, or None.
+def _hourly(arguments: str) -> bool:
+    """Whether a recorded call's arguments are the hourly agent's: anything but a true ``all``."""
+    import json
 
-    Only a call with no arguments is the hourly agent's: anyone else looks with ``all=true``, which would
-    otherwise use up the hourly agent's news.
+    if not arguments.strip():
+        return True
+    try:
+        said = json.loads(arguments)
+    except ValueError:
+        return False  # cut short at 600 characters: not the hourly agent's empty call
+    value = said.get("all") if isinstance(said, dict) else None
+    return not (value is True or str(value or "").strip().lower() in ("true", "1", "yes"))
+
+
+def previous_read():
+    """When the hourly agent's last read began, or None.
+
+    Only the hourly agent's calls count: anyone else looks with ``all=true``, which would otherwise use up
+    its news. A call is recorded once answered; its start is that less its own time, so a row written
+    while it was being answered is still new next time.
     """
     from auctions.models import MCPCall
 
-    rows = MCPCall.objects.filter(
-        tool=READ_TOOL, admin=True, outcome__in=(MCPCall.OK, MCPCall.EMPTY), arguments__in=("", "{}")
+    rows = (
+        MCPCall.objects.filter(tool=READ_TOOL, admin=True, outcome__in=(MCPCall.OK, MCPCall.EMPTY))
+        .order_by("-createdon")
+        .values_list("createdon", "elapsed_ms", "arguments")[:50]
     )
-    if before is not None:
-        rows = rows.filter(createdon__lt=before)
-    return rows.order_by("-createdon").values_list("createdon", flat=True).first()
+    for createdon, elapsed_ms, arguments in rows:
+        if _hourly(arguments):
+            return createdon - timedelta(milliseconds=elapsed_ms)
+    return None
 
 
 def last_refresh() -> str:

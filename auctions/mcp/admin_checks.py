@@ -3,7 +3,8 @@
 :mod:`auctions.agent_checks` does the looking in Celery. This reads what it found and writes nothing:
 an item is new when it became listable after this tool's previous call, which the endpoint already
 records as an :class:`~auctions.models.MCPCall`. The first read each day (the owner's time zone) also
-lists everything still open, so an item whose hand-over was lost comes round again. Items are grouped
+lists what is still open, so an item whose hand-over was lost comes round again; a week's review, a
+deploy or a request waiting on the owner's card is handed over once (``agent_checks.NOT_RELISTED``). Items are grouped
 by the routine that deals with them, one hand-over per routine rather than one per item.
 
 ``mute_agent_check`` is an approval-only proposal step: an error kind that is known and harmless stops
@@ -80,8 +81,9 @@ def read_agent_checks(request, params: dict[str, Any]) -> dict[str, Any]:
         result["problem"] = stale
     if new:
         result["new"] = _grouped(new)
-    if relist and told:
-        result["still_open_items"] = _grouped(told)
+    told_again = told if everything else [row for row in told if row.routine not in agent_checks.NOT_RELISTED]
+    if relist and told_again:
+        result["still_open_items"] = _grouped(told_again)
     if not new and not stale and not result.get("still_open_items"):
         return _ok("ok", **result)
     parts = []
@@ -90,7 +92,7 @@ def read_agent_checks(request, params: dict[str, Any]) -> dict[str, Any]:
     if new:
         parts.append(f"{len(new)} new for " + ", ".join(sorted(result["new"])) + ".")
     if result.get("still_open_items"):
-        parts.append(f"Daily list: {len(told)} still open from earlier reads.")
+        parts.append(f"Daily list: {len(told_again)} still open from earlier reads.")
     return _ok(" ".join(parts), **result)
 
 
