@@ -3071,12 +3071,45 @@ class ReviewFixTests(ClubSiteCase):
         self.assertTrue(rows)
         self.assertNotIn("nameless@example.com", str(rows))
 
-    def test_a_member_and_a_form_post_stay_on_the_club_page(self):
+    def test_members_go_to_the_website_too_once_its_home_page_is_published(self):
         url = reverse("club_detail", kwargs={"slug": self.club.slug})
         self.client.force_login(self.member)
-        self.assertEqual(self.client.get(url).status_code, 200)
-        self.client.force_login(self.outsider)
         self.assertEqual(self.client.get(url).status_code, 302)
+        # Their points stay a tab away.
+        self.assertEqual(
+            self.client.get(
+                reverse("club_detail_tab", kwargs={"slug": self.club.slug, "tab": "my-points"})
+            ).status_code,
+            200,
+        )
+        SitePage.objects.filter(pk=self.home.pk).update(published=False)
+        self.assertEqual(self.client.get(url).status_code, 200)
+
+    def test_the_membership_page_has_points_leave_and_the_website(self):
+        Club.objects.filter(pk=self.club.pk).update(enable_breeder_award_program=True)
+        member = ClubMember.objects.get(club=self.club, user=self.member)
+        card = reverse("club_member_by_uuid", kwargs={"slug": self.club.slug, "uuid": member.uuid})
+        self.client.force_login(self.member)
+        page = self.client.get(card)
+        self.assertContains(page, "Leave club")
+        self.assertContains(page, "My points")
+        self.assertContains(page, self.host)
+        # Joining from the club page lands on the new member's own page, not bounced to the website.
+        Club.objects.filter(pk=self.club.pk).update(allow_joining=True)
+        self.client.force_login(self.outsider)
+        joined = self.client.post(reverse("club_detail", kwargs={"slug": self.club.slug}), {"action": "join"})
+        self.assertIn("/member/", joined["Location"])
+        ClubMember.objects.filter(club=self.club, user=self.outsider).delete()
+        # A member's event link opens the event, not the website's home page.
+        from auctions.models import ClubEvent
+
+        event = ClubEvent.objects.create(club=self.club, title="Swap", date_start=timezone.now())
+        self.assertIn("?tab=", event.get_absolute_url())
+        # Anyone else holding the link sees the card, not the member's own buttons.
+        self.client.force_login(self.outsider)
+        page = self.client.get(card)
+        self.assertNotContains(page, "Leave club")
+        self.assertNotContains(page, "My points")
 
     def test_a_site_with_two_board_pages_can_still_change_them(self):
         from auctions.club_site_forms import SitePageForm

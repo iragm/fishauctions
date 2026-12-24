@@ -320,7 +320,11 @@ class PayPalAPIMixin:
                     )
                 ),
                 "cancel_url": self.request.build_absolute_uri(
-                    reverse("club_detail", kwargs={"slug": invoice.club.slug})
+                    # Back to the member's own page, where they can try again: the club page sends members
+                    # on to the club's website.
+                    invoice.club_member.member_page_url
+                    if invoice.is_club_dues and invoice.club_member_id
+                    else reverse("club_detail", kwargs={"slug": invoice.club.slug})
                     if invoice.is_club_dues
                     else reverse("invoice_no_login", kwargs={"uuid": invoice.no_login_link})
                 ),
@@ -885,6 +889,8 @@ def _club_membership_success_url(club, member_pk, invoice=None):
             return reverse("club_member_by_number", kwargs={"slug": club.slug, "number": member.membership_number})
         if member and invoice is not None and member.pk == invoice.club_member_id:
             return reverse("club_member_by_uuid", kwargs={"slug": club.slug, "uuid": member.uuid})
+    if club and invoice is not None and invoice.club_member_id:
+        return invoice.club_member.member_page_url
     if club:
         return reverse("club_detail", kwargs={"slug": club.slug})
     return None

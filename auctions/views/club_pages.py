@@ -99,10 +99,10 @@ class ClubDetailView(ClubViewMixin, TemplateView):
         return super().dispatch(request, *args, **kwargs)
 
     def _website_instead(self, request, kwargs):
-        """A club with its own website shows that instead of this page, to everyone but those who run it
-        (they come here for the club's tools). A link to a tab or a member's card goes on working."""
-        from auctions import club_sites
-
+        """A club with its own website, once its home page is published, shows that instead of this page
+        to everyone but those who run it (they come here for the club's tools). Members go too (Ira,
+        2026-12-24): their card, renewal, points and Leave club are on their Membership page. A link to a
+        tab goes on working."""
         if (
             not self.club.site_enabled
             or getattr(request, "club_site", None)
@@ -111,14 +111,7 @@ class ClubDetailView(ClubViewMixin, TemplateView):
             return ""
         if request.method != "GET" or kwargs.get("tab") or request.GET or self.club_sidebar_can_view:
             return ""
-        # A member comes here for their own card, and lands here after joining.
-        if (
-            request.user.is_authenticated
-            and ClubMember.objects.filter(club=self.club, user=request.user, is_deleted=False).exists()
-        ):
-            return ""
-        site = club_sites.site_for_club(self.club, create=False)
-        return club_sites.site_url(site) if site else ""
+        return club_website(self.club)
 
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
@@ -325,7 +318,8 @@ class ClubDetailView(ClubViewMixin, TemplateView):
                 if form.is_valid():
                     form.save()
                     messages.success(request, "Your info has been updated.")
-            return redirect(reverse("club_detail", kwargs={"slug": self.club.slug}))
+            # ?tab= keeps a member here to see that, rather than sent on to the club's website.
+            return redirect(reverse("club_detail", kwargs={"slug": self.club.slug}) + "?tab=auctions")
         # join logic
         if not self.club.allow_joining:
             messages.error(request, "This club is not accepting new members right now.")
@@ -361,6 +355,8 @@ class ClubDetailView(ClubViewMixin, TemplateView):
                 member=member,
             )
             messages.success(request, f"You have joined {self.club.name}!")
+            # Their own page, with their card and any dues: the club page sends members to the website.
+            return redirect(member.member_page_url)
         return redirect(reverse("club_detail", kwargs={"slug": self.club.slug}))
 
 
@@ -376,6 +372,10 @@ class ClubLeave(LoginRequiredMixin, View):
             problem = leave_club(member)
             if problem:
                 messages.error(request, LEAVE_CLUB_REFUSALS[problem])
+                # Back where they pressed it, to read why: the club page sends members to the website.
+                return redirect(
+                    safe_next_url(request, reverse("club_detail", kwargs={"slug": club.slug}) + "?tab=auctions")
+                )
             else:
                 messages.success(request, f"You've left {club.name}.")
         return redirect(reverse("club_detail", kwargs={"slug": club.slug}))
@@ -396,6 +396,18 @@ def _process_pending_membership_renewal_for_member(club, member):
     ).first()
     if paid_invoice:
         _process_invoice_membership_renewal(paid_invoice)
+
+
+def club_website(club) -> str:
+    """The club's own website, once it's on and its home page is published; else blank."""
+    from auctions import club_sites
+
+    if not club.site_enabled:
+        return ""
+    site = club_sites.site_for_club(club, create=False)
+    if site is None or not site.pages.filter(path="", published=True, members_only=False).exists():
+        return ""
+    return club_sites.site_url(site)
 
 
 class ClubMemberByUUIDView(ClubViewMixin, TemplateView):
@@ -429,6 +441,23 @@ class ClubMemberByUUIDView(ClubViewMixin, TemplateView):
         context["expiring_soon"] = expiring_soon
         context["is_paid_member"] = member.is_paid_member
         context["post_member_uuid"] = True
+        # The member's own things, only for them: this page also opens for anyone holding its link.
+        owner = self.request.user.is_authenticated and member.user_id == self.request.user.id
+        context["is_membership_owner"] = owner
+        context["my_points_url"] = (
+            reverse("club_detail_tab", kwargs={"slug": self.club.slug, "tab": "my-points"})
+            if owner and self.club.enable_breeder_award_program
+            else ""
+        )
+        if getattr(self.request, "club_site", None):
+            context["club_home_url"] = "/"
+        elif getattr(self.request, "is_mobile_app", False):
+            # The app stays on this site: another host leaves the app, signed out.
+            context["club_home_url"] = reverse("club_detail", kwargs={"slug": self.club.slug})
+        else:
+            context["club_home_url"] = club_website(self.club) or reverse(
+                "club_detail", kwargs={"slug": self.club.slug}
+            )
         return context
 
 
