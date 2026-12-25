@@ -835,6 +835,10 @@ class PayPalCallbackView(LoginRequiredMixin, PayPalAPIMixin, View):
             self.error = "PayPal account does not match the logged-in user"
             return self.get_success_url()
 
+        # Both go into a PayPal API path signed with the partner's credentials.
+        if not PAYPAL_ORDER_ID.fullmatch(str(merchant_id or "")):
+            self.error = "PayPal didn't send back a usable account id. Please try linking it again."
+            return self.get_success_url()
         # Fetch referral info from PayPal
         try:
             merchant_info = self.get_from_paypal(

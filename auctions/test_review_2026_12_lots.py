@@ -173,6 +173,14 @@ class BannedSellerBulkAddTests(OpenAuctionMixin, StandardTestCase):
         self.assertEqual(response.json(), {"success": False, "error": BANNED_SELLER})
         self.assertFalse(Lot.objects.filter(auction=self.auction, lot_name="Comes back").exists())
 
+    def test_the_palette_and_mcp_gate_refuses(self):
+        from auctions.services import lot_add_block
+
+        block = lot_add_block(self.auction, self.tos, False, bulk=False)
+        self.assertIsNotNone(block)
+        self.assertIn("banned", block[1])
+        self.assertIsNone(lot_add_block(self.auction, self.tos, True, bulk=False))
+
     def test_an_unbanned_seller_still_gets_the_page(self):
         UserBan.objects.all().delete()
         response = self.client.get(reverse("bulk_add_lots_for_myself", kwargs={"slug": self.auction.slug}))

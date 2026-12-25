@@ -1016,6 +1016,8 @@ def lot_add_block(auction, tos, is_admin, *, bulk=True):
         return LOT_ADD_BLOCK_NO_TOS, "You can't add lots until you join this auction"
     if not tos.selling_allowed and not is_admin:
         return LOT_ADD_BLOCK_SELLING_NOT_ALLOWED, "You don't have permission to add lots to this auction"
+    if not is_admin and tos.user_id and auction.user_banned_by_admins(tos.user):
+        return LOT_ADD_BLOCK_SELLING_NOT_ALLOWED, "You've been banned from selling lots in this auction"
     if tos.needs_pickup_location and not is_admin:
         return LOT_ADD_BLOCK_SELLING_NOT_ALLOWED, "Pick your pickup location on the auction's page before you sell"
     if not tos.can_sell and not is_admin:

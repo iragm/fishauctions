@@ -299,7 +299,7 @@ this only quotes its opening sentence.
   `SampleResult`, `load_fixture`, `auction_has_lots`, `offer_sample_data`, `scaled_price`, `load_sample_data`
 - **`serializers.py`** (871 lines)
   DRF serializers for the club API.
-- **`services.py`** (2020 lines)
+- **`services.py`** (2022 lines)
   Operations that are the same whoever asks: web page, API, app or assistant.
 - **`session_store.py`** (54 lines)
   ``cached_db`` sessions that fall back to the database on a Redis stall and leave Redis after two weeks idle.
@@ -770,7 +770,7 @@ this only quotes its opening sentence.
 - **`test_palette_sweep_fixes.py`** (457 lines)
   Regression tests for one sweep over ``palette_actions``' writes.
   `SweepTestCase`, `ClubSweepTestCase`, `KilometrePreferenceTests`, `AwardPointsTrackTests`, `UndoRestoresBlanksTests`, `HistoryLineTests`, `LocalTimeTests`, `FalseIsFalseTests`, `FencingSpotChecks`
-- **`test_payment_views.py`** (938 lines)
+- **`test_payment_views.py`** (943 lines)
   The PayPal and Square connect/callback views, PayPal checkout (order creation and capture), the
 - **`test_paypal.py`** (1180 lines)
   PayPal: the webhooks, their event handlers, refund idempotency and the CSV export.
@@ -812,7 +812,7 @@ this only quotes its opening sentence.
 - **`test_review_2026_12_clubsites.py`** (63 lines)
   Regression tests for the club-website fixes from the December 2026 review (slice E_clubsites).
   `RenamedThroughAFormTests`, `NotANumberTests`
-- **`test_review_2026_12_lots.py`** (300 lines)
+- **`test_review_2026_12_lots.py`** (308 lines)
   Regression tests for the December 2026 review of the lot pages and lot forms (slice B_lots).
 - **`test_review_2026_12_mcp.py`** (101 lines)
   Regression tests from the 2026-12 review of the MCP, palette and library slice.
@@ -1402,7 +1402,7 @@ Every view on the site, split by the part of it the view belongs to.
   `paper_for`, `needs_paper_check`, `font_path`, `width_in_ems`, `barcode_svg`, `lay_out`, `PaddleViewMixin`, `AuctionPaddles`, `AuctionPaddlesPDF`
 - **`palette.py`** (651 lines)
   The command palette's views (ask, execute, cancel, report), ``/ai/`` (asking the site's own model,
-- **`payments.py`** (1230 lines)
+- **`payments.py`** (1234 lines)
   Connecting PayPal and Square accounts and taking payments through them.
 - **`printing.py`** (535 lines)
   Labels: what gets drawn on them, and getting them to a printer.
