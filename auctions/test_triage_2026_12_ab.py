@@ -170,12 +170,16 @@ class AddEveryoneToClubTests(StandardTestCase):
             club=self.club, name="Came Back", email="came.back@example.com", is_deleted=True
         )
 
-    def test_bulk_add_reactivates_a_removed_member(self):
+    def test_bulk_add_leaves_a_removed_member_out_and_says_so(self):
+        """A removal was deliberate: one bulk click mustn't undo it (or count them as in the club)."""
         self.client.force_login(self.user)
-        self.client.post(reverse("auction_add_users_to_club", kwargs={"slug": self.in_person_auction.slug}))
+        response = self.client.post(
+            reverse("auction_add_users_to_club", kwargs={"slug": self.in_person_auction.slug}), follow=True
+        )
         self.removed.refresh_from_db()
-        self.assertFalse(self.removed.is_deleted)
+        self.assertTrue(self.removed.is_deleted)
         self.assertEqual(ClubMember.objects.filter(club=self.club, email__iexact="came.back@example.com").count(), 1)
+        self.assertIn("1 no longer in the club left out", " ".join(str(m) for m in response.context["messages"]))
 
     def test_single_add_reactivates_instead_of_duplicating(self):
         self.client.force_login(self.user)

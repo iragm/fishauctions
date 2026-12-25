@@ -107,10 +107,21 @@ class PaymentService:
         return any(check_club_permission(user, club, perm) for perm in PaymentService._CLUB_PAYMENT_PERMISSIONS)
 
     @staticmethod
+    def _may_charge_club_account(user, club, auction) -> bool:
+        """Who may take card payments on a club's own Square account: its admins, money managers and
+        auction managers, and (outside single-club mode) whoever runs the auction. In single-club mode every
+        new auction joins the club, so running one there proves nothing about the club."""
+        from auctions.site_setup import single_club_mode_enabled
+
+        if PaymentService._may_hold_club_token(user, club):
+            return True
+        return bool(auction and not single_club_mode_enabled() and auction.permission_check(user))
+
+    @staticmethod
     def _check_admin_access(invoice, user) -> bool:
         """Authorize the merchant, never the buyer, who would otherwise get the seller's OAuth token.
 
-        The club's own Square account: :meth:`_may_hold_club_token`. Anyone else's (an auction creator's
+        The club's own Square account: :meth:`_may_charge_club_account`. Anyone else's (an auction creator's
         personal account): ``Auction.permission_check`` (creator, superuser, auction admin). With no club
         account connected, a club officer who can't run the auction never gets the creator's token.
         """
@@ -118,7 +129,7 @@ class PaymentService:
         club = invoice.club or (auction.club if auction else None)
         seller = PaymentService._get_seller_for_invoice(invoice)
         if club and seller is not None and seller == club.effective_square_seller:
-            return PaymentService._may_hold_club_token(user, club)
+            return PaymentService._may_charge_club_account(user, club, auction)
         return bool(auction and auction.permission_check(user))
 
     @staticmethod
@@ -218,7 +229,11 @@ class PaymentService:
         auction = PaymentService._latest_admin_auction(user)
         seller = auction.effective_square_seller if auction else None
         club_seller = auction.club.effective_square_seller if auction and auction.club else None
-        if seller is not None and seller == club_seller and not PaymentService._may_hold_club_token(user, auction.club):
+        if (
+            seller is not None
+            and seller == club_seller
+            and not PaymentService._may_charge_club_account(user, auction.club, auction)
+        ):
             return {"eligible": False, "can_accept_terms": False, "message": PaymentService.CLUB_ACCOUNT_MESSAGE}
         result = {"eligible": True, "can_accept_terms": True}
         if seller:
