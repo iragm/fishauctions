@@ -61,15 +61,18 @@ document.addEventListener('DOMContentLoaded', function () {
     {% if not recaptcha_enabled %}
     console.error('reCAPTCHA is not configured; signup is running without a captcha field.');
     {% endif %}
-    const form = document.querySelector('form');
-    const submitBtn = form.querySelector('[type="submit"]');
+    // This page's form, not the first on the page (the navbar search comes first when it's there).
+    const form = document.getElementById('signup_form');
+    const submitBtn = form ? form.querySelector('[type="submit"]') : null;
 
-    form.addEventListener('submit', function () {
-        if (submitBtn) {
-            submitBtn.disabled = true;
-            submitBtn.innerText = 'Submitting...';
-        }
-    });
+    if (form) {
+        form.addEventListener('submit', function () {
+            if (submitBtn) {
+                submitBtn.disabled = true;
+                submitBtn.innerText = 'Submitting...';
+            }
+        });
+    }
 
     // --- Username validation ---
     const usernameField = document.getElementById('id_username');
@@ -162,7 +165,7 @@ document.addEventListener('DOMContentLoaded', function () {
         // Gmail hint — show immediately
         {% if GOOGLE_LOGIN_ENABLED %}
         if (isGmail(val)) {
-            const next = encodeURIComponent('{{ redirect_field_value|default:"/" }}');
+            const next = encodeURIComponent('{{ redirect_field_value|default:"/"|escapejs }}');
             emailHint.innerHTML = 'Looks like a Gmail address! You can <a href="{% url "google_login" %}?process=login&next=' + next + '">sign up with one click using Google</a>.';
             emailHint.style.display = 'block';
         }

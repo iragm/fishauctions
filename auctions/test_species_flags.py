@@ -320,14 +320,14 @@ class ClubAuctionBannerTests(StandardTestCase):
         self.assertIn(f"?copy={self.online_auction.slug}", page)
         self.assertIn("New online auction from This auction is online", page)
         self.assertIn(f"?copy={self.in_person_auction.slug}", page)
-        self.assertIn("New in person auction from This auction is in-person", page)
+        self.assertIn("New in-person auction from This auction is in-person", page)
         self.assertNotIn("Create a new club auction", page)
 
     def test_only_the_kind_the_club_has_made_is_offered(self):
         Auction.objects.filter(pk=self.online_auction.pk).update(club=self.club)
         page = self._page()
         self.assertIn("New online auction from", page)
-        self.assertNotIn("New in person auction from", page)
+        self.assertNotIn("New in-person auction from", page)
 
     def test_an_old_auction_is_not_offered(self):
         old = timezone.now() - datetime.timedelta(days=600)

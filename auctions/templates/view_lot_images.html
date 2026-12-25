@@ -878,12 +878,12 @@ Nothing has been dropped -- see the git history of this file if a fact looks mis
                     <div class="card-body py-2">
                 <table class="table table-sm align-middle mb-0">
                     <tr>
-                        <td class="text-nowrap"><b>Seller:</b></td><td>{% if is_auction_admin %}<a href="#" hx-get="/api/auctiontos/{{lot.auctiontos_seller.pk}}"
+                        <td class="text-nowrap"><b>Seller:</b></td><td>{% if is_auction_admin %}<a href="#" hx-get="/api/auctiontos/{{lot.auctiontos_seller.pk}}/"
                             hx-target="#modals-here" hx-trigger="click">{{ lot.seller_name }}</a> {% else %} {{ lot.seller_name }} {% endif %}({{ lot.seller_email | urlize }})<br> <small>{{ lot.location }}</small> <a href="{{ lot.seller_invoice_link }}">Seller's invoice</a></td>
                     </tr>
                     <tr>
                         <td class="text-nowrap"><b>Winner:</b></td><td>
-                            {% if is_auction_admin %}<a href="#" hx-get="/api/auctiontos/{{lot.auctiontos_winner.pk}}"
+                            {% if is_auction_admin %}<a href="#" hx-get="/api/auctiontos/{{lot.auctiontos_winner.pk}}/"
                             hx-target="#modals-here" hx-trigger="click">{{ lot.winner_name }}</a>
                             {% else %}
                                 {{ lot.winner_name }}

@@ -93,7 +93,7 @@ def _restarts() -> list[datetime]:
     from auctions import uptime
     from auctions.mcp.admin import _start_times
 
-    started = uptime.uptime()
+    started = uptime.uptime(quiet=False)
     try:
         web = cache.get(uptime._CACHE_KEY.format("web"))
     except Exception:

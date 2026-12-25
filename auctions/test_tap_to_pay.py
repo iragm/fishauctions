@@ -602,6 +602,8 @@ class PaymentAuthorizationEndpointTests(StandardTestCase):
         self.in_person_auction.save()
         self.user.userdata.last_auction_used = self.in_person_auction
         self.user.userdata.save()
+        # The club's token goes to its money people, not to every auction creator.
+        ClubMember.objects.create(club=club, user=self.user, permission_money=True)
 
         with patch.object(SquareSeller, "get_location_id", return_value="LOC1"):
             body = self.client.get(self.url, **_bearer(self.user)).json()

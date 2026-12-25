@@ -1,7 +1,7 @@
 {% extends "account/email/base_message.txt" %}
 {% load account %}
-{% block content %}{% autoescape off %}{% user_display user as user_display %}You're receiving this email because user {{ user_display }} has given yours as an email address to connect their account.
+{% block content %}{% autoescape off %}{% user_display user as user_display %}Please confirm this email address for the account {{ user_display }}; if you didn't ask for this, ignore this email.
 
-{% if code %}Your verification code is below. Enter it in your open browser window.
+{% if code %}Enter this code in your open browser window:
 
-{{ code }}{% else %}Just to make sure you're not up to anything fishy, we need to confirm that this is your address. Please go here: {{ activate_url }}{% endif %}{% endautoescape %}{% endblock content %}
+{{ code }}{% else %}Confirm here: {{ activate_url }}{% endif %}{% endautoescape %}{% endblock content %}

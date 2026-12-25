@@ -29,5 +29,5 @@
   </form>
   {% if needs_sign_in %}<p class="site-muted">Have an account? <a href="{{ sign_in_url }}">Sign in</a> to join in one click.</p>{% endif %}
   {% endif %}
-  {% if signed_out and not form_sent and not form_closed %}{% include "auctions/club_site/_accounts_note.html" with muted=True %}{% endif %}
+  {% if site_form.kind == "join" and signed_out and not form_sent and not form_closed %}{% include "auctions/club_site/_accounts_note.html" with muted=True %}{% endif %}
 </section>

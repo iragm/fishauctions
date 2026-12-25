@@ -619,7 +619,7 @@ def resolve_person(user, auction, hint: str):
     if len(matches) > 1:
         options = [
             {
-                "label": f"{tos.name or tos.email or 'Bidder'} (bidder {tos.bidder_number})",
+                "label": f"{untrusted_short(tos.name or tos.email) or 'Bidder'} (bidder {tos.bidder_number})",
                 "value": tos.bidder_number or str(tos.pk),
             }
             for tos in matches
@@ -652,7 +652,7 @@ def _club_member_arriving(auction, hint: str):
                 {
                     # Membership number in the label, not the value: the value goes back through
                     # resolve_person as a bidder number in this auction.
-                    "label": f"{member.name or member.email or 'A member'}"
+                    "label": f"{untrusted_short(member.name or member.email) or 'A member'}"
                     + (f" (member {member.membership_number})" if member.membership_number else ""),
                     "value": member.name,
                 }
@@ -4728,10 +4728,8 @@ def _sample_prices(sales) -> list[Decimal]:
     return [price for price in sales.values_list("winning_price", flat=True)[:PRICE_SAMPLE_CAP] if price is not None]
 
 
-def _comparable_sales(user, *, text: str = "", species=None, exclude_lot=None, years: int = PRICE_HISTORY_YEARS):
-    """Past sales of one thing in the user's auctions, newest first. Banned lots excluded, donations kept.
-    By ``species`` when given, else by name (the usual path for older lots).
-    """
+def _sales_in_reach(user):
+    """Every past sale in the user's auctions (all of them for a superuser): what prices are quoted from."""
     sales = (
         Lot.objects.filter(is_deleted=False, banned=False, winning_price__isnull=False, auction__isnull=False)
         .exclude(auction__is_deleted=True)
@@ -4739,6 +4737,29 @@ def _comparable_sales(user, *, text: str = "", species=None, exclude_lot=None, y
     )
     if not user.is_superuser:
         sales = sales.filter(auction__in=command_palette._joined_auctions(user))
+    return sales
+
+
+def _prices_by_species(user, species_ids, years: int = PRICE_HISTORY_YEARS) -> dict[int, list[Decimal]]:
+    """``_sample_prices(_comparable_sales(user, species=...))`` for several species in one query."""
+    prices: dict[int, list[Decimal]] = {}
+    if not species_ids:
+        return prices
+    sales = _sales_in_reach(user).filter(species_id__in=species_ids)
+    if years:
+        sales = sales.filter(date_posted__gte=timezone.now() - timezone.timedelta(days=365 * years))
+    for species_id, price in sales.order_by("-date_posted").values_list("species_id", "winning_price"):
+        bucket = prices.setdefault(species_id, [])
+        if len(bucket) < PRICE_SAMPLE_CAP:
+            bucket.append(price)
+    return prices
+
+
+def _comparable_sales(user, *, text: str = "", species=None, exclude_lot=None, years: int = PRICE_HISTORY_YEARS):
+    """Past sales of one thing in the user's auctions, newest first. Banned lots excluded, donations kept.
+    By ``species`` when given, else by name (the usual path for older lots).
+    """
+    sales = _sales_in_reach(user)
     if species is not None:
         sales = sales.filter(species=species)
     elif text:
@@ -4889,7 +4910,7 @@ def price_history(request, params: dict[str, Any]) -> dict[str, Any]:
 
 def suggest_starting_prices(request, params: dict[str, Any]) -> dict[str, Any]:
     """Opening bids for unpriced lots in an auction. Admins only. Read-only on purpose: ``edit_lot`` applies
-    one. Paged, since it runs a comparables query per lot.
+    one. Paged: lots with a species share one comparables query, but each lot known only by name has its own.
     """
     params = _aliased(params, {"query": "lot"})
     user = request.user
@@ -4917,10 +4938,14 @@ def suggest_starting_prices(request, params: dict[str, Any]) -> dict[str, Any]:
     limit, offset = _slice(params)
     rows: list[dict[str, Any]] = []
     priced = 0
-    for lot in lots[offset : offset + limit]:
-        species = lot.species if lot.species_id else None
-        sales = _comparable_sales(user, text="" if species else lot.lot_name, species=species, exclude_lot=lot)
-        prices = _sample_prices(sales)
+    page = list(lots[offset : offset + limit])
+    # Every lot here is unsold, so none is among the sales it would be excluded from.
+    by_species = _prices_by_species(user, {lot.species_id for lot in page if lot.species_id})
+    for lot in page:
+        if lot.species_id:
+            prices = by_species.get(lot.species_id, [])
+        else:
+            prices = _sample_prices(_comparable_sales(user, text=lot.lot_name, exclude_lot=lot))
         stats = _price_stats(prices)
         suggestion = _suggested_opening(prices, auction.minimum_bid)
         if suggestion is not None:
@@ -7324,7 +7349,10 @@ def _resolve_member(club, hint: str, *, include_inactive: bool = False):
         return None, _need(
             f"There's more than one “{hint}” in {club.name}. Which one?",
             [
-                {"label": f"{member.name} ({member.email or 'no email'})", "value": member.email or member.name}
+                {
+                    "label": f"{untrusted_short(member.name)} ({untrusted_short(member.email) or 'no email'})",
+                    "value": member.email or member.name,
+                }
                 for member in matches
             ],
         )
@@ -7699,7 +7727,7 @@ def list_donation_vendors(request, params: dict[str, Any]) -> dict[str, Any]:
         return problem
     asked = (_str(params, "status") or "all").lower().replace(" ", "_").replace("-", "_")
     vendors = (
-        DonationVendor.objects.filter(club=club, is_deleted=False)
+        DonationVendor.annotate_unsubscribed(DonationVendor.objects.filter(club=club, is_deleted=False))
         .annotate(
             # One string per vendor, so a subquery rather than a prefetch, exactly as the page does it.
             latest_reply_summary=Subquery(
@@ -11500,7 +11528,7 @@ def _rename_option(request, params: dict[str, Any], kind) -> dict[str, Any]:
     )
     return _ok(
         f"Renamed “{old_value}” to “{new_value}” in {auction.title}'s {noun}s."
-        + (" Lots that had it now have the new name." if kind == "random" else ""),
+        + " Lots that had it now have the new name.",
         auction=auction.slug,
         options=_option_values(model, auction),
         undo={
@@ -11546,7 +11574,7 @@ def add_dropdown_option(request, params: dict[str, Any]) -> dict[str, Any]:
 
 
 def rename_dropdown_option(request, params: dict[str, Any]) -> dict[str, Any]:
-    """Rename one of the auction's custom dropdown options. Lots keep the value they were given."""
+    """Rename one of the auction's custom dropdown options; lots that picked it are renamed with it."""
     return _rename_option(request, params, "dropdown")
 
 
@@ -11683,7 +11711,7 @@ def request_volunteers(request, params: dict[str, Any]) -> dict[str, Any]:
     job.auction = auction
     job.created_by = user
     job.save()
-    bounty_txt = f" (bounty ${job.bounty:.0f})" if job.bounty else ""
+    bounty_txt = f" (bounty {auction.currency_symbol}{job.bounty:.0f})" if job.bounty else ""
     auction.create_history(
         applies_to="USERS",
         action=f"Asked for {job.people_needed} people: {job.description}{bounty_txt} {via(request)}",
@@ -11720,7 +11748,7 @@ def cancel_volunteer_request(request, params: dict[str, Any]) -> dict[str, Any]:
         if len(jobs) > 1:
             return _need(
                 "Which request should I cancel?",
-                [{"label": job.description, "value": job.description} for job in jobs],
+                [{"label": untrusted_short(job.description), "value": job.description} for job in jobs],
             )
         job = jobs[0]
     else:
@@ -11734,7 +11762,7 @@ def cancel_volunteer_request(request, params: dict[str, Any]) -> dict[str, Any]:
         if len(matched) > 1:
             return _need(
                 f"Which one did you mean by “{wanted}”?",
-                [{"label": job.description, "value": job.description} for job in matched],
+                [{"label": untrusted_short(job.description), "value": job.description} for job in matched],
             )
         job = matched[0]
     job.canceled = True
@@ -12262,7 +12290,7 @@ def remove_lot_image(request, params: dict[str, Any]) -> dict[str, Any]:
                 f"Lot {lot.lot_number_display} has {len(images)} pictures. Which one should I remove?",
                 [
                     {
-                        "label": f"{image.caption or 'Picture'} {image.display_url}"[:120],
+                        "label": f"{untrusted_short((image.caption or '')[:60]) or 'Picture'} {image.display_url}",
                         "value": str(image.pk),
                     }
                     for image in images
@@ -13409,7 +13437,10 @@ def find_lots_by_feedback(request, params: dict[str, Any]) -> dict[str, Any]:
         "count": total,
         "showing": len(rows),
         "offset": offset,
-        "summary": f"{total} lots {scope} have matching feedback.{_showing(total, limit, offset)}",
+        "summary": (
+            f"{total} lot{'' if total == 1 else 's'} {scope} {'has' if total == 1 else 'have'} matching feedback."
+            f"{_showing(total, limit, offset)}"
+        ),
     }
 
 
@@ -15481,7 +15512,8 @@ register(
             "after_sending": "string, optional. What the visitor sees once it's sent.",
             "email_answers_to": "string, optional. Comma-separated addresses; blank for the club's contact address.",
             "event": "string, optional. For an event sign-up: the club event, by title.",
-            "price": "integer, optional. For an event sign-up: whole dollars per person, paid by PayPal or Square.",
+            "price": "integer, optional. For an event sign-up: whole dollars per person, paid by PayPal or Square if "
+            "connected, otherwise at the event.",
             "places": "integer, optional. For an event sign-up: how many can sign up.",
             "open": "boolean, optional, default true. False stops it taking answers.",
             "questions": (
@@ -15840,8 +15872,8 @@ register(
     Action(
         name="rename_dropdown_option",
         description=(
-            "Rename one option on an auction's custom dropdown. Lots that already picked the old name "
-            "keep it. Auction admins only."
+            "Rename one option on an auction's custom dropdown. Lots that picked it get the new name. "
+            "Auction admins only."
         ),
         params={
             "option": "string, required. The option's current name.",
@@ -17797,8 +17829,9 @@ def _document_or_problem(request, params: dict[str, Any]):
     if not said:
         return None, _need("Which document? Give its number or its title.")
     documents = visible_documents(request.user).select_related("club")
-    if said.isdigit():
-        document = documents.filter(pk=int(said)).first()
+    if said.isdecimal():
+        # Past a BIGINT the database errors instead of finding nothing.
+        document = documents.filter(pk=int(said)).first() if int(said) < 2**63 else None
         if document is None:
             return None, _error(f"There's no document {said} in any library you can see.")
         return document, None
@@ -17999,7 +18032,7 @@ def update_document(request, params: dict[str, Any]) -> dict[str, Any]:
     if not form.has_changed():
         return _ok(f"“{document.display_title}” already says that.", **_document_facts(document))
     form.save()
-    return _ok(f"Updated “{document.display_title}”. {via(request)}", **_document_facts(document))
+    return _ok(f"Updated “{document.display_title}”.", **_document_facts(document))
 
 
 def list_documents(request, params: dict[str, Any]) -> dict[str, Any]:
@@ -18105,7 +18138,7 @@ def add_document(request, params: dict[str, Any]) -> dict[str, Any]:
         "private": ", where only you can see it",
     }[visibility]
     return _ok(
-        f"Added “{title}” to {where}. It's searchable once indexed, usually within a minute. {via(request)}",
+        f"Added “{title}” to {where}. It's searchable once indexed, usually within a minute.",
         **_document_facts(document),
         **_pictures_facts(request, document),
         **_about(club=club),
@@ -18228,7 +18261,7 @@ def save_transcription(request, params: dict[str, Any]) -> dict[str, Any]:
     if not text:
         if batch and finished:
             finish(item)
-            return _ok(f"Closed “{untrusted_short(str(item))}”. {via(request)}", item=f"batch {item.pk}")
+            return _ok(f"Closed “{untrusted_short(str(item))}”.", item=f"batch {item.pk}")
         return _need("What does it say? Send the whole transcription, as Markdown.")
     title = _str(params, "title")
     if batch and not title:
@@ -18265,7 +18298,7 @@ def save_transcription(request, params: dict[str, Any]) -> dict[str, Any]:
         finish(item)
         summary += f" That was the last of “{untrusted_short(str(item))}”."
     return _ok(
-        f"{summary} {via(request)}",
+        summary,
         **_document_facts(document),
         **_pictures_facts(request, document),
         **_about(club=document.club),
@@ -18283,7 +18316,7 @@ def delete_document_action(request, params: dict[str, Any]) -> dict[str, Any]:
     if not can_manage(request.user, document):
         return _error(f"Only whoever added “{document.display_title}”, or its club's admins, can delete it.")
     title = delete_document(document)
-    return _ok(f"Deleted “{title}” from the library. {via(request)}")
+    return _ok(f"Deleted “{title}” from the library.")
 
 
 _DOCUMENT_PARAM = "string, required. The document's number (from search_documents) or its title."
@@ -18919,6 +18952,10 @@ _PALETTE = "The palette's own endpoint. It is the thing running the skills."
 
 #: Views with no skill, and why.
 NOT_A_SKILL: dict[str, str] = {
+    "AuctionShowHighBidder": (
+        "The 'Reveal max bid' link beside an in-person lot's high bid; it records in the lot's history that an "
+        "admin looked, which is all it is for."
+    ),
     "ClubSiteFormAnswersView": (
         "Its only write is deleting one visitor's answer, a click beside it; read_site_form_answers reads "
         "them for an agent."
@@ -19302,6 +19339,11 @@ NOT_A_SKILL: dict[str, str] = {
         "Every reason for wanting a sponsor gone is answered by marking them do not contact, which "
         "keeps the address on the list so nobody writes to them again by accident. Deleting the row "
         "loses exactly that protection."
+    ),
+    "UnsubscribeView": (
+        "The opt-out link in an email's footer, pressed by whoever holds that email, signed in or not, "
+        "and by mail clients' own Unsubscribe button. A signed-in person already changes the same "
+        "settings through update_preferences."
     ),
     "DonationUnsubscribeView": (
         "The vendor's own opt-out, performed by a stranger with no account on this site from a link "

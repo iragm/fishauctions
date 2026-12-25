@@ -1257,16 +1257,6 @@ class CreateSquarePaymentLinkView(SquareAPIMixin, View):
         return redirect(payment_url)
 
 
-class SquareSuccessView(View):
-    """Handle redirect after Square payment"""
-
-    def get(self, request, *args, **kwargs):
-        # The webhook updates the invoice.
-        messages.info(request, "Square payment processing... Your invoice will be updated shortly.")
-
-        return redirect(reverse("home"))
-
-
 class SquareInfoView(View):
     """/square/ is written up in the help now, with the reader's own connect, reconnect and disconnect
     buttons (``help_tags.square_account``). Square's onboarding comes back here, so it lands there too.

@@ -165,6 +165,11 @@ urlpatterns = [
         name="lot_chat_subscribe",
     ),
     path(
+        "api/auctions/<slug:slug>/users/new/",
+        views.AuctionTOSAdmin.as_view(),
+        name="auctiontos_create",
+    ),
+    path(
         "api/auctiontos/<str:pk>/",
         views.AuctionTOSAdmin.as_view(),
         name="auctiontosadmin",
@@ -830,71 +835,6 @@ urlpatterns = [
     path("feedback/", views.LeaveFeedbackView.as_view(), name="feedback"),
     path("unsubscribe/<slug:slug>/", views.UnsubscribeView.as_view()),
     path(
-        "api/auctionstats/<slug:slug>/attrition",
-        views.AuctionStatsAttritionJSONView.as_view(),
-        name="auction_stats_attrition",
-    ),
-    path(
-        "api/auctionstats/<slug:slug>/auctioneer",
-        views.AuctionStatsAuctioneerSpeedJSONView.as_view(),
-        name="auction_stats_auctioneer",
-    ),
-    path(
-        "api/auctionstats/<slug:slug>/activity",
-        views.AuctionStatsActivityJSONView.as_view(),
-        name="auction_stats_activity",
-    ),
-    path(
-        "api/auctionstats/<slug:slug>/distance_traveled",
-        views.AuctionStatsTravelDistanceJSONView.as_view(),
-        name="auction_stats_distance_traveled",
-    ),
-    path(
-        "api/auctionstats/<slug:slug>/previous_auctions",
-        views.AuctionStatsPreviousAuctionsJSONView.as_view(),
-        name="auction_stats_previous_auctions",
-    ),
-    path(
-        "api/auctionstats/<slug:slug>/lots_submitted",
-        views.AuctionStatsLotsSubmittedJSONView.as_view(),
-        name="auction_stats_lots_submitted",
-    ),
-    path(
-        "api/auctionstats/<slug:slug>/location_volume",
-        views.AuctionStatsLocationVolumeJSONView.as_view(),
-        name="auction_stats_location_volume",
-    ),
-    path(
-        "api/auctionstats/<slug:slug>/feature_use",
-        views.AuctionStatsLocationFeatureUseJSONView.as_view(),
-        name="auction_stats_feature_use",
-    ),
-    path(
-        "api/auctionstats/<slug:slug>/referrers",
-        views.AuctionStatsReferrersJSONView.as_view(),
-        name="auction_stats_referrers",
-    ),
-    path(
-        "api/auctionstats/<slug:slug>/lot_sell_price",
-        views.AuctionStatsLotSellPricesJSONView.as_view(),
-        name="auction_sell_prices",
-    ),
-    path(
-        "api/auctionstats/<slug:slug>/auction_funnel_chart",
-        views.AuctionFunnelChartData.as_view(),
-        name="auction_funnel_chart",
-    ),
-    path(
-        "api/auctionstats/<slug:slug>/auction_lot_bidders",
-        views.AuctionLotBiddersChartData.as_view(),
-        name="auction_lot_bidders",
-    ),
-    path(
-        "api/auctionstats/<slug:slug>/auction_lot_categories",
-        views.AuctionCategoriesChartData.as_view(),
-        name="auction_lot_categories",
-    ),
-    path(
         "api/invoices/<slug:slug>/ready",
         views.MarkInvoicesReady.as_view(),
         name="auction_invoices_ready",
@@ -961,7 +901,6 @@ urlpatterns = [
     path("paypal/success/", views.PayPalSuccessView.as_view(), name="paypal_success"),
     path("paypal/", views.PayPalInfoView.as_view(), name="paypal_seller"),
     path("paypal/unlink/", views.PayPalSellerDeleteView.as_view(), name="paypal_seller_delete"),
-    path("square/success/", views.SquareSuccessView.as_view(), name="square_success"),
     path("square/", views.SquareInfoView.as_view(), name="square_seller"),
     path("square/unlink/", views.SquareSellerDeleteView.as_view(), name="square_seller_delete"),
     re_path(

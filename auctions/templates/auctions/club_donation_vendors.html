@@ -22,7 +22,7 @@ style_reference.md.{% endcomment %}
 <div class="help-note">
   <i class="bi bi-lightbulb-fill"></i>
   <div>
-    Use your AI assistant to {% if has_agent %}connect this site (done){% else %}<a href="{% url 'user_api_keys' %}">connect this site</a>{% endif %} and your email, then ask it to "find new vendors", "update the vendor list" or "contact any vendors due for a follow-up"; it keeps this list up to date.
+    {% if has_agent %}Ask your AI assistant to{% else %}Use your AI assistant to <a href="{% url 'user_api_keys' %}">connect this site</a> and your email, then ask it to{% endif %} "find new vendors", "update the vendor list" or "contact any vendors due for a follow-up"; it keeps this list up to date.
   </div>
 </div>
 {% endblock %}

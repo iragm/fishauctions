@@ -1815,7 +1815,8 @@ class SpreadsheetTests(DonationTestMixin, TestCase):
         _raw, prefix, key_hash = UserAPIKey.generate()
         UserAPIKey.objects.create(user=self.admin, name="assistant", prefix=prefix, key_hash=key_hash)
         response = self.client.get(self.page)
-        self.assertContains(response, "connect this site (done)")
+        self.assertContains(response, "Ask your AI assistant to")
+        self.assertNotContains(response, "connect this site")
         self.assertNotContains(response, reverse("user_api_keys"))
 
     def test_a_csv_adds_vendors_with_the_model_columns(self):

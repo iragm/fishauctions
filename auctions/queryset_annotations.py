@@ -35,6 +35,7 @@ from django.utils import timezone
 from auctions.models import (
     AuctionTOS,
     Bid,
+    ChunkedJobState,
     PageView,
     PickupLocation,
     UserBan,
@@ -83,6 +84,17 @@ def nearby_auctions(
         return auctions, distances
 
 
+def _lot_views_in_auction():
+    """The participant's lot views in their auction, for ``add_tos_info``: on the indexed ``PageView.auction``
+    column once the page-view backfill has finished, else through the lot (as ``Auction.page_view_parts``).
+    """
+    from auctions.tasks import PAGE_VIEW_BACKFILL_JOB
+
+    if ChunkedJobState.objects.filter(name=PAGE_VIEW_BACKFILL_JOB, finished__isnull=False).exists():
+        return PageView.objects.filter(user=OuterRef("user"), auction=OuterRef("auction"), lot_number__isnull=False)
+    return PageView.objects.filter(user=OuterRef("user"), lot_number__auction=OuterRef("auction"))
+
+
 def add_tos_info(qs):
     """Add fields to a given AuctionTOS queryset."""
     if not (isinstance(qs, QuerySet) and qs.model == AuctionTOS):
@@ -122,7 +134,7 @@ def add_tos_info(qs):
         lots_bid=Case(When(Q(has_ever_granted_permission=False), then=Value(0)), default=F("lots_bid_actual")),
         lots_viewed_actual=Coalesce(
             Subquery(
-                PageView.objects.filter(user=OuterRef("user"), lot_number__auction=OuterRef("auction"))
+                _lot_views_in_auction()
                 .values("user")
                 .annotate(count=Count("lot_number", distinct=True))
                 .values("count"),

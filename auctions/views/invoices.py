@@ -418,8 +418,10 @@ class InvoiceView(DetailView, FormMixin, AuctionViewMixin):
                 messages.info(self.request, hint)
         self.object = self.get_object()
         context = self.get_context_data(object=self.object)
-        # Recalculating slows this down; it may not belong here.
-        self.object.recalculate()
+        # The htmx totals redraw follows InvoiceAdjustmentSave, which has just recalculated.
+        if not request.headers.get("HX-Request"):
+            # Recalculating slows this down; it may not belong here.
+            self.object.recalculate()
         return self.render_to_response(context)
 
 

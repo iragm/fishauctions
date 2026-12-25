@@ -150,7 +150,7 @@ class AuctionTOSHTMxTable(tables.Table):
             else static_html("<i class='bi bi-person-fill-gear me-1'></i>")
         )
         result = format_html(
-            "<a href='' hx-noget hx-get='/api/auctiontos/{}' hx-target='#modals-here' hx-trigger='click'>{}{}</a>",
+            "<a href='' hx-noget hx-get='/api/auctiontos/{}/' hx-target='#modals-here' hx-trigger='click'>{}{}</a>",
             record.pk,
             icon,
             value,
@@ -295,7 +295,7 @@ class LotHTMxTable(tables.Table):
     def render_lot_name(self, value, record):
         # Lot names and people's names are public input: every one goes through format_html.
         result = format_html(
-            "<a href='' hx-noget hx-get='/api/lot/{}' hx-target='#modals-here' hx-trigger='click'>"
+            "<a href='' hx-noget hx-get='/api/lot/{}/' hx-target='#modals-here' hx-trigger='click'>"
             "<i class='bi bi-calendar-fill me-1'></i>{}</a>"
             '<button type="button" class="btn btn-sm btn-primary dropdown-toggle dropdown-toggle-split"'
             ' data-bs-toggle="dropdown" aria-haspopup="true" aria-expanded="false"></button>'

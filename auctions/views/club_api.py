@@ -483,6 +483,10 @@ def parse_bap_lot_date_range(params):
     return start, end
 
 
+#: Default and ceiling for ``?limit=`` on the BAP lot list. A year of a busy club fits in one page.
+BAP_LOT_PAGE_SIZE = 1000
+
+
 class ClubBapLotListAPIView(ClubAPIViewMixin, APIView):
     """Lots from this club's auctions that ended in a date range, for an external breeder award program.
 
@@ -490,6 +494,9 @@ class ClubBapLotListAPIView(ClubAPIViewMixin, APIView):
     callers can dedupe on it across overlapping pulls.
 
     GET /api/v1/clubs/<slug>/bap-lots/?days=30  (or ?start=YYYY-MM-DD&end=YYYY-MM-DD, inclusive)
+
+    Paged only when ``?limit=`` (ceiling ``BAP_LOT_PAGE_SIZE``) or ``?offset=`` is given, and then
+    ``count`` is the total in the range; without either, every lot in the range, as before paging.
     """
 
     serializer_class = ClubBapLotSerializer
@@ -511,6 +518,11 @@ class ClubBapLotListAPIView(ClubAPIViewMixin, APIView):
                 {"error": "Invalid date range. Use ?days=N, or ?start=YYYY-MM-DD and ?end=YYYY-MM-DD."},
                 status=400,
             )
+        try:
+            limit = min(max(int(request.query_params.get("limit", BAP_LOT_PAGE_SIZE)), 1), BAP_LOT_PAGE_SIZE)
+            offset = max(int(request.query_params.get("offset", 0)), 0)
+        except (TypeError, ValueError):
+            return Response({"error": "limit and offset must be whole numbers."}, status=400)
         lots = (
             Lot.objects.filter(
                 auction__club=club,
@@ -529,15 +541,22 @@ class ClubBapLotListAPIView(ClubAPIViewMixin, APIView):
                 "species__parent",  # Lot.cares
                 "bap_award",
             )
-            .order_by("-date_end")
+            .order_by("-date_end", "-pk")
         )
+        paged = "limit" in request.query_params or "offset" in request.query_params
+        if paged:
+            total = lots.count()
+            lots = lots[offset : offset + limit]
+        # Unpaged (as callers written before paging expect): everything, and count is what came back.
         serializer = self.serializer_class(lots, many=True)
+        if not paged:
+            total = len(serializer.data)
         return Response(
             {
                 # UTC, to match the timestamp on each lot
                 "start": start.astimezone(date_tz.utc),
                 "end": end.astimezone(date_tz.utc),
-                "count": len(serializer.data),
+                "count": total,
                 "results": serializer.data,
             }
         )

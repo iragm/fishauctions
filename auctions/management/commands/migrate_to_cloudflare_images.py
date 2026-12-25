@@ -10,6 +10,7 @@ to create the variants on Cloudflare.
 import requests
 from django.core.cache import cache
 from django.core.management.base import BaseCommand, CommandError
+from django.db import DatabaseError, transaction
 from easy_thumbnails.files import get_thumbnailer
 
 from auctions import cloudflare_images
@@ -103,7 +104,18 @@ class Command(BaseCommand):
                 msg = f"Uploading {label} ({field_file.name}) failed: {e}"
                 raise CommandError(msg) from e
             instance.cloudflare_image_id = image_id
-            instance.save(update_fields=["cloudflare_image_id"])
+            try:
+                # A savepoint, so the failed save doesn't break an outer transaction.
+                with transaction.atomic():
+                    instance.save(update_fields=["cloudflare_image_id"])
+            except DatabaseError:
+                # Deleted while it uploaded (update_fields matched no row): don't leave the copy on Cloudflare.
+                self.stderr.write(f"Skipping {label}: removed while uploading")
+                try:
+                    cloudflare_images.delete(image_id)
+                except (requests.RequestException, cloudflare_images.CloudflareImagesError) as e:
+                    self.stderr.write(f"Could not delete orphaned Cloudflare image {image_id}: {e}")
+                continue
             if options["delete_thumbnails"]:
                 get_thumbnailer(field_file).delete_thumbnails()
             self.stdout.write(self.style.SUCCESS(f"Migrated {label} ({field_file.name}) to {image_id}"))

@@ -1295,12 +1295,12 @@ class WebsiteFormTests(ClubSiteCase):
         self.assertContains(response, "Add the options")
         response = self.client.post(url, {**base, "fields-0-choices": "Half\nFull", "notify": "nope"})
         self.assertContains(response, "isn&#x27;t an email address")
+        # No PayPal or Square: a price is paid at the event, not refused.
         response = self.client.post(url, {**base, "fields-0-choices": "Half\nFull", "price": "10"})
-        self.assertContains(response, "Connect PayPal or Square")
-        response = self.client.post(url, {**base, "fields-0-choices": "Half\nFull"})
         self.assertEqual(response.status_code, 302)
         made = SiteForm.objects.get(site=self.site, title="Swap sign-up")
         self.assertEqual(made.kind, SiteForm.KIND_EVENT)
+        self.assertEqual(made.price, 10)
         self.assertEqual([field.label for field in made.fields.all()], ["Table size"])
         self.assertContains(
             self.client.get(reverse("club_site_forms", kwargs={"slug": self.club.slug})), "Swap sign-up"
@@ -2888,8 +2888,9 @@ class EditModeTests(WritableMediaRoot, ClubSiteCase):
         cache.delete(f"club-site-import:{self.site.pk}")
         url = reverse("club_site", kwargs={"slug": self.club.slug})
         page = self.editor.get(url)
-        self.assertContains(page, "We offer free websites for clubs.")
-        self.assertContains(page, "Import it here")
+        # The rows say it all: no help note repeating the address and the import.
+        self.assertNotContains(page, "We offer free websites for clubs.")
+        self.assertContains(page, "Import a website")
         self.assertContains(page, "Domain and email")
         self.assertContains(page, "?kind=board")
         self.assertNotContains(page, "list-group-numbered")
@@ -3808,14 +3809,19 @@ class RoundFiveSiteTests(ClubSiteCase):
         main = html[html.index("<main") :]
         self.assertLess(main.index("Auction on Saturday"), main.index("Hello fish"))
 
-    def test_a_form_page_says_where_accounts_live_for_signed_out_visitors(self):
+    def test_a_join_form_page_says_where_accounts_live_for_signed_out_visitors(self):
         from auctions.models import SiteForm
 
+        Club.objects.filter(pk=self.club.pk).update(allow_joining=True)
+        join = SiteForm.objects.create(site=self.site, kind=SiteForm.KIND_JOIN, title="Join us")
+        club_sites.save_page(self.site, self.admin, title="Join", path="join-us", body="", form=join)
         contact = SiteForm.objects.create(site=self.site, kind=SiteForm.KIND_CONTACT, title="Write to us")
         club_sites.save_page(self.site, self.admin, title="Contact", path="contact", body="", form=contact)
         note = f"{self.club.name} uses {DOMAIN} for accounts."
-        self.assertContains(self.get("/contact/"), note)
-        self.assertNotContains(self.get("/contact/", client=self.editor), note)
+        self.assertContains(self.get("/join-us/"), note)
+        self.assertNotContains(self.get("/join-us/", client=self.editor), note)
+        # A contact form never asks anyone to sign in, so it doesn't say where accounts live.
+        self.assertNotContains(self.get("/contact/"), note)
         self.assertContains(self.get("/a/login/"), note)
 
     def test_the_member_card_has_no_club_website_header_and_a_barcode_on_the_main_site(self):

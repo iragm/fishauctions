@@ -73,6 +73,7 @@ from auctions.views.base import (
     _membership_renewal_state,
     check_club_permission,
     club_from_url,
+    remembering_club_members,
     safe_next_url,
 )
 
@@ -133,6 +134,14 @@ def _club_site_or_404(request):
 
 def club_site_page(request, path=""):
     """One page of a club's site, or the redirect left where a page used to be."""
+    if request.method in ("GET", "HEAD"):
+        # A page view asks "is this visitor a member, an editor, an officer?" six to ten times; one lookup.
+        with remembering_club_members():
+            return _club_site_page(request, path)
+    return _club_site_page(request, path)
+
+
+def _club_site_page(request, path=""):
     site = _club_site_or_404(request)
     path = (path or "").strip("/")
     page, moved_to = club_sites.page_at(site, path)
@@ -255,7 +264,11 @@ def _thanks(request, site_form, membership) -> str:
         return site_form.thanks or "Welcome to the club!"
     if site_form.thanks:
         return site_form.thanks
-    return "Check your email to confirm." if site_form.kind == SiteForm.KIND_MAILING else "Thanks, it's sent."
+    if site_form.kind == SiteForm.KIND_MAILING:
+        # Set only for the signed-in owner of an address already confirmed (_send_form): telling anyone who
+        # typed an address that it's on the list would say who is.
+        return "You're on the list." if request.GET.get("listed") == "1" else "Check your email to confirm."
+    return "Thanks, it's sent."
 
 
 def _join_membership(request, site_form) -> dict:
@@ -312,7 +325,19 @@ def _send_form(request, site, page, site_form, visitor):
         if should_pay:
             invoice = _get_or_create_membership_invoice(club, member)
             return redirect(reverse("invoice_no_login", kwargs={"uuid": invoice.no_login_link}))
-    return HttpResponseRedirect(f"{club_sites.page_url(page.path)}?sent={site_form.pk}")
+    listed = (
+        site_form.kind == SiteForm.KIND_MAILING
+        and submission.confirmed_on is not None
+        and request.user.is_authenticated
+        and _owns_verified_email(request.user, submission.email)
+    )
+    return HttpResponseRedirect(f"{club_sites.page_url(page.path)}?sent={site_form.pk}{'&listed=1' if listed else ''}")
+
+
+def _owns_verified_email(user, email) -> bool:
+    from allauth.account.models import EmailAddress
+
+    return bool(email) and EmailAddress.objects.filter(user=user, email__iexact=email, verified=True).exists()
 
 
 def _chrome(request, site, can_edit):
@@ -1187,7 +1212,8 @@ class ClubSiteSponsorLogoView(_SiteEditorMixin, View):
     """A sponsor's logo, for the website's sponsors page."""
 
     def post(self, request, slug, pk):
-        vendor = get_object_or_404(DonationVendor, club=self.club, pk=pk, is_deleted=False)
+        # Only the sponsors the page lists: a website editor doesn't otherwise touch donation records.
+        vendor = get_object_or_404(club_sites.sponsors(self.club), pk=pk)
         form = SponsorLogoForm(request.POST, request.FILES, instance=vendor)
         if form.is_valid():
             form.save()
@@ -1289,9 +1315,13 @@ class ClubSiteFormAnswersView(_SiteEditorMixin, View):
 
         for key, _value in keyed({"label": field.label} for field in site_form.fields.all()):
             columns.append(key)
-        for answer in answers:
-            for key, _value in keyed(answer.answers):
-                if key not in columns:
+        # Each answer's JSON read once, for both the columns and its row.
+        read = [(answer, dict(keyed(answer.answers))) for answer in answers]
+        known = set(columns)
+        for _answer, values in read:
+            for key in values:
+                if key not in known:
+                    known.add(key)
                     columns.append(key)
         response = HttpResponse(content_type="text/csv")
         response["Content-Disposition"] = f'attachment; filename="form-{site_form.pk}.csv"'
@@ -1306,8 +1336,7 @@ class ClubSiteFormAnswersView(_SiteEditorMixin, View):
             "Payment",
         ]
         writer.writerow([csv_cell(cell) for cell in header])
-        for answer in answers:
-            values = dict(keyed(answer.answers))
+        for answer, values in read:
             cells = [answer.created_on.isoformat(), answer.name, answer.email, *([answer.people] if event else [])]
             cells += [values.get(column, "") for column in columns]
             cells.append(site_forms.paid_label(answer))
@@ -1385,8 +1414,10 @@ class ClubSiteDomainsView(_SiteEditorMixin, View):
                 _history(
                     self.club, user, f"Added the domain {domain.hostname}{' for email' if domain.mail_only else ''}"
                 )
-                if club_domains.check(domain) == "ok":
-                    messages.success(request, f"{domain.hostname} works.")
+                # Cloudflare and DNS can take 20 s; the card says how it stands once the check is back.
+                from auctions.tasks import check_club_domain
+
+                transaction.on_commit(lambda pk=domain.pk: check_club_domain.delay(pk))
             return self._back(request)
         try:
             pk = int(request.POST.get("domain") or 0)

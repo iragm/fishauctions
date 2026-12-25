@@ -48,9 +48,8 @@ MAX_OPS_PER_SYNC = 500
 
 
 def _admin_auction_candidates(user):
-    """Non-deleted auctions ``user`` might administer, newest first.
-
-    A superset of what :meth:`Auction.permission_check` allows, so callers filter through it.
+    """Non-deleted auctions ``user`` administers, newest first: the same people :meth:`Auction.permission_check`
+    allows (superuser, creator, admin participant, club admin or auction manager), as one query.
     """
     qs = Auction.objects.filter(is_deleted=False).order_by("-date_start")
     if user.is_superuser:
@@ -77,10 +76,8 @@ def get_last_admin_auction(user):
     last = getattr(userdata, "last_auction_used", None) if userdata else None
     if last and not last.is_deleted and last.permission_check(user):
         return last
-    for auction in _admin_auction_candidates(user).iterator():
-        if auction.permission_check(user):
-            return auction
-    return None
+    # No permission_check per auction: the query already is that check.
+    return _admin_auction_candidates(user).first()
 
 
 def _invoice_status_by_tos(auction):
@@ -480,17 +477,33 @@ class _OpApplier:
         "set_winner": "_apply_set_winner",
     }
 
+    def _replay(self, op_id, result):
+        """``result`` for an op_id already in the ledger, or None when it isn't there.
+
+        Its original numbers come back to whoever could have sent it: anyone syncing this auction, or the
+        person who sent it to another one. That second case is a browser with no copy of an auction
+        (``/offline/``), whose entries go wherever its sender picks: a retry after a lost answer may pick
+        another auction, and must still clear them. Anyone else gets no other auction's numbers.
+        """
+        led = MobileOfflineOp.objects.filter(op_id=op_id).first()
+        if led is None:
+            return None
+        if led.auction_id != self.auction.pk and not (led.user_id and led.user_id == getattr(self.user, "pk", None)):
+            result.update(status="conflict", conflict="error", message="This change could not be applied")
+            return result
+        result.update(led.result_data or {})
+        result["status"] = "already_applied"
+        return result
+
     def apply_one(self, op):
         """Apply one op and return its result dict; never raises for a per-op problem."""
         op_id = op.get("op_id")
         result = {"op_id": op_id}
 
         # A recorded op_id returns its original numbers instead of re-running.
-        led = MobileOfflineOp.objects.filter(op_id=op_id).first()
-        if led:
-            result.update(led.result_data or {})
-            result["status"] = "already_applied"
-            return result
+        replayed = self._replay(op_id, result)
+        if replayed:
+            return replayed
 
         handler_name = self._HANDLERS.get(op.get("type"))
         if handler_name is None:
@@ -504,11 +517,9 @@ class _OpApplier:
         except Exception:
             # Two syncs racing with the same op: the other one applied it, and our ledger insert hit the
             # unique op_id. That's a replay, not a conflict.
-            led = MobileOfflineOp.objects.filter(op_id=op_id).first()
-            if led:
-                result.update(led.result_data or {})
-                result["status"] = "already_applied"
-                return result
+            replayed = self._replay(op_id, result)
+            if replayed:
+                return replayed
             logger.exception("Offline op %s (%s) failed unexpectedly", op_id, op.get("type"))
             result.update(status="conflict", conflict="error", message="This change could not be applied")
             return result

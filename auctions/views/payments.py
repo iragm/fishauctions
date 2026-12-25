@@ -1208,9 +1208,7 @@ class SquareCallbackView(LoginRequiredMixin, View):
                 error_msg = e.body.get("message", str(e))
                 error_type = e.body.get("type", "unknown")
                 logger.error("Square OAuth API Error: type=%s, message=%s", error_type, error_msg)
-                messages.error(
-                    request, f"Square OAuth failed: {error_msg}. Please check your Square application settings."
-                )
+                messages.error(request, f"Square didn't connect: {error_msg}. Please try again.")
             else:
                 messages.error(request, "An error occurred connecting your Square account. Please try again.")
             return redirect(reverse("square_seller"))

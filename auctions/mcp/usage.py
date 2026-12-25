@@ -183,6 +183,70 @@ def outcome_of(method: str, answer: dict[str, Any]) -> tuple[str, str, int]:
 #: Tool arguments that are secrets: never written to the call log.
 SECRET_ARGUMENTS = {"set_gift_card_code": ("code",)}
 
+#: Arguments that name or locate a person, on any tool: the log keeps the key and hides the value, so
+#: ``mcp_usage`` shows what was asked without whom. (Emails and phones in other text: ``admin.redact``.)
+PERSONAL_ARGUMENTS = frozenset(
+    {
+        "person",
+        "winner",
+        "new_name",
+        "full_name",
+        "first_name",
+        "last_name",
+        "address",
+        "phone",
+        "phone_number",
+        "memo",
+        "coordinates",
+        "location_coordinates",
+    }
+)
+
+#: Tools where ``name``, ``query`` and ``value`` are a member's name or contact details too.
+PERSON_TOOLS = frozenset(
+    {
+        "add_person",
+        "update_person",
+        "find_person",
+        "describe_person",
+        "remove_person",
+        "list_people",
+        "check_in",
+        "undo_check_in",
+        "add_club_member",
+        "update_club_member",
+        "renew_club_member",
+        "list_club_members",
+        "set_member_active",
+        "send_membership_card",
+        "resend_member_card",
+        "update_contact_info",
+        "find_invoice",
+    }
+)
+_PERSON_TOOL_ARGUMENTS = frozenset({"name", "query", "value"})
+
+
+def _blanked(value: Any) -> str:
+    """A stand-in for a personal value: unreadable, but the same value gets the same stand-in, so
+    ``problems`` still sees a call repeated with the same arguments."""
+    from django.utils.crypto import salted_hmac
+
+    return f"[hidden {salted_hmac('mcp-call-log', str(value)).hexdigest()[:8]}]"
+
+
+def loggable_arguments(tool: str, arguments: Any) -> Any:
+    """*arguments* as the call log keeps them: secrets gone, and people's names and addresses blanked."""
+    if not isinstance(arguments, dict):
+        return arguments
+    secret = SECRET_ARGUMENTS.get(tool, ())
+    personal = PERSONAL_ARGUMENTS | (_PERSON_TOOL_ARGUMENTS if tool in PERSON_TOOLS else frozenset())
+    return {
+        key: (_blanked(value) if key in personal and value not in (None, "") else value)
+        for key, value in arguments.items()
+        if key not in secret
+    }
+
 
 def record(
     request, credential, message: Any, answer: dict[str, Any] | None, started: float, admin: bool = False
@@ -198,15 +262,15 @@ def record(
 
         params = message.get("params") if isinstance(message.get("params"), dict) else {}
         tool = str(params.get("name") or "") if method == "tools/call" else ""
-        arguments = params.get("arguments") if method == "tools/call" else None
-        if isinstance(arguments, dict) and tool in SECRET_ARGUMENTS:
-            arguments = {k: v for k, v in arguments.items() if k not in SECRET_ARGUMENTS[tool]}
+        asked = params.get("arguments") if method == "tools/call" else None
+        arguments = loggable_arguments(tool, asked)
         outcome, detail, size = outcome_of(method, answer)
         if outcome == MCPCall.OK and tool:
             from .problems import _is_write, mismatch
 
             structured = (answer.get("result") or {}).get("structuredContent")
-            differs = mismatch(arguments, structured) if _is_write(tool) else ""
+            # Compared before anything is blanked; the detail is redacted below like the rest.
+            differs = mismatch(asked, structured) if _is_write(tool) else ""
             if differs:
                 # It said it worked; what it echoes says otherwise. auctions.mcp.problems lists these.
                 outcome, detail = MCPCall.MISMATCH, differs

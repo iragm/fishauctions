@@ -32,7 +32,9 @@ from django.template import TemplateDoesNotExist
 from django.template.loader import get_template
 from django.urls import reverse
 from django.utils import timezone
+from django.utils.decorators import method_decorator
 from django.utils.html import format_html
+from django.views.decorators.csrf import csrf_exempt
 from django.views.generic import ListView, RedirectView, TemplateView, View
 from django.views.generic.edit import (
     FormView,
@@ -417,6 +419,19 @@ class UploadTooLarge(TemplateView):
         return response
 
 
+#: How long after an auction is ``pretty_much_over`` the home page still says "X has ended, view your invoice".
+INVOICE_TOAST_DAYS = 10
+
+
+def invoice_toast_is_fresh(auction):
+    """Whether `/` still shows the "has ended, view your invoice" toast: until INVOICE_TOAST_DAYS after
+    ``Auction.pretty_much_over`` (wind_down_time plus its 24 hours). Without a wind-down time, always.
+    """
+    if not auction.pretty_much_over:
+        return True
+    return timezone.now() <= auction.wind_down_time + timedelta(hours=24, days=INVOICE_TOAST_DAYS)
+
+
 class ToDefaultLandingPage(View):
     """Send the user back to where they left off."""
 
@@ -477,16 +492,17 @@ class ToDefaultLandingPage(View):
                     .first()
                 )
                 if invoice:
-                    messages.info(
-                        request,
-                        format_html(
-                            '{} has ended.  <a href="{}">View your invoice</a> or <a href="{}">leave feedback</a> on lots you bought or sold',
-                            auction,
-                            reverse("invoice_by_pk", kwargs={"pk": invoice.pk}),
-                            reverse("feedback"),
-                        ),
-                        extra_tags="safe",
-                    )
+                    if invoice_toast_is_fresh(auction):
+                        messages.info(
+                            request,
+                            format_html(
+                                '{} has ended.  <a href="{}">View your invoice</a> or <a href="{}">leave feedback</a> on lots you bought or sold',
+                                auction,
+                                reverse("invoice_by_pk", kwargs={"pk": invoice.pk}),
+                                reverse("feedback"),
+                            ),
+                            extra_tags="safe",
+                        )
                     return redirect(reverse("allLots"))
                 else:
                     # in progress online auctions get routed
@@ -762,7 +778,8 @@ class AllLots(LotListView, AuctionViewMixin):
             if "auction" not in data and "q" not in data:
                 context["rewrite_url"] = self.rewrite_url
         if "q" in data:
-            if data["q"]:
+            # Once per search: "Show more" (el-pagination) asks again for each further page.
+            if data["q"] and self.request.GET.get("page", "1") in ("", "1"):
                 user = None
                 if self.request.user.is_authenticated:
                     user = self.request.user
@@ -825,21 +842,28 @@ class PrivacyPolicyView(TemplateView):
     template_name = "privacy_policy.html"
 
 
+@method_decorator(csrf_exempt, name="dispatch")
 class UnsubscribeView(TemplateView):
-    """Match a UUID to a UserData and unsubscribe that user."""
+    """The footer's opt-out link: a page with one button, and the unsubscribe itself on POST.
+
+    Never on GET, since mail scanners open every link. CSRF-exempt because a mail client's one-click
+    button (RFC 8058, headers from ``email_footer.one_click_unsubscribe_headers``) POSTs with no cookies;
+    the token in the URL is the secret, and the worst a forged POST does is what the link does.
+    """
 
     private_page = True
 
     template_name = "unsubscribe.html"
 
-    def get_context_data(self, **kwargs):
-        userData = UserData.objects.filter(unsubscribe_link=kwargs["slug"]).first()
-        if not userData:
+    def dispatch(self, request, *args, **kwargs):
+        self.userdata = UserData.objects.filter(unsubscribe_link=kwargs["slug"]).select_related("user").first()
+        if not self.userdata:
             raise Http404
-        else:
-            userData.unsubscribe_from_all()
-        context = super().get_context_data(**kwargs)
-        return context
+        return super().dispatch(request, *args, **kwargs)
+
+    def post(self, request, *args, **kwargs):
+        self.userdata.unsubscribe_from_all()
+        return self.render_to_response(self.get_context_data(unsubscribed=True, **kwargs))
 
 
 class AndroidTesters(TemplateView):

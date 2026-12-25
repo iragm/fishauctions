@@ -96,28 +96,30 @@ class PaymentService:
     _CLUB_PAYMENT_PERMISSIONS = ("permission_money", "permission_manage_auctions")
 
     @staticmethod
+    def _may_hold_club_token(user, club) -> bool:
+        """A club's own Square token goes only to its admins, money managers and auction managers.
+
+        Not to whoever can run one of its auctions: in single-club mode every new auction is the club's,
+        so its creator (and anyone they make an auction admin) would otherwise get the club's credential.
+        """
+        from auctions.views import check_club_permission
+
+        return any(check_club_permission(user, club, perm) for perm in PaymentService._CLUB_PAYMENT_PERMISSIONS)
+
+    @staticmethod
     def _check_admin_access(invoice, user) -> bool:
         """Authorize the merchant, never the buyer, who would otherwise get the seller's OAuth token.
 
-        Auction invoices: ``Auction.permission_check`` (creator, superuser, auction admin). Club auctions
-        and membership invoices: a club admin, money manager or auction manager, checked directly so it
-        applies outside club-managed mode too.
+        The club's own Square account: :meth:`_may_hold_club_token`. Anyone else's (an auction creator's
+        personal account): ``Auction.permission_check`` (creator, superuser, auction admin). With no club
+        account connected, a club officer who can't run the auction never gets the creator's token.
         """
         auction = invoice.auction
-        if auction and auction.permission_check(user):
-            return True
         club = invoice.club or (auction.club if auction else None)
-        if club:
-            from auctions.views import check_club_permission
-
-            # Only for the club's own account. With none connected, an auction's seller is its creator's
-            # personal Square, and a club officer who can't run that auction must not get that token.
-            seller = PaymentService._get_seller_for_invoice(invoice)
-            if seller is None or seller != club.effective_square_seller:
-                return False
-            if any(check_club_permission(user, club, perm) for perm in PaymentService._CLUB_PAYMENT_PERMISSIONS):
-                return True
-        return False
+        seller = PaymentService._get_seller_for_invoice(invoice)
+        if club and seller is not None and seller == club.effective_square_seller:
+            return PaymentService._may_hold_club_token(user, club)
+        return bool(auction and auction.permission_check(user))
 
     @staticmethod
     def _record_token_handout(invoice, user, request):
@@ -141,6 +143,9 @@ class PaymentService:
 
     # Sent from here so it can be reworded without an app release.
     NOT_A_MERCHANT_MESSAGE = "Only an auction admin with a connected Square account can set up Tap to Pay."
+    CLUB_ACCOUNT_MESSAGE = (
+        "Only the club's admins and money managers can take card payments on the club's Square account."
+    )
 
     #: What an eligible admin with no usable seller does next: (step, message, button label). Each
     #: is answered on the /square/ page, which already renders all three states.
@@ -212,6 +217,9 @@ class PaymentService:
 
         auction = PaymentService._latest_admin_auction(user)
         seller = auction.effective_square_seller if auction else None
+        club_seller = auction.club.effective_square_seller if auction and auction.club else None
+        if seller is not None and seller == club_seller and not PaymentService._may_hold_club_token(user, auction.club):
+            return {"eligible": False, "can_accept_terms": False, "message": PaymentService.CLUB_ACCOUNT_MESSAGE}
         result = {"eligible": True, "can_accept_terms": True}
         if seller:
             result["seller_name"] = PaymentService._seller_display_name(auction, seller)

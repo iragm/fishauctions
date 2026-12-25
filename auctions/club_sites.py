@@ -27,6 +27,7 @@ survive, and nothing about page text goes into ``ClubHistory``.
 
 from __future__ import annotations
 
+import functools
 import ipaddress
 import re
 import secrets
@@ -1338,13 +1339,11 @@ def menu_pages(site, user=None):
 
 
 def is_member(club, user) -> bool:
-    from .models import ClubMember
+    from .views.base import club_member_rows
 
     if not user or not user.is_authenticated:
         return False
-    rows = ClubMember.objects.filter(club=club, user=user, is_deleted=False).select_related(
-        "club", "membership_carried_by__club"
-    )
+    rows = club_member_rows(user, club)
     # Joining is a click, so a club that charges dues shows members-only pages to paid members only.
     return any(not club.charges_dues or row.renews_through.is_paid_member for row in rows)
 
@@ -1540,11 +1539,11 @@ def membership_url(club, user) -> str:
     """The menu's Membership: a member's own card, or the club's page, where anyone else can join."""
     from django.urls import reverse
 
-    from .models import ClubMember
+    from .views.base import club_member_for
 
     if not user.is_authenticated:
         return ""
-    member = ClubMember.objects.filter(club=club, user=user, is_deleted=False).only("uuid").first()
+    member = club_member_for(user, club)
     if member is not None:
         return reverse("club_member_by_uuid", kwargs={"slug": club.slug, "uuid": member.uuid})
     return reverse("club_detail", kwargs={"slug": club.slug})
@@ -1567,7 +1566,9 @@ def chrome(request, site, can_edit: bool = False) -> dict:
         "on_accent": text_on(site.accent_color),
         "link": link_color(site),
         "link_rgb": ", ".join(str(int(link_color(site)[i : i + 2], 16)) for i in (1, 3, 5)),
-        "palette_css": palette_css(site),
+        # Called by the template only where it is drawn (every /a/ page; the club's own pages only in the
+        # app theme): dozens of contrast sums otherwise thrown away.
+        "palette_css": functools.partial(palette_css, site),
         "footer_links": footer_links(site, hide),
         "social_links": social_links(site),
         "calendar": calendar_links(site),
@@ -1603,14 +1604,13 @@ def club_tools(user, club) -> list[dict]:
     One query for the member, one for the current auction."""
     from django.urls import reverse
 
-    from .models import ClubMember
-    from .views.base import CLUB_PERMISSION_FIELDS, MEMBER_LIST_PERMISSIONS
+    from .views.base import CLUB_PERMISSION_FIELDS, MEMBER_LIST_PERMISSIONS, club_member_for
 
     if not getattr(user, "is_authenticated", False):
         return []
     member = None
     if not user.is_superuser:
-        member = ClubMember.objects.filter(club=club, user=user, is_deleted=False).first()
+        member = club_member_for(user, club)
         if member is None or not any(getattr(member, field) for field in CLUB_PERMISSION_FIELDS):
             return []
 

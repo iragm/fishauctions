@@ -871,7 +871,6 @@ class ClubMembershipNumberView(APIView):
 
     def _get_member(self, pk, request):
         try:
-            # Not a deactivated member: renewing one also booked dues into the club's ledger.
             member = ClubMember.objects.get(pk=pk, is_deleted=False)
         except ClubMember.DoesNotExist:
             raise Http404
@@ -1007,6 +1006,10 @@ class ClubMemberAppleWalletByUUIDView(View):
         return response
 
 
+# A membership number is a BigIntegerField: 19 digits at most. Longer values are refused, not rendered.
+BARCODE_MAX_DIGITS = 19
+
+
 class ClubBarcodeView(View):
     """Render an SVG barcode for a value.
 
@@ -1023,7 +1026,7 @@ class ClubBarcodeView(View):
         except ImportError:
             raise Http404
         value = str(value or "")
-        if not value or not value.isdigit():
+        if not value or not value.isdigit() or len(value) > BARCODE_MAX_DIGITS:
             raise Http404
         try:
             cls = _barcode.get_barcode_class("code128")
@@ -1053,7 +1056,7 @@ class ClubBarcodePNGView(View):
         except ImportError:
             raise Http404
         value = str(value or "")
-        if not value or not value.isdigit():
+        if not value or not value.isdigit() or len(value) > BARCODE_MAX_DIGITS:
             raise Http404
         try:
             cls = _barcode.get_barcode_class("code128")

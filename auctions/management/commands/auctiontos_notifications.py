@@ -83,9 +83,12 @@ class Command(BaseCommand):
         # we will only send these when people join through the website, not when you manually add them to the auction
         # Auction.delete() is a soft delete that leaves its AuctionTOS rows: nobody is welcomed to, or
         # reminded about, a deleted auction.
-        base_qs = AuctionTOS.objects.filter(
-            manually_added=False, user__isnull=False, auction__is_deleted=False
-        ).exclude(pickup_location__pickup_by_mail=True)
+        # Each row's email reads its auction, user and pickup location: joined, not a query apiece.
+        base_qs = (
+            AuctionTOS.objects.filter(manually_added=False, user__isnull=False, auction__is_deleted=False)
+            .exclude(pickup_location__pickup_by_mail=True)
+            .select_related("auction", "user", "pickup_location")
+        )
         welcome_email_qs = base_qs.filter(confirm_email_sent=False)
         # there's an additional filter to make sure the tos is 24 hours old here -- this is to give a better chance of the user's location being set
         online_auction_welcome = welcome_email_qs.filter(
@@ -174,6 +177,7 @@ class Command(BaseCommand):
                 auction__date_start__gte=timezone.now() + datetime.timedelta(hours=24),
                 auction__date_start__lte=timezone.now() + datetime.timedelta(hours=28),
             )
+            .select_related("auction", "user", "pickup_location")
         )
         for tos in in_person_auction_print_reminder:
             tos.print_reminder_email_sent = True
@@ -204,7 +208,7 @@ class Command(BaseCommand):
             auction__isnull=False,
             auction__is_deleted=False,
             user__userdata__send_reminder_emails_about_joining_auctions=True,
-        )
+        ).select_related("user", "auction")
         for campaign in join_auction_reminder:
             try:
                 self.remind_to_join(campaign)

@@ -283,7 +283,12 @@ def propose_open_claims():
         own = _own_pages(user)
         name = " ".join(part for part in (user.first_name, user.last_name) if part)
         AgentProposal.objects.create(
-            summary=f"Give speaker page {speaker.slug} to {user.username}"[:200],
+            # The page's name and the claimant's username are how the owner vets a claim at a glance;
+            # both were typed by members, so both are fenced, each clipped so a cut can't drop a fence.
+            summary=(
+                f"Give speaker page {untrusted_short(speaker.display_name[:60])} ({speaker.slug[:50]}) "
+                f"to {untrusted_short(user.username[:60])}"
+            ),
             reason=(
                 'They pressed "This is me" on this page. Approve to give it to them; reject to decline it, '
                 "and they can't ask again for this page. "

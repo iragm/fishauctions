@@ -663,7 +663,8 @@ class ClubMemberMergeView(LoginRequiredMixin, ClubViewMixin, View):
             if not target_pk.isdigit() or int(target_pk) == source.pk:
                 # Merging a member into themselves only deactivated them.
                 raise Http404
-            target = get_object_or_404(ClubMember, pk=target_pk, club=self.club)
+            # The select step offers only active members; a crafted POST gets no more.
+            target = get_object_or_404(ClubMember, pk=target_pk, club=self.club, is_deleted=False)
             review_form = ClubMemberMergeReviewForm(request.POST, instance=target)
             if review_form.is_valid():
                 with transaction.atomic():

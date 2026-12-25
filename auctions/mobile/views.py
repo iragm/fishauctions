@@ -61,7 +61,6 @@ from .serializers import (
     MobileDeviceHeartbeatSerializer,
     MobileDeviceSerializer,
     MobileDeviceUnregisterSerializer,
-    MobileGoogleAuthSerializer,
     MobileLabelBatchSerializer,
     MobileLabelPrefsSerializer,
     MobileLabelsPrintedSerializer,
@@ -195,103 +194,6 @@ class MobileCodeConfirmView(APIView):
         on_sign_in(user)
         refresh = RefreshToken.for_user(user)
         return Response({"access": str(refresh.access_token), "refresh": str(refresh)}, status=status.HTTP_200_OK)
-
-
-class MobileGoogleAuthView(APIView):
-    """POST /api/mobile/auth/google/ — exchange a Google ID token for a JWT pair."""
-
-    authentication_classes = []
-    permission_classes = []
-    throttle_scope = "mobile_auth"
-    throttle_classes = [ScopedRateThrottle]
-
-    def post(self, request):
-        serializer = MobileGoogleAuthSerializer(data=request.data)
-        if not serializer.is_valid():
-            return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
-
-        client_id = settings.GOOGLE_OAUTH_CLIENT_ID
-        if not client_id:
-            logger.error("GOOGLE_OAUTH_CLIENT_ID is not configured; Google auth is unavailable.")
-            return Response(
-                {"detail": "Google authentication is not configured."},
-                status=status.HTTP_503_SERVICE_UNAVAILABLE,
-            )
-
-        try:
-            from google.auth.transport import requests as google_requests
-            from google.oauth2 import id_token as google_id_token
-
-            idinfo = google_id_token.verify_oauth2_token(
-                serializer.validated_data["id_token"],
-                google_requests.Request(),
-                audience=client_id,
-            )
-        except ValueError as exc:
-            logger.warning("Google ID token verification failed.", exc_info=exc)
-            return Response({"detail": "Invalid ID token."}, status=status.HTTP_401_UNAUTHORIZED)
-
-        if not idinfo.get("email_verified"):
-            return Response(
-                {"detail": "Google account email is not verified."},
-                status=status.HTTP_401_UNAUTHORIZED,
-            )
-
-        user = self._get_or_create_user(idinfo["email"], idinfo["sub"])
-        if user is None:
-            return Response({"detail": "Unable to authenticate."}, status=status.HTTP_401_UNAUTHORIZED)
-
-        on_sign_in(user)
-        refresh = RefreshToken.for_user(user)
-        return Response(
-            {"access": str(refresh.access_token), "refresh": str(refresh)},
-            status=status.HTTP_200_OK,
-        )
-
-    @staticmethod
-    def _get_or_create_user(email: str, google_sub: str):
-        from allauth.account.models import EmailAddress
-        from allauth.socialaccount.models import SocialAccount
-        from django.contrib.auth.models import User
-
-        try:
-            social = SocialAccount.objects.select_related("user").get(provider="google", uid=google_sub)
-            user = social.user
-            return user if user.is_active else None
-        except SocialAccount.DoesNotExist:
-            pass
-
-        user = User.objects.filter(email__iexact=email).first()
-        if user is not None and not user.is_active:
-            return None
-        if user is not None and not EmailAddress.objects.filter(user=user, email__iexact=email, verified=True).exists():
-            # The address on this account was never verified, so whoever registered it may not own it.
-            # Google has just proved the caller does: as allauth does on the web, the squatter's
-            # password goes, or it would open the account the real owner is now signing into.
-            user.set_unusable_password()
-            user.save(update_fields=["password"])
-        if user is None:
-            # Usernames are public; the address's local part would publish half of it.
-            from auctions.fish_usernames import unique_fish_username
-
-            user = User.objects.create_user(username=unique_fish_username(), email=email)
-
-        try:
-            addr = EmailAddress.objects.get(user=user, email__iexact=email)
-            if not addr.verified or not addr.primary:
-                addr.verified = True
-                addr.primary = True
-                addr.save(update_fields=["verified", "primary"])
-        except EmailAddress.DoesNotExist:
-            EmailAddress.objects.create(user=user, email=email, verified=True, primary=True)
-
-        SocialAccount.objects.update_or_create(
-            user=user,
-            provider="google",
-            defaults={"uid": google_sub},
-        )
-
-        return user if user.is_active else None
 
 
 class MobileSocialAuthView(APIView):
@@ -1430,6 +1332,11 @@ class MobileArObservationsView(APIView):
         auction = _get_ar_auction(str(data["auction"]))
         if auction is None:
             return Response({"detail": "Auction not found."}, status=status.HTTP_404_NOT_FOUND)
+        # Sightings move every buyer's "locate with AR" pins, so only people in the auction (and its
+        # admins) report them. Anyone else's are dropped like junk: still 202, nothing accepted.
+        user = request.user
+        if not (AuctionTOS.objects.filter(auction=auction, user=user).exists() or auction.permission_check(user)):
+            return Response({"accepted": 0}, status=status.HTTP_202_ACCEPTED)
 
         accepted = ar_service.ingest_observations(
             auction,

@@ -619,7 +619,7 @@ class DocumentPicturesView(View):
         document = self._document(pk, token)
         from_page = request.POST.get("from_page") == "1"
         remove = request.POST.get("remove", "")
-        if remove.isdigit():
+        if remove.isascii() and remove.isdigit():
             for picture in document.pictures.filter(pk=int(remove)):
                 picture.delete()
             if from_page:

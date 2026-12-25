@@ -41,6 +41,7 @@
         <li>Every lot that ended in the range, sold or not, with seller, winner and points eligibility.</li>
         <li><code>?days=90</code> (default {{ bap_lot_default_days }}), or <code>?start=2026-01-01&amp;end=2026-03-31</code> &mdash; inclusive, site local time. The response echoes the range in UTC.</li>
         <li>Key on <code>lot_id</code>: permanent and never reused, so overlapping pulls are safe.</li>
+        <li>Up to {{ bap_lot_page_size }} lots per call; <code>count</code> is the total, and <code>?offset={{ bap_lot_page_size }}</code> gets the next ones.</li>
       </ul>
 <pre class="bg-light border rounded p-2 text-dark" style="overflow-x:auto"><code>curl "https://{{ site_domain }}/api/v1/clubs/{{ club.url_key }}/bap-lots/?days={{ bap_lot_default_days }}" \
   -H "X-API-Key: {{ api_key.prefix }}.YOUR_SECRET"</code></pre>
@@ -222,12 +223,12 @@
     <div class="ms-3">
       <ul class="text-muted mb-2">
         {% if api_key.can_read_auction_info %}
-        <li><code>GET /api/v1/clubs/{{ club.url_key }}/auctions/</code> &mdash; this club's auctions, newest first. The response names the <code>current</code> and <code>latest</code> slugs.</li>
-        <li><code>GET /api/v1/clubs/{{ club.url_key }}/auctions/&lt;auction&gt;/</code> &mdash; dates, rules, fees, pickup locations and which lot fields the auction uses.</li>
+        <li><code>GET https://{{ site_domain }}/api/v1/clubs/{{ club.url_key }}/auctions/</code> &mdash; this club's auctions, newest first. The response names the <code>current</code> and <code>latest</code> slugs.</li>
+        <li><code>GET https://{{ site_domain }}/api/v1/clubs/{{ club.url_key }}/auctions/&lt;auction&gt;/</code> &mdash; dates, rules, fees, pickup locations and which lot fields the auction uses.</li>
         {% endif %}
         {% if api_key.can_read_public_lots %}
-        <li><code>GET /api/v1/clubs/{{ club.url_key }}/auctions/&lt;auction&gt;/lots/</code> &mdash; <code>?limit=</code> (default {{ lot_page_size }}, max {{ max_lot_page_size }}) and <code>?offset=</code>.</li>
-        <li><code>GET /api/v1/clubs/{{ club.url_key }}/auctions/&lt;auction&gt;/lots/&lt;lot number&gt;/</code></li>
+        <li><code>GET https://{{ site_domain }}/api/v1/clubs/{{ club.url_key }}/auctions/&lt;auction&gt;/lots/</code> &mdash; <code>?limit=</code> (default {{ lot_page_size }}, max {{ max_lot_page_size }}) and <code>?offset=</code>.</li>
+        <li><code>GET https://{{ site_domain }}/api/v1/clubs/{{ club.url_key }}/auctions/&lt;auction&gt;/lots/&lt;lot number&gt;/</code></li>
         <li><code>?filter=</code> is one search box: lot name, description, custom text field, custom dropdown, custom random field, scientific name, common name, category. A number on its own is a lot number. It never looks at a buyer or seller.</li>
         <li>Or filter one column at a time: <code>?lot_name=</code>, <code>?description=</code>, <code>?custom_field_1=</code>, <code>?custom_dropdown=</code> and <code>?custom_random=</code> (the whole value), <code>?lot_number=</code>, <code>?category=</code> or <code>?category_id=</code>, <code>?species_id=</code>, <code>?sold=</code>, <code>?donation=</code>, <code>?i_bred_this_fish=</code>, <code>?custom_checkbox=</code>. <code>count</code> is the filtered total.</li>
         <li><code>?seller=</code> and <code>?winner=</code> take a name, bidder number or email{% if api_key.can_read_private_lots %}.{% else %} &mdash; they need <em>Read private lot info</em>, and say so rather than matching nothing.{% endif %}</li>
