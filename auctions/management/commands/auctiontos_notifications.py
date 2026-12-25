@@ -81,9 +81,11 @@ class Command(BaseCommand):
         # Fixes: https://github.com/iragm/fishauctions/issues/100
         # there are currently two confirmation emails sent.  A field for an additional one (second_confirm_email_sent) exists, but isn't used.
         # we will only send these when people join through the website, not when you manually add them to the auction
-        base_qs = AuctionTOS.objects.filter(manually_added=False, user__isnull=False).exclude(
-            pickup_location__pickup_by_mail=True
-        )
+        # Auction.delete() is a soft delete that leaves its AuctionTOS rows: nobody is welcomed to, or
+        # reminded about, a deleted auction.
+        base_qs = AuctionTOS.objects.filter(
+            manually_added=False, user__isnull=False, auction__is_deleted=False
+        ).exclude(pickup_location__pickup_by_mail=True)
         welcome_email_qs = base_qs.filter(confirm_email_sent=False)
         # there's an additional filter to make sure the tos is 24 hours old here -- this is to give a better chance of the user's location being set
         online_auction_welcome = welcome_email_qs.filter(
@@ -164,7 +166,7 @@ class Command(BaseCommand):
                 send_tos_notification("auction_print_reminder", tos)
         # For in-person auctions, include manually added users who have added lots themselves
         in_person_auction_print_reminder = (
-            AuctionTOS.objects.filter(user__isnull=False)
+            AuctionTOS.objects.filter(user__isnull=False, auction__is_deleted=False)
             .exclude(pickup_location__pickup_by_mail=True)
             .filter(
                 print_reminder_email_sent=False,

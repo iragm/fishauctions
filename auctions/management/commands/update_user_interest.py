@@ -18,10 +18,16 @@ class Command(BaseCommand):
         self.stdout.write("Creating userdata")
         users = User.objects.all()
         for user in users:
+            # Only rows with a category to credit: most page views aren't of a lot, and a lot may have no
+            # category. Either one crashed the run after this user's interests were already deleted.
             allBids = (
-                Bid.objects.exclude(is_deleted=True).select_related("lot_number__species_category").filter(user=user)
+                Bid.objects.exclude(is_deleted=True)
+                .filter(user=user, lot_number__species_category__isnull=False)
+                .select_related("lot_number__species_category")
             )
-            pageViews = PageView.objects.select_related("lot_number__species_category").filter(user=user)
+            pageViews = PageView.objects.filter(user=user, lot_number__species_category__isnull=False).select_related(
+                "lot_number__species_category"
+            )
             # remove all user interests
             UserInterestCategory.objects.filter(user=user).delete()
             # regenerate them

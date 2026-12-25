@@ -472,7 +472,7 @@ class FooterForm(forms.Form):
     )
     FIELDS = ("footer_text", "footer_calendar", "footer_facebook", "footer_discord", "footer_instagram")
 
-    def __init__(self, data=None, *args, site=None, **kwargs):
+    def __init__(self, data=None, *args, site=None, can_manage=True, **kwargs):
         from django.urls import reverse
         from django.utils.html import format_html
 
@@ -491,7 +491,12 @@ class FooterForm(forms.Form):
                 continue
             field.disabled = True
             self.initial[name] = False
-            field.help_text = format_html('Not set yet: add it in <a href="{}">club setup</a>.', setup)
+            # Club setup is for the club's own editors; a website-only editor gets the words without the link.
+            field.help_text = (
+                format_html('Not set yet: add it in <a href="{}">club setup</a>.', setup)
+                if can_manage
+                else "Not set yet: add it in club setup."
+            )
 
     def save(self):
         site = self.site

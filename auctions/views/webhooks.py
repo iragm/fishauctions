@@ -232,10 +232,11 @@ class PayPalWebhookView(PayPalAPIMixin, View):
                 logger.info("Capture webhook resolved order_id=%s reference_id=%s", order_id, reference_id)
 
                 invoice = Invoice.objects.filter(pk=reference_id).first()
-                if invoice:
+                # Only an auction has a checkout screen to tell; a club's dues invoice has no auction.
+                if invoice and invoice.auction_id:
                     channel_layer = channels.layers.get_channel_layer()
                     async_to_sync(channel_layer.group_send)(
-                        f"auctions_{invoice.auction.pk}",
+                        f"auctions_{invoice.auction_id}",
                         {"type": "capture_complete", "pk": invoice.pk},
                     )
             except Exception:
@@ -249,13 +250,14 @@ class PayPalWebhookView(PayPalAPIMixin, View):
                 reference_id = purchase_unit.get("reference_id")
                 logger.info("PayPal webhook CHECKOUT.ORDER.APPROVED reference_id=%s", reference_id)
                 invoice = Invoice.objects.filter(pk=reference_id).first()
-                if invoice:
+                # A club's dues invoice has no auction: invoice.auction.pk was a 500, which PayPal retries.
+                if invoice and invoice.auction_id:
                     channel_layer = channels.layers.get_channel_layer()
                     async_to_sync(channel_layer.group_send)(
-                        f"auctions_{invoice.auction.pk}",
+                        f"auctions_{invoice.auction_id}",
                         {"type": "invoice_approved", "pk": invoice.pk},
                     )
-            except ValueError:
+            except (ValueError, IndexError):
                 logger.exception("Failed to extract reference_id for CHECKOUT.ORDER.APPROVED: %s", resource)
             return JsonResponse({"status": "ok"})
 
@@ -907,7 +909,7 @@ class SquareWebhookView(SquareAPIMixin, View):
                                 "amount": -abs(refund_amount),  # Ensure negative for refund
                                 "currency": payment_record.currency,
                                 "payment_method": "Square Refund",
-                                "memo": refund.get("reason", "")[:500],
+                                "memo": (refund.get("reason") or "")[:500],
                             },
                         )
 
@@ -995,7 +997,8 @@ class QuickCheckoutHTMX(AuctionViewMixin, PayPalAPIMixin, SquareAPIMixin, Templa
                 invoice = context["tos"].invoice
                 context["invoice"] = invoice
                 _ensure_invoice_renewal_state(invoice)
-            if invoice:
+            # The app hides both QR codes (Tap to Pay replaces them), so don't make the orders behind them.
+            if invoice and not getattr(self.request, "is_mobile_app", False):
                 # The PayPal QR relies on webhooks to update this screen; own-credential clubs have none.
                 if (
                     invoice.show_paypal_button

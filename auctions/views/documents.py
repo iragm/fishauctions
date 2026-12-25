@@ -17,6 +17,7 @@ from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth.mixins import LoginRequiredMixin
 from django.contrib.auth.views import redirect_to_login
+from django.db.models import Count
 from django.http import FileResponse, Http404, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
@@ -281,7 +282,9 @@ class DocumentAnswerView(LibraryMixin, View):
     """The written answer above a search, loaded by htmx after the page so the page never waits on it."""
 
     def get(self, request, *args, **kwargs):
-        query = request.GET.get("q", "").strip()[:300]
+        # ``query`` too, as LibrarySearchView reads it: the list page's search box sends that name, and
+        # the page hands its own query string on here.
+        query = (request.GET.get("q") or request.GET.get("query") or "").strip()[:300]
         documents, _chosen = _filtered(request, visible_documents(request.user))
         # The page above already counted this search.
         hits, _total = (
@@ -495,7 +498,9 @@ class DocumentBatchView(LibraryMixin, View):
             "page_count": pages.count(),
             "pages_read": pages.filter(read=True).count(),
             "pages_settled": batch.stitched_through,
-            "documents": batch.documents.filter(removed=False).order_by("pk"),
+            # Counted here: the page polls itself every few seconds while it works, and counting in the
+            # template was two queries per article each time.
+            "documents": batch.documents.filter(removed=False).annotate(page_total=Count("pages")).order_by("pk"),
             "form": form or (BatchPagesForm(user=request.user, batch=batch) if manager else None),
             "max_request_bytes": MAX_REQUEST_BYTES,
         }
@@ -594,7 +599,9 @@ class DocumentPicturesView(View):
         user = pictures.signer_of(pk, token)
         if user is None or not can_use_library(user):
             raise Http404
-        document = Document.objects.filter(pk=pk, removed=False).select_related("owner", "club").first()
+        # Visible as well as manageable, as _managed_or_404 asks: a club editor's link stops working
+        # once the uploader makes the document "only me".
+        document = visible_documents(user).filter(pk=pk).select_related("owner", "club").first()
         if document is None or not can_manage(user, document):
             raise Http404
         return document

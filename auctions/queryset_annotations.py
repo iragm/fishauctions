@@ -63,9 +63,13 @@ def nearby_auctions(
         )
         .exclude(auction__promote_this_auction=False)
         .exclude(auction__isnull=True)
+        # The loop below reads location.auction: one query, not one per location.
+        .select_related("auction")
     )
-    if user:
-        if user.is_authenticated and not include_already_joined:
+    # Only a signed-in user has joins or ignores; AnonymousUser in a lookup raises TypeError, which
+    # hid every nearby auction from signed-out visitors.
+    if user and user.is_authenticated:
+        if not include_already_joined:
             locations = locations.exclude(auction__auctiontos__user=user)
         locations = locations.exclude(auction__auctionignore__user=user)
     for location in locations:
@@ -131,7 +135,9 @@ def add_tos_info(qs):
         lots_submitted=Count("auctiontos_seller", distinct=True),
         other_auctions=Coalesce(
             Subquery(
+                # A blank email isn't a person: matched, every blank row on the site counted as theirs.
                 AuctionTOS.objects.filter(email=OuterRef("email"))
+                .exclude(email="")
                 .exclude(id=OuterRef("id"))
                 .values("email")
                 .annotate(count=Count("*"))
@@ -155,8 +161,10 @@ def add_tos_info(qs):
         account_age_days=ExpressionWrapper(F("account_age_ms") / 86400000000, output_field=IntegerField()),
         other_user_bans_actual=Coalesce(
             Subquery(
+                # Grouped by the banned user, so it is one row: grouped by pk, anyone banned by two
+                # people returned two and the whole users search 500ed ("Subquery returns more than 1 row").
                 UserBan.objects.filter(banned_user=OuterRef("user"))
-                .values("pk")
+                .values("banned_user")
                 .annotate(count=Count("*"))
                 .values("count"),
                 output_field=IntegerField(),

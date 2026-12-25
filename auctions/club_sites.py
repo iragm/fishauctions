@@ -719,7 +719,8 @@ def save_page(site, user, *, page=None, title: str, path: str, body: str, **flag
     from .models import SitePage, SitePageRedirect, SitePageRevision
 
     page = page or SitePage(site=site)
-    old_path = page.path if page.pk else None
+    # As stored, not as the instance says: a ModelForm's is_valid() has already written the new path onto it.
+    old_path = SitePage.all_objects.filter(pk=page.pk).values_list("path", flat=True).first() if page.pk else None
     page.title = title
     page.path = path
     page.body = clean_body(body)
@@ -870,7 +871,9 @@ def save_post(site, *, post=None, title: str, body: str, published_on, slug: str
     from .models import SitePost, SitePostRedirect
 
     post = post or SitePost(site=site)
-    old_path = post_url(post).strip("/") if post.pk else None
+    # As stored, not as the instance says: a ModelForm's is_valid() has already written the new date onto it.
+    stored = SitePost.objects.filter(pk=post.pk).first() if post.pk else None
+    old_path = post_url(stored).strip("/") if stored else None
     post.title = title
     post.body = clean_body(body)
     post.published_on = published_on

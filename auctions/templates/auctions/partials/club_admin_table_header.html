@@ -29,7 +29,7 @@
 {% endif %}
 
 {% if can_export %}
-<div class="collapse mb-3" id="csvImportMembers">
+<div class="collapse mb-3{% if request.GET.import %} show{% endif %}" id="csvImportMembers">
   <div class="card card-body">
     <h5>Import members from CSV</h5>
     <small>Columns: <strong>Email</strong> (required), First Name, Last Name, Phone, Address, Memo, Discord ID, Contact Status, Membership Last Paid, Membership Expiration Date, Date Joined</small>

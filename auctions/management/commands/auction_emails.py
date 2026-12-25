@@ -1,10 +1,10 @@
-"""The nightly email about auctions worth knowing about, and the Discord post beside it.
+"""The welcome, invoices-ready and thank-you messages to each auction's creator, and the Discord posts.
 
-One command, run from the beat schedule, that works out which auctions to tell which users about
-and sends one message each. The Discord half posts the same news into a club's channel and creates
-a scheduled event for it.
+One command, run from the beat schedule every four minutes, that sends each creator whichever of
+their auction's three messages is due. The Discord half posts promoted auctions into a club's
+channel and creates a scheduled event for them.
 
-It is a *per-user* job that iterates rows, so it follows the rule the rest of the task layer does:
+It is a *per-auction* job that iterates rows, so it follows the rule the rest of the task layer does:
 one bad row must not stop the rest. Anything added here belongs inside that isolation, not around
 it.
 """

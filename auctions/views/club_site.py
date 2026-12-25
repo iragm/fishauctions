@@ -21,7 +21,7 @@ from django.contrib.auth.mixins import LoginRequiredMixin
 from django.contrib.auth.views import redirect_to_login
 from django.core.exceptions import PermissionDenied
 from django.db import transaction
-from django.db.models import Q
+from django.db.models import Count, Q
 from django.http import (
     Http404,
     HttpResponse,
@@ -695,15 +695,13 @@ class ClubSiteView(_SiteEditorMixin, View):
             can_manage=can_manage,
             board_page=board,
             page_count=self.site.pages.count(),
-            post_count=self.site.posts.count(),
-            form_count=self.site.forms.count(),
-            sponsor_count=len(club_sites.sponsors(self.club)),
             missing=club_sites.missing_pages(self.site),
             site_url=site_url + "/",
             site_address=f"{self.site.subdomain}.{club_sites.site_domain()}",
             own_domain=club_sites.primary_host(self.site),
             imported=imported,
-            may_see_visits=can_manage,
+            # The numbers are on the club's stats page, which asks for permission_view too.
+            may_see_visits=can_manage and check_club_permission(request.user, self.club, "permission_view"),
         )
         return render(request, "auctions/club_site/settings.html", context)
 
@@ -771,6 +769,8 @@ class ClubSiteSponsorsView(_SiteEditorMixin, View):
         context = self._context(
             sponsors=club_sites.sponsors(self.club),
             may_add_sponsors=may_add_sponsors(request.user, self.club),
+            # Donation tracking's settings are for the club's own editors.
+            can_manage=club_sites.can_manage(request.user, self.club),
         )
         return render(request, "auctions/club_site/sponsors.html", context)
 
@@ -867,7 +867,10 @@ class ClubSitePageHistoryView(_SiteEditorMixin, View):
 
     def post(self, request, slug, pk):
         page = get_object_or_404(SitePage, site=self.site, pk=pk)
-        revision = get_object_or_404(SitePageRevision, page=page, pk=request.POST.get("revision") or 0)
+        pk = request.POST.get("revision") or ""
+        if not pk.isdecimal():
+            raise Http404
+        revision = get_object_or_404(SitePageRevision, page=page, pk=int(pk))
         club_sites.restore_revision(revision, request.user)
         messages.success(request, f"Restored {page.title}.")
         return redirect("club_site_page_history", slug=self.club.slug, pk=page.pk)
@@ -1033,7 +1036,7 @@ class ClubSiteDialogView(_SiteEditorMixin, View):
         if what == "officer":
             return SiteOfficerForm(data, files, instance=item or SiteOfficer(site=self.site), site=self.site)
         if what == "footer":
-            return FooterForm(data, site=self.site)
+            return FooterForm(data, site=self.site, can_manage=club_sites.can_manage(self.request.user, self.club))
         form = SitePageForm(data, instance=item or SitePage(site=self.site), site=self.site)
         if what == "newpage":
             # A new page starts with a title and an address; everything else is on the page itself.
@@ -1136,7 +1139,8 @@ class ClubSiteDialogView(_SiteEditorMixin, View):
                 menu_order=club_sites.next_menu_position(self.site),
             )
             return f"{club_sites.page_url(page.path)}?edit=1"
-        old_path = item.path
+        # As stored: the form's is_valid() has already written the new address onto ``item``.
+        old_path = SitePage.objects.filter(pk=item.pk).values_list("path", flat=True).first()
         page = club_sites.save_page(
             self.site,
             request.user,
@@ -1210,6 +1214,8 @@ class ClubSiteFormView(_SiteEditorMixin, View):
             preview=preview,
             honeypot=site_forms.HONEYPOT,
             warnings=site_forms.warnings(item) if item else [],
+            # Answers, and the club settings a warning links to, are for the club's own editors.
+            can_manage=club_sites.can_manage(request.user, self.club),
         )
         return render(request, "auctions/club_site/form_form.html", context)
 
@@ -1263,7 +1269,10 @@ class ClubSiteFormAnswersView(_SiteEditorMixin, View):
     def post(self, request, slug, pk):
         site_form = get_object_or_404(SiteForm, site=self.site, pk=pk)
         if request.POST.get("action") == "delete":
-            get_object_or_404(SiteFormSubmission, form=site_form, pk=request.POST.get("answer") or 0).delete()
+            pk = request.POST.get("answer") or ""
+            if not pk.isdecimal():
+                raise Http404
+            get_object_or_404(SiteFormSubmission, form=site_form, pk=int(pk)).delete()
             messages.success(request, "Deleted.")
         return redirect("club_site_form_answers", slug=self.club.slug, pk=site_form.pk)
 
@@ -1485,12 +1494,14 @@ class ClubSiteFormsView(_SiteEditorMixin, View):
 
     def get(self, request, slug):
         rows = []
-        for site_form in self.site.forms.prefetch_related("pages"):
+        # One query for the forms, their club (each warning reads it) and their answer counts, one for the pages.
+        found = self.site.forms.select_related("site__club").prefetch_related("pages")
+        for site_form in found.annotate(answer_count=Count("submissions")):
             rows.append(
                 {
                     "form": site_form,
                     "pages": [(page.title, club_sites.page_url(page.path)) for page in site_form.pages.all()],
-                    "answers": site_form.submissions.count(),
+                    "answers": site_form.answer_count,
                     "warnings": site_forms.warnings(site_form),
                 }
             )

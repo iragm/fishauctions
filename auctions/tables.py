@@ -373,11 +373,15 @@ class LotHTMxTable(tables.Table):
     def __init__(self, *args, **kwargs):
         self.auction = kwargs.pop("auction")
         if self.auction and self.auction.use_seller_dash_lot_numbering:
-            self.base_columns["lot_number"] = tables.Column(
-                accessor="lot_number_display",
-                verbose_name="Lot number",
-                orderable=False,
-            )
+            # extra_columns, not self.base_columns[...] =: base_columns is the class's own dict, so that
+            # assignment swapped the column for every later table in the process, every auction's.
+            kwargs["extra_columns"] = [
+                *(kwargs.get("extra_columns") or []),
+                (
+                    "lot_number",
+                    tables.Column(accessor="lot_number_display", verbose_name="Lot number", orderable=False),
+                ),
+            ]
         super().__init__(*args, **kwargs)
 
 
@@ -520,7 +524,7 @@ class LotHTMxTableForUsers(tables.Table):
             return mark_safe('<span class="badge bg-danger">Removed</span>')
         if record.deactivated:
             return mark_safe('<span class="badge bg-secondary">Deactivated</span>')
-        if record.winner or record.auctiontos_winner:
+        if record.winner_id or record.auctiontos_winner_id:  # ids, not two fetches a row
             return mark_safe('<span class="badge bg-success text-dark">Sold</span>')
         if record.high_bidder:
             return mark_safe('<span class="badge bg-info text-dark">Bids</span>')

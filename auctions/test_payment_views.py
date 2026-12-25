@@ -218,6 +218,11 @@ class PayPalCallbackViewTests(StandardTestCase):
         mock_get.assert_not_called()
         self.assertFalse(PayPalSeller.objects.exists())
 
+    def test_a_merchant_id_that_is_a_path_reaches_no_paypal_endpoint(self):
+        response, mock_get = self._callback(merchant_id="../../../v1/some/other/resource")
+        mock_get.assert_not_called()
+        self.assertFalse(PayPalSeller.objects.exists())
+
     def test_tracking_id_of_another_user_is_refused(self):
         response, mock_get = self._callback(tracking_id=self.userB.userdata.unsubscribe_link)
         mock_get.assert_not_called()

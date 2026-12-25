@@ -103,7 +103,7 @@ class MyLotReportView(LoginRequiredMixin, View):
                 status = "Removed"
             elif lot.deactivated:
                 status = "Deactivated"
-            elif lot.winner or lot.auctiontos_winner:
+            elif lot.winner_id or lot.auctiontos_winner_id:  # ids: the objects were two queries a row
                 status = "Sold"
             bap_pts = hap_pts = cap_pts = points_reason = points_club = ""
             try:
@@ -576,7 +576,7 @@ class MarketingList(LoginRequiredMixin, View):
         response = HttpResponse(content_type="text/csv")
         response["Content-Disposition"] = "attachment; filename=all_auction_contacts.csv"
         writer = safe_csv_writer(response)
-        found = []
+        found = set()
         writer.writerow(["Name", "Email", "Phone"])
         auctions = Auction.objects.filter(
             Q(created_by=request.user) | Q(auctiontos__is_admin=True, auctiontos__user=request.user)
@@ -585,7 +585,7 @@ class MarketingList(LoginRequiredMixin, View):
         for user in users:
             if user.email not in found:
                 writer.writerow([user.name, user.email, user.phone_as_string])
-                found.append(user.email)
+                found.add(user.email)
         for auction in auctions:
             auction.create_history(
                 applies_to="USERS",
@@ -910,6 +910,8 @@ class AuctionChats(AuctionViewMixin, LoginRequiredMixin, ListView):
                 changed_price=False,
             )
             .annotate(auctiontos_pk=Subquery(auctiontos_subquery, output_field=IntegerField(), null=True))
+            # Every row prints the user and the lot's name and link.
+            .select_related("user", "lot__auction")
             .order_by("-timestamp")
         )
         return qs

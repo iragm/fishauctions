@@ -987,9 +987,31 @@ def _member_search_items(user, q):
     return items
 
 
+def _people_auction_ids(user):
+    """Auctions whose people list this user may open: what ``Auction.permission_check`` allows, so the
+    creator, an admin bidder, or someone who runs the auction's club. Narrower than
+    :func:`_admin_auction_ids`, which also counts clubs where they may only view the member list.
+    """
+    if not getattr(user, "is_authenticated", False):
+        return set()
+    ids = set(
+        Auction.objects.filter(
+            Q(created_by=user) | Q(auctiontos__user=user, auctiontos__is_admin=True),
+            is_deleted=False,
+        ).values_list("id", flat=True)
+    )
+    runs = ClubMember.objects.filter(user=user, is_deleted=False).filter(
+        Q(permission_admin=True) | Q(permission_manage_auctions=True)
+    )
+    ids.update(
+        Auction.objects.filter(club_id__in=runs.values("club_id"), is_deleted=False).values_list("id", flat=True)
+    )
+    return ids
+
+
 def _auctiontos_search_items(user, q):
     """Auction participants the user administers, excluding those shown as club members above."""
-    auction_ids = _admin_auction_ids(user)
+    auction_ids = _people_auction_ids(user)
     if not auction_ids:
         return []
     tos_qs = AuctionTOS.objects.filter(auction_id__in=auction_ids, clubmember__isnull=True)

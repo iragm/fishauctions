@@ -556,7 +556,12 @@ class CreateAuctionTests(SkillTestCase):
         super().setUp()
         userdata = self.user.userdata
         userdata.can_create_club_auctions = True
+        # AuctionCreateView's contact gate, which create_auction asks too.
+        userdata.address = "1 Main St"
+        userdata.phone_number = "555-0100"
         userdata.save()
+        self.user.first_name, self.user.last_name = "Pat", "Organizer"
+        self.user.save(update_fields=["first_name", "last_name"])
         self.when = (timezone.now() + datetime.timedelta(days=200)).strftime("%Y-%m-%dT%H:%M")
 
     def test_copying_carries_the_fees_and_leaves_the_dates_alone(self):
@@ -604,7 +609,10 @@ class CreateAuctionTests(SkillTestCase):
     def test_somebody_with_nothing_to_copy_is_sent_to_the_page(self):
         userdata = self.user_with_no_lots.userdata
         userdata.can_create_club_auctions = True
+        userdata.address, userdata.phone_number = "2 Main St", "555-0101"
         userdata.save()
+        self.user_with_no_lots.first_name, self.user_with_no_lots.last_name = "Sam", "Newcomer"
+        self.user_with_no_lots.save(update_fields=["first_name", "last_name"])
         result = self._run(
             "create_auction", {"title": "My First", "date_start": self.when}, user=self.user_with_no_lots
         )
@@ -985,7 +993,12 @@ class CopyingAnAuctionTests(SkillTestCase):
         super().setUp()
         userdata = self.user.userdata
         userdata.can_create_club_auctions = True
+        # AuctionCreateView's contact gate, which create_auction asks too.
+        userdata.address = "1 Main St"
+        userdata.phone_number = "555-0100"
         userdata.save()
+        self.user.first_name, self.user.last_name = "Pat", "Organizer"
+        self.user.save(update_fields=["first_name", "last_name"])
         self.when = (timezone.now() + datetime.timedelta(days=300)).strftime("%Y-%m-%dT%H:%M")
         self.in_person_auction.copy_users_when_copying_this_auction = True
         self.in_person_auction.save()

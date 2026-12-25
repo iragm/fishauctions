@@ -82,6 +82,7 @@ from .base import (
     check_club_permission,
     close_modal_response,
     safe_next_url,
+    user_can_add_edit_people,
 )
 
 
@@ -308,20 +309,24 @@ class AuctionTOSAdmin(LoginRequiredMixin, TemplateView, FormMixin, AuctionViewMi
 
     def dispatch(self, request, *args, **kwargs):
         # An int when updating, the auction slug when creating.
-        pk = kwargs.pop("pk")
+        pk = str(kwargs.pop("pk"))
         self.is_edit_form = True
-        try:
-            self.auctiontos = AuctionTOS.objects.get(pk=pk)
-        except Exception:
-            self.auctiontos = None
+        self.auctiontos = AuctionTOS.objects.filter(pk=pk).select_related("auction").first() if pk.isdigit() else None
+        # An all-digit auction slug ("2026") also reads as a participant id: when that participant is
+        # one this user couldn't open anyway, the slug is what they meant.
+        tos_auction = self.auctiontos.auction if self.auctiontos else None
+        if not tos_auction or not (
+            tos_auction.permission_check(request.user) or user_can_add_edit_people(request.user, tos_auction)
+        ):
+            by_slug = Auction.objects.filter(slug=pk, is_deleted=False).first()
+            if by_slug:
+                self.auctiontos = None
+                self.auction = by_slug
+                self.is_edit_form = False
         if self.auctiontos:
             self.auction = self.auctiontos.auction
-        else:
-            try:
-                self.auction = Auction.objects.get(slug=pk, is_deleted=False)
-                self.is_edit_form = False
-            except Auction.DoesNotExist:
-                raise Http404
+        elif not self.auction:
+            raise Http404
         _ = self.can_add_edit_people  # raises PermissionDenied if not allowed
         if self.auction.is_club_managed:
             if self.is_edit_form and self.auctiontos and self.auctiontos.clubmember_id:
@@ -660,6 +665,9 @@ class AuctionCreateView(LoginRequiredMixin, FormFrictionMixin, CreateView):
         The contact-info page is where organizers set their club, which ``Auction.club`` is filled from
         (:func:`~auctions.services.finish_new_auction`).
         """
+        if not request.user.is_authenticated:
+            # Before the gates, which would otherwise send a signed-out visitor to support.
+            return self.handle_no_permission()
         auction_creation_allowed = False
         if self.request.user.is_authenticated and self.request.user.userdata.can_create_club_auctions:
             auction_creation_allowed = True
@@ -968,8 +976,9 @@ class AuctionInfo(FormFrictionMixin, FormMixin, DetailView, AuctionViewMixin):
             if not auction.all_location_count:
                 messages.info(
                     self.request,
-                    mark_safe(
-                        "You haven't added any pickup locations to this auction yet. <a href='/locations/new/'>Add one now</a>"
+                    format_html(
+                        "You haven't added any pickup locations to this auction yet. <a href='{}'>Add one now</a>",
+                        reverse("create_auction_pickup_location", kwargs={"slug": auction.slug}),
                     ),
                     extra_tags="safe",
                 )

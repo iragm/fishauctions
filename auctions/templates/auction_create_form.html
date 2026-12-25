@@ -18,7 +18,7 @@ $('#id_date_start').blur(function(event) {
     ];
     if (monthNames[month] !== undefined && !isNaN(year)) {
         if (!$('#id_title').val()) {
-            $('#id_title').val("{{club}} auction " + monthNames[month] + " " + year);
+            $('#id_title').val("{{ club|escapejs }} auction " + monthNames[month] + " " + year);
         }
     }
 });

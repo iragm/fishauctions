@@ -516,8 +516,9 @@ class ClubAnnouncementsView(LoginRequiredMixin, ClubViewMixin, TemplateView):
 
     def dispatch(self, request, *args, **kwargs):
         self.get_club(kwargs.get("slug", ""))
-        # Its own permission: one press reaches Discord, phones and the mailing list.
-        if not self.user_has_club_permission("permission_send_announcements"):
+        # Its own permission: one press reaches Discord, phones and the mailing list. Signed out goes on
+        # to LoginRequiredMixin's sign-in redirect.
+        if request.user.is_authenticated and not self.user_has_club_permission("permission_send_announcements"):
             raise PermissionDenied()
         return super().dispatch(request, *args, **kwargs)
 
@@ -590,7 +591,7 @@ class ClubAnnouncementRetractView(LoginRequiredMixin, ClubViewMixin, View):
 
     def dispatch(self, request, *args, **kwargs):
         self.get_club(kwargs.get("slug", ""))
-        if not self.user_has_club_permission("permission_send_announcements"):
+        if request.user.is_authenticated and not self.user_has_club_permission("permission_send_announcements"):
             raise PermissionDenied()
         return super().dispatch(request, *args, **kwargs)
 

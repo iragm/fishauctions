@@ -8,6 +8,7 @@ CSRF-exempt write endpoint. A credential only narrows its owner's permissions.
 from __future__ import annotations
 
 import datetime
+import hashlib
 import logging
 from dataclasses import dataclass
 from typing import Any
@@ -256,7 +257,10 @@ def _from_oauth(request) -> Credential | Refusal | None:
         return None
     from oauth2_provider.models import get_access_token_model
 
-    token = get_access_token_model().objects.filter(token=raw).select_related("user__userdata").first()
+    # By ``token_checksum``, as the toolkit's own validator looks it up: ``token`` is an unindexed TEXT
+    # column, so matching on it read the whole table on every call.
+    checksum = hashlib.sha256(raw.encode("utf-8")).hexdigest()
+    token = get_access_token_model().objects.filter(token_checksum=checksum).select_related("user__userdata").first()
     # Expiry and scope together; ``read`` is the floor.
     if token is None or not token.is_valid([SCOPE_READ]):
         return None

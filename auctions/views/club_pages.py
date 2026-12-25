@@ -540,7 +540,8 @@ class ClubAdminView(LoginRequiredMixin, ClubViewMixin, HTMxTableView):
         context["can_add_edit"] = self.user_has_club_permission("permission_add_edit")
         context["can_edit_bap"] = self.user_has_club_permission("permission_manage_bap")
         # A brand-new club has no members but its creator: point at the import instead of an empty table.
-        context["show_import_members"] = context["can_add_edit"] and not (
+        # The import is permission_export's (ClubMemberCSVImportView), and so is the form this opens.
+        context["show_import_members"] = context["can_export"] and not (
             ClubMember.objects.filter(club=self.club, is_deleted=False).exclude(user=self.request.user).exists()
         )
         query = (self.request.GET.get("query") or "").strip()
@@ -686,6 +687,9 @@ class ClubCadenceAnswerView(TemplateView):
         if data.get("club") != self.club.pk:
             raise Http404
         self.answerer = User.objects.filter(pk=data.get("user")).first()
+        if self.answerer is None:
+            # The account the email went to is gone; check_club_permission(None, ...) would raise.
+            raise Http404
         self.emailed_auction = Auction.objects.filter(pk=data.get("auction"), club=self.club, is_deleted=False).first()
         return super().dispatch(request, *args, **kwargs)
 

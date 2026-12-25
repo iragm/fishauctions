@@ -86,7 +86,6 @@ from .models import (
     Species,
     SpeciesCommonName,
     SquareSeller,
-    UserBan,
     UserData,
     UserLabelPrefs,
     VolunteerJob,
@@ -1224,7 +1223,7 @@ class AuctionTOSMergeTargetForm(forms.Form):
         target_pk = self.cleaned_data["target"]
         try:
             target = AuctionTOS.objects.get(pk=target_pk, auction=self.auction)
-        except AuctionTOS.DoesNotExist as exc:
+        except (AuctionTOS.DoesNotExist, ValueError) as exc:
             msg = "Select a user from this auction to keep"
             raise forms.ValidationError(msg) from exc
         if target == self.auctiontos:
@@ -3372,7 +3371,7 @@ class CreateLotForm(forms.ModelForm):
                     lastUserAuction = self.user.userdata.last_auction_used
                     if lastUserAuction and lastUserAuction.lot_submission_end_date > timezone.now():
                         self.fields["auction"].initial = lastUserAuction
-                except (AttributeError, Auction.DoesNotExist):
+                except (AttributeError, TypeError, Auction.DoesNotExist):
                     pass
         selected_auction = self.instance.auction or self.auction
         part_of_auction_selected = str(self.data.get("part_of_auction", "")).lower() in {"true", "1", "on"}
@@ -3649,11 +3648,9 @@ class CreateLotForm(forms.ModelForm):
                     )
                 elif auctiontos.needs_pickup_location:
                     self.add_error("auction", "Pick your pickup location on the auction's page before you sell")
-            try:
-                UserBan.objects.get(banned_user=self.user.pk, user=auction.created_by.pk)
+            # Any admin's ban, as LotValidation checks; created_by is None once the creator's account is gone.
+            if auction.user_banned_by_admins(self.user):
                 self.add_error("auction", "You've been banned from selling lots in this auction")
-            except UserBan.DoesNotExist:
-                pass
             # Here, so the seller sees it on the field rather than after the lot is saved.
             if auction.buy_now == "required" and not cleaned_data.get("buy_now_price"):
                 self.add_error("buy_now_price", "Buy now price is required in this auction")
@@ -6290,7 +6287,7 @@ class ClubMemberMergeTargetForm(forms.Form):
         target_pk = self.cleaned_data["target"]
         try:
             target = ClubMember.objects.get(pk=target_pk, club=self.club)
-        except ClubMember.DoesNotExist as exc:
+        except (ClubMember.DoesNotExist, ValueError) as exc:
             msg = "Select a member from this club"
             raise forms.ValidationError(msg) from exc
         if target == self.source:

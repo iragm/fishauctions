@@ -796,13 +796,24 @@ class MobileLotLabelView(APIView):
     throttle_classes = [ScopedRateThrottle]
 
     @staticmethod
-    def _can_access(user, lot):
-        """Seller of the lot, or an admin of its auction, like web SingleLotLabelView."""
+    def _can_access(user, lot, admin_of=None):
+        """Seller of the lot, or an admin of its auction, like web SingleLotLabelView.
+
+        ``admin_of`` is a dict the batch endpoints pass to remember ``permission_check`` per auction: it
+        costs up to two queries, and a print run is hundreds of lots in one auction.
+        """
         tos = lot.auctiontos_seller
         if tos:
             if lot.is_owned_by(user):
                 return True
-            return bool(tos.auction and tos.auction.permission_check(user))
+            auction = tos.auction
+            if auction is None:
+                return False
+            if admin_of is None:
+                return bool(auction.permission_check(user))
+            if auction.pk not in admin_of:
+                admin_of[auction.pk] = bool(auction.permission_check(user))
+            return admin_of[auction.pk]
         return bool(lot.user_id and lot.user_id == user.pk)
 
     def get(self, request, pk):
@@ -893,11 +904,12 @@ class MobileLotLabelBatchView(APIView):
         )
         by_pk = {lot.pk: lot for lot in by_pk}
         wanted, skipped = [], []
+        admin_of = {}
         for pk in pks:
             lot = by_pk.get(pk)
             if lot is None:
                 skipped.append({"lot": pk, "detail": "Lot not found."})
-            elif not MobileLotLabelView._can_access(request.user, lot):
+            elif not MobileLotLabelView._can_access(request.user, lot, admin_of):
                 skipped.append({"lot": pk, "detail": "You do not have permission to print this lot's label."})
             elif not lot.label_can_be_printed:
                 skipped.append({"lot": pk, "detail": Lot.LABEL_NOT_SOLD_REASON})
@@ -948,7 +960,8 @@ class MobileLabelsPrintedView(APIView):
             "auctiontos_seller", "auctiontos_seller__auction"
         )
         # Skipped, not refused: same per-lot rule as GET labels/<pk>/.
-        allowed = {lot.pk: lot for lot in lots if MobileLotLabelView._can_access(request.user, lot)}
+        admin_of = {}
+        allowed = {lot.pk: lot for lot in lots if MobileLotLabelView._can_access(request.user, lot, admin_of)}
         marked = [allowed[pk] for pk in printed_pks if pk in allowed]
         Lot.mark_labels_printed(marked, request.user)
         failed = []
