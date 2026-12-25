@@ -103,7 +103,7 @@ class MyLotReportView(LoginRequiredMixin, View):
                 status = "Removed"
             elif lot.deactivated:
                 status = "Deactivated"
-            elif lot.winner or lot.auctiontos_winner:
+            elif lot.winner_id or lot.auctiontos_winner_id:  # ids: the objects were two queries a row
                 status = "Sold"
             bap_pts = hap_pts = cap_pts = points_reason = points_club = ""
             try:
@@ -379,7 +379,8 @@ class AuctionReportView(LoginRequiredMixin, AuctionViewMixin, View):
 class AddAuctionUsersToClub(LoginRequiredMixin, AuctionViewMixin, View):
     """Add every auction participant with an email to the auction's club.
 
-    Only creates new ClubMember records; never updates existing ones.
+    Creates new ClubMember records, or reactivates a deactivated one for the same person; never edits an
+    active member.
     """
 
     def post(self, request, *args, **kwargs):
@@ -406,20 +407,34 @@ class AddAuctionUsersToClub(LoginRequiredMixin, AuctionViewMixin, View):
         )
         added = []
         skipped_count = 0
-        # Who is already a member, in two queries; emails matched case-insensitively.
+        removed_seen = set()
+        # Who is already a member, in one query; emails matched case-insensitively. A deactivated member
+        # (removed, or left) isn't counted as in the club, and isn't brought back by one bulk click: a
+        # removal was deliberate. The single-person add can still bring someone back.
         members_by_email = {}
         members_by_user = {}
-        for member_email, member_user_id in ClubMember.objects.filter(club=club).values_list("email", "user_id"):
-            if member_email:
-                members_by_email[member_email.lower()] = True
-            if member_user_id:
-                members_by_user[member_user_id] = True
+        removed_by_email = {}
+        removed_by_user = {}
+        for member in ClubMember.objects.filter(club=club).only("pk", "email", "user_id", "is_deleted"):
+            by_email, by_user = (
+                (removed_by_email, removed_by_user) if member.is_deleted else (members_by_email, members_by_user)
+            )
+            if member.email:
+                by_email.setdefault(member.email.lower(), member)
+            if member.user_id:
+                by_user.setdefault(member.user_id, member)
         for tos in tos_qs:
             existing = bool(tos.email and members_by_email.get(tos.email.lower()))
             if not existing and tos.user_id:
                 existing = bool(members_by_user.get(tos.user_id))
             if existing:
                 skipped_count += 1
+                continue
+            removed = (tos.email and removed_by_email.get(tos.email.lower())) or (
+                tos.user_id and removed_by_user.get(tos.user_id)
+            )
+            if removed:
+                removed_seen.add(removed.pk)  # once, however many rows they have
                 continue
             member = ClubMember.objects.create(
                 club=club,
@@ -440,12 +455,15 @@ class AddAuctionUsersToClub(LoginRequiredMixin, AuctionViewMixin, View):
                 members_by_user[tos.user_id] = True
             added.append(member)
         added_count = len(added)
+        removed_count = len(removed_seen)
+        removed_note = f"  {removed_count} no longer in the club left out." if removed_count else ""
 
         if added_count:
             messages.success(
                 request,
                 f"Added {added_count} user{'s' if added_count != 1 else ''} to {club.name}."
-                + (f"  {skipped_count} already in club." if skipped_count else ""),
+                + (f"  {skipped_count} already in club." if skipped_count else "")
+                + removed_note,
             )
             auction.create_history(
                 applies_to="USERS",
@@ -460,13 +478,23 @@ class AddAuctionUsersToClub(LoginRequiredMixin, AuctionViewMixin, View):
                 members=added,
             )
         else:
-            messages.info(
-                request,
-                f"No new users to add — all {skipped_count} participant{'s' if skipped_count != 1 else ''} with an email are already in {club.name}."
-                if skipped_count
-                else "No participants with email addresses found.",
-            )
+            if skipped_count or removed_count:
+                summary = f"No new users to add: {skipped_count} already in {club.name}.{removed_note}"
+            else:
+                summary = "No participants with email addresses found."
+            messages.info(request, summary)
         return redirect(reverse("auction_tos_list", kwargs={"slug": auction.slug}))
+
+
+def left_the_club_themselves(club, member_ids=None):
+    """Deactivated members of ``club`` who pressed Leave club (``services.leave_club`` writes that
+    history), as opposed to ones an organizer removed. The single-person add won't bring them back."""
+    left = ClubMember.objects.filter(
+        club=club, is_deleted=True, history__club=club, history__action__endswith=" left the club"
+    )
+    if member_ids is not None:
+        left = left.filter(pk__in=member_ids)
+    return set(left.order_by().values_list("pk", flat=True).distinct())
 
 
 class AddSingleAuctionTOSToClub(LoginRequiredMixin, View):
@@ -491,8 +519,30 @@ class AddSingleAuctionTOSToClub(LoginRequiredMixin, View):
             existing = ClubMember.objects.filter(club=club, email__iexact=tos.email, is_deleted=False).first()
         if not existing and tos.user:
             existing = ClubMember.objects.filter(club=club, user=tos.user, is_deleted=False).first()
-
+        removed = None
         if not existing:
+            # A deactivated member for the same person comes back instead of being duplicated.
+            match = Q(email__iexact=tos.email) if tos.email else Q(pk__in=[])
+            if tos.user_id:
+                match |= Q(user_id=tos.user_id)
+            removed = ClubMember.objects.filter(match, club=club, is_deleted=True).first()
+        if removed and removed.pk in left_the_club_themselves(club, [removed.pk]):
+            messages.info(request, f"{tos.name} left {club.name}.")
+        elif removed:
+            removed.is_deleted = False
+            removed.save(update_fields=["is_deleted"])
+            messages.success(request, f"Added {tos.name} back to {club.name}.")
+            auction.create_history(
+                applies_to="USERS", action=f"Reactivated {tos.name} in club '{club.name}'.", user=request.user
+            )
+            ClubHistory.objects.create(
+                club=club,
+                user=request.user,
+                action=f"Reactivated member {removed} from auction '{auction}'",
+                applies_to="MEMBERS",
+                member=removed,
+            )
+        elif not existing:
             member = ClubMember.objects.create(
                 club=club,
                 user=tos.user,
@@ -576,7 +626,7 @@ class MarketingList(LoginRequiredMixin, View):
         response = HttpResponse(content_type="text/csv")
         response["Content-Disposition"] = "attachment; filename=all_auction_contacts.csv"
         writer = safe_csv_writer(response)
-        found = []
+        found = set()
         writer.writerow(["Name", "Email", "Phone"])
         auctions = Auction.objects.filter(
             Q(created_by=request.user) | Q(auctiontos__is_admin=True, auctiontos__user=request.user)
@@ -585,7 +635,7 @@ class MarketingList(LoginRequiredMixin, View):
         for user in users:
             if user.email not in found:
                 writer.writerow([user.name, user.email, user.phone_as_string])
-                found.append(user.email)
+                found.add(user.email)
         for auction in auctions:
             auction.create_history(
                 applies_to="USERS",
@@ -625,6 +675,15 @@ class AuctionInvoicesPayPalCSV(LoginRequiredMixin, AuctionViewMixin, View):
                 "Memo to Self",
             ]
         )
+        # The creator's currency; their account can be gone (SET_NULL), then the club's PayPal/Square seller's.
+        currency_code = None
+        if self.auction.created_by:
+            currency_code = self.auction.created_by.userdata.currency
+        elif self.auction.club:
+            seller = self.auction.club.effective_paypal_seller or self.auction.club.effective_square_seller
+            if seller and seller.user:
+                currency_code = seller.user.userdata.currency
+        currency_code = currency_code or "USD"
         count = 0
         chunkSize = 150  # attention: this is also set in models.auction.paypal_invoice_chunks
         no_email_count = 0
@@ -641,7 +700,7 @@ class AuctionInvoicesPayPalCSV(LoginRequiredMixin, AuctionViewMixin, View):
                 description = ""
                 shippingAmount = 0
                 discountAmount = 0
-                currencyCode = self.auction.created_by.userdata.currency
+                currencyCode = currency_code
                 noteToCustomer = f"https://{current_site.domain}/invoices/{invoice.pk}/"
                 termsAndConditions = ""
                 memoToSelf = invoice.auctiontos_user.memo
@@ -900,6 +959,7 @@ class AuctionChats(AuctionViewMixin, LoginRequiredMixin, ListView):
 
     model = LotHistory
     template_name = "chats.html"
+    paginate_by = 100
 
     def get_queryset(self):
         # get related auctiontos if the user has joined the auction
@@ -910,6 +970,8 @@ class AuctionChats(AuctionViewMixin, LoginRequiredMixin, ListView):
                 changed_price=False,
             )
             .annotate(auctiontos_pk=Subquery(auctiontos_subquery, output_field=IntegerField(), null=True))
+            # Every row prints the user and the lot's name and link.
+            .select_related("user", "lot__auction")
             .order_by("-timestamp")
         )
         return qs
@@ -964,7 +1026,8 @@ class AuctionShowHighBidder(APIView, AuctionViewMixin):
         self.require_auction_admin()
         return super().dispatch(request, *args, **kwargs)
 
-    def get(self, request, *args, **kwargs):
+    def post(self, request, *args, **kwargs):
+        # A POST: it writes the lot's history, so a link prefetch mustn't count as a look.
         if not self.lot.max_bid_revealed_by:
             self.lot.max_bid_revealed_by = request.user
             # The one column: bids change this row while it's open, and a full save put them back.

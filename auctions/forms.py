@@ -86,7 +86,6 @@ from .models import (
     Species,
     SpeciesCommonName,
     SquareSeller,
-    UserBan,
     UserData,
     UserLabelPrefs,
     VolunteerJob,
@@ -558,8 +557,29 @@ def clean_summernote(html, max_length=16383):
     if html is None:
         return ""
     if len(html) > max_length:
-        html = re.sub(r"(?!<br\s*/?>)<.*?>", "", html)[:max_length]
+        html = _truncate_html(html, max_length)
     return html
+
+
+def _truncate_html(html, max_length):
+    """Cut sanitised HTML to max_length, keeping its formatting: never inside a tag or an entity, and
+    re-sanitised so open tags are closed. Shrinks by the closing tags' length until it fits; if that
+    fails, the old fallback strips every tag but ``<br>``.
+    """
+    cut = max_length
+    for _ in range(5):
+        piece = html[:cut]
+        if piece.rfind("<") > piece.rfind(">"):
+            piece = piece[: piece.rfind("<")]
+        if piece.rfind("&") > piece.rfind(";"):
+            piece = piece[: piece.rfind("&")]
+        result = sanitize_summernote_html(piece) or ""
+        if len(result) <= max_length:
+            return result
+        cut = len(piece) - (len(result) - max_length)
+        if cut <= 0:
+            break
+    return re.sub(r"(?!<br\s*/?>)<.*?>", "", html)[:max_length]
 
 
 # The AuctionTOS fields quick-add edits; QuickAddTOS configures is_club_member, so it needs exactly
@@ -1224,7 +1244,7 @@ class AuctionTOSMergeTargetForm(forms.Form):
         target_pk = self.cleaned_data["target"]
         try:
             target = AuctionTOS.objects.get(pk=target_pk, auction=self.auction)
-        except AuctionTOS.DoesNotExist as exc:
+        except (AuctionTOS.DoesNotExist, ValueError) as exc:
             msg = "Select a user from this auction to keep"
             raise forms.ValidationError(msg) from exc
         if target == self.auctiontos:
@@ -1540,11 +1560,11 @@ class CreateEditAuctionTOS(forms.ModelForm):
                 },
             )
             problem_button_html = f"<a href={problems_url} class='btn text-dark bg-warning d-none d-md-inline'><i class='bi bi-exclamation-circle'></i> Problems</a>"
-            post_url = f"/api/auctiontos/{self.auctiontos.pk}/"
+            post_url = reverse("auctiontosadmin", kwargs={"pk": self.auctiontos.pk})
             delete_url = reverse("auctiontosdelete", kwargs={"pk": self.auctiontos.pk})
             delete_button_html = f"<a href={delete_url} class='btn btn-danger d-none d-md-inline'><i class='bi bi-person-fill-x'></i> Delete</a>"
         else:
-            post_url = f"/api/auctiontos/{self.auction.slug}/"
+            post_url = reverse("auctiontos_create", kwargs={"slug": self.auction.slug})
         self.helper = FormHelper()
         self.helper.form_method = "post"
         self.helper.form_class = "form"
@@ -3372,7 +3392,7 @@ class CreateLotForm(forms.ModelForm):
                     lastUserAuction = self.user.userdata.last_auction_used
                     if lastUserAuction and lastUserAuction.lot_submission_end_date > timezone.now():
                         self.fields["auction"].initial = lastUserAuction
-                except (AttributeError, Auction.DoesNotExist):
+                except (AttributeError, TypeError, Auction.DoesNotExist):
                     pass
         selected_auction = self.instance.auction or self.auction
         part_of_auction_selected = str(self.data.get("part_of_auction", "")).lower() in {"true", "1", "on"}
@@ -3649,11 +3669,9 @@ class CreateLotForm(forms.ModelForm):
                     )
                 elif auctiontos.needs_pickup_location:
                     self.add_error("auction", "Pick your pickup location on the auction's page before you sell")
-            try:
-                UserBan.objects.get(banned_user=self.user.pk, user=auction.created_by.pk)
+            # Any admin's ban, as LotValidation checks; created_by is None once the creator's account is gone.
+            if auction.user_banned_by_admins(self.user):
                 self.add_error("auction", "You've been banned from selling lots in this auction")
-            except UserBan.DoesNotExist:
-                pass
             # Here, so the seller sees it on the field rather than after the lot is saved.
             if auction.buy_now == "required" and not cleaned_data.get("buy_now_price"):
                 self.add_error("buy_now_price", "Buy now price is required in this auction")
@@ -6290,7 +6308,7 @@ class ClubMemberMergeTargetForm(forms.Form):
         target_pk = self.cleaned_data["target"]
         try:
             target = ClubMember.objects.get(pk=target_pk, club=self.club)
-        except ClubMember.DoesNotExist as exc:
+        except (ClubMember.DoesNotExist, ValueError) as exc:
             msg = "Select a member from this club"
             raise forms.ValidationError(msg) from exc
         if target == self.source:

@@ -338,21 +338,40 @@ class SpeakerListView(SpeakerAccessMixin, HTMxTableView):
     def has_unlisted_club_members(self):
         """Whether any member of a club this user admins is missing from the directory.
 
-        Only ever a yes/no, and matched loosely: a false "already listed" beats nagging a club.
+        Only ever a yes/no, and matched loosely: a false "already listed" beats nagging a club. The
+        database looks the members' names up (both "First Last" and the NEC import's "Last, First"),
+        rather than every speaker's name being read here on each visit.
         """
         if not self.admin_clubs:
             return False
-        # The NEC import stores "Last, First" and club members are "First Last", so index both.
-        existing_names = set()
-        for speaker in Speaker.objects.filter(is_deleted=False).only("name"):
-            existing_names.add(speaker.name.casefold())
-            existing_names.add(speaker.display_name.casefold())
-        member_names = (
+        member_names = set(
             ClubMember.objects.filter(club__in=self.admin_clubs, is_deleted=False)
             .exclude(name="")
             .values_list("name", flat=True)
         )
-        return any(name.casefold() not in existing_names for name in member_names)
+        if not member_names:
+            return False
+        forms = {name: _speaker_name_forms(name) for name in member_names}
+        wanted = set().union(*forms.values())
+        listed = set()
+        ordered = sorted(wanted)
+        for start in range(0, len(ordered), 500):
+            chunk = ordered[start : start + 500]
+            listed.update(
+                " ".join(name.split()).casefold()
+                for name in Speaker.objects.filter(is_deleted=False, name__in=chunk).values_list("name", flat=True)
+            )
+        return any(not (forms[name] & listed) for name in member_names)
+
+
+def _speaker_name_forms(name):
+    """The ways a club member's name can be stored on a speaker, casefolded: as typed, and "Last, First"
+    for each place the name could split (``Speaker.display_name`` turns those back into "First Last")."""
+    words = name.split()
+    forms = {" ".join(words).casefold(), name.casefold()}
+    for split in range(1, len(words)):
+        forms.add(f"{' '.join(words[split:])}, {' '.join(words[:split])}".casefold())
+    return forms
 
 
 class SignInToView(Exception):
@@ -445,8 +464,16 @@ class SpeakerPanelView(SpeakerAccessMixin, DetailView):
         context["show_contact_details"] = user.is_authenticated and bool(
             speaker.user_id or self.is_nec_member or speaker.is_owned_by(user)
         )
-        # Tags and comments: read by anyone signed in, left by NEC clubs, and only on pages those clubs can
-        # list (SpeakerTagView looks the speaker up the same way), not on link-only or hidden ones.
+        # The Contact heading only when something goes under it: the web links, the email and phone, or the
+        # signed-out "sign in" line. A signed-in viewer kept from the email and phone gets no empty heading.
+        private = bool(speaker.email or speaker.phone)
+        context["show_contact"] = bool(
+            speaker.website
+            or speaker.facebook_page
+            or (private and (context["show_contact_details"] or not user.is_authenticated))
+        )
+        # Tags and comments: read, tagged and commented on by anyone signed in, and only on the pages that
+        # show comments (SpeakerTagView looks the speaker up the same way), not on link-only or hidden ones.
         context["show_club_notes"] = user.is_authenticated and shows_comments(speaker, self.is_nec_member)
         context["tags_read_only"] = False
         if context["show_club_notes"]:
@@ -457,8 +484,8 @@ class SpeakerPanelView(SpeakerAccessMixin, DetailView):
             context["comment_form"] = SpeakerCommentForm()
         context["can_delete"] = speaker.can_be_deleted_by(user)
         context["can_edit"] = speaker.can_be_deleted_by(user)
-        # "This is me" while nobody's account owns the page yet.
-        context["can_claim"] = not speaker.user_id
+        # "This is me" while nobody's account owns the page yet, and not to whoever typed it in.
+        context["can_claim"] = not speaker.user_id and not speaker.is_owned_by(user)
         context["claim_pending"] = bool(
             context["can_claim"]
             and user.is_authenticated

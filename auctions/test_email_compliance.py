@@ -88,6 +88,9 @@ class FooterContentsTests(TestCase):
         response = self.client.get(path)
         self.assertEqual(response.status_code, 200)
         userdata.refresh_from_db()
+        self.assertFalse(userdata.has_unsubscribed, "opening the link only shows the button")
+        self.client.post(path)
+        userdata.refresh_from_db()
         self.assertTrue(userdata.has_unsubscribed)
 
 

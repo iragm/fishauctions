@@ -272,7 +272,7 @@ class LotAutocomplete(LoginRequiredMixin, autocomplete.Select2QuerySetView):
         auction = self.forwarded.get("auction")
         try:
             auction = Auction.objects.get(pk=auction, is_deleted=False)
-        except Auction.DoesNotExist:
+        except (Auction.DoesNotExist, ValueError, TypeError):
             return Lot.objects.none()
         if not auction.permission_check(self.request.user):
             return Lot.objects.none()
@@ -300,7 +300,7 @@ class AuctionTOSAutocomplete(LoginRequiredMixin, autocomplete.Select2QuerySetVie
         exclude_auctiontos = self.forwarded.get("exclude_auctiontos")
         try:
             auction = Auction.objects.get(pk=auction, is_deleted=False)
-        except Auction.DoesNotExist:
+        except (Auction.DoesNotExist, ValueError, TypeError):
             return AuctionTOS.objects.none()
         if not auction.permission_check(self.request.user):
             return AuctionTOS.objects.none()
@@ -896,9 +896,10 @@ class NoLotAuctions(APIView):
         auction = request.user.userdata.last_auction_used
         now = timezone.now()
         if auction:
-            if auction.lot_submission_start_date > now:
+            # Both dates are optional on an auction; comparing None raised and 500'd the lot form's banner.
+            if auction.lot_submission_start_date and auction.lot_submission_start_date > now:
                 result = f"Lot submission is not yet open for {auction}"
-            if auction.lot_submission_end_date < now:
+            if auction.lot_submission_end_date and auction.lot_submission_end_date < now:
                 result = f"Lot submission has ended for {auction}"
             if auction.date_end:
                 if auction.date_end < now:

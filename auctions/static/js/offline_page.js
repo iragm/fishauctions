@@ -295,9 +295,13 @@
     } else if (!state.online) {
       box.className = 'alert alert-warning text-dark py-2';
       box.textContent = "The site isn't answering, so everything you enter is kept on this device and sent when it's back.";
-    } else if (!state.signedIn && state.ops.length) {
+    } else if (state.signedIn === false && state.ops.length) {
       box.className = 'alert alert-warning text-dark py-2';
       box.append('The site is back. ', el('a', { href: '/login/?next=/offline/', text: 'Sign in' }), ' to send what you entered.');
+    } else if (state.signedIn === null && state.ops.length) {
+      // A rate-limited ping says nothing about who is signed in.
+      box.className = 'alert alert-warning text-dark py-2';
+      box.textContent = 'The site is busy. Try again in a minute.';
     } else {
       box.className = 'alert alert-success text-dark py-2';
       box.append('The site is back. ', el('a', { href: back, text: 'Open it' }));

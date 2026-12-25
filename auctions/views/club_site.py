@@ -21,7 +21,7 @@ from django.contrib.auth.mixins import LoginRequiredMixin
 from django.contrib.auth.views import redirect_to_login
 from django.core.exceptions import PermissionDenied
 from django.db import transaction
-from django.db.models import Q
+from django.db.models import Count, Q
 from django.http import (
     Http404,
     HttpResponse,
@@ -73,6 +73,7 @@ from auctions.views.base import (
     _membership_renewal_state,
     check_club_permission,
     club_from_url,
+    remembering_club_members,
     safe_next_url,
 )
 
@@ -133,6 +134,14 @@ def _club_site_or_404(request):
 
 def club_site_page(request, path=""):
     """One page of a club's site, or the redirect left where a page used to be."""
+    if request.method in ("GET", "HEAD"):
+        # A page view asks "is this visitor a member, an editor, an officer?" six to ten times; one lookup.
+        with remembering_club_members():
+            return _club_site_page(request, path)
+    return _club_site_page(request, path)
+
+
+def _club_site_page(request, path=""):
     site = _club_site_or_404(request)
     path = (path or "").strip("/")
     page, moved_to = club_sites.page_at(site, path)
@@ -255,7 +264,11 @@ def _thanks(request, site_form, membership) -> str:
         return site_form.thanks or "Welcome to the club!"
     if site_form.thanks:
         return site_form.thanks
-    return "Check your email to confirm." if site_form.kind == SiteForm.KIND_MAILING else "Thanks, it's sent."
+    if site_form.kind == SiteForm.KIND_MAILING:
+        # Set only for the signed-in owner of an address already confirmed (_send_form): telling anyone who
+        # typed an address that it's on the list would say who is.
+        return "You're on the list." if request.GET.get("listed") == "1" else "Check your email to confirm."
+    return "Thanks, it's sent."
 
 
 def _join_membership(request, site_form) -> dict:
@@ -312,7 +325,19 @@ def _send_form(request, site, page, site_form, visitor):
         if should_pay:
             invoice = _get_or_create_membership_invoice(club, member)
             return redirect(reverse("invoice_no_login", kwargs={"uuid": invoice.no_login_link}))
-    return HttpResponseRedirect(f"{club_sites.page_url(page.path)}?sent={site_form.pk}")
+    listed = (
+        site_form.kind == SiteForm.KIND_MAILING
+        and submission.confirmed_on is not None
+        and request.user.is_authenticated
+        and _owns_verified_email(request.user, submission.email)
+    )
+    return HttpResponseRedirect(f"{club_sites.page_url(page.path)}?sent={site_form.pk}{'&listed=1' if listed else ''}")
+
+
+def _owns_verified_email(user, email) -> bool:
+    from allauth.account.models import EmailAddress
+
+    return bool(email) and EmailAddress.objects.filter(user=user, email__iexact=email, verified=True).exists()
 
 
 def _chrome(request, site, can_edit):
@@ -695,15 +720,13 @@ class ClubSiteView(_SiteEditorMixin, View):
             can_manage=can_manage,
             board_page=board,
             page_count=self.site.pages.count(),
-            post_count=self.site.posts.count(),
-            form_count=self.site.forms.count(),
-            sponsor_count=len(club_sites.sponsors(self.club)),
             missing=club_sites.missing_pages(self.site),
             site_url=site_url + "/",
             site_address=f"{self.site.subdomain}.{club_sites.site_domain()}",
             own_domain=club_sites.primary_host(self.site),
             imported=imported,
-            may_see_visits=can_manage,
+            # The numbers are on the club's stats page, which asks for permission_view too.
+            may_see_visits=can_manage and check_club_permission(request.user, self.club, "permission_view"),
         )
         return render(request, "auctions/club_site/settings.html", context)
 
@@ -771,6 +794,8 @@ class ClubSiteSponsorsView(_SiteEditorMixin, View):
         context = self._context(
             sponsors=club_sites.sponsors(self.club),
             may_add_sponsors=may_add_sponsors(request.user, self.club),
+            # Donation tracking's settings are for the club's own editors.
+            can_manage=club_sites.can_manage(request.user, self.club),
         )
         return render(request, "auctions/club_site/sponsors.html", context)
 
@@ -867,7 +892,10 @@ class ClubSitePageHistoryView(_SiteEditorMixin, View):
 
     def post(self, request, slug, pk):
         page = get_object_or_404(SitePage, site=self.site, pk=pk)
-        revision = get_object_or_404(SitePageRevision, page=page, pk=request.POST.get("revision") or 0)
+        pk = request.POST.get("revision") or ""
+        if not pk.isdecimal():
+            raise Http404
+        revision = get_object_or_404(SitePageRevision, page=page, pk=int(pk))
         club_sites.restore_revision(revision, request.user)
         messages.success(request, f"Restored {page.title}.")
         return redirect("club_site_page_history", slug=self.club.slug, pk=page.pk)
@@ -1033,7 +1061,7 @@ class ClubSiteDialogView(_SiteEditorMixin, View):
         if what == "officer":
             return SiteOfficerForm(data, files, instance=item or SiteOfficer(site=self.site), site=self.site)
         if what == "footer":
-            return FooterForm(data, site=self.site)
+            return FooterForm(data, site=self.site, can_manage=club_sites.can_manage(self.request.user, self.club))
         form = SitePageForm(data, instance=item or SitePage(site=self.site), site=self.site)
         if what == "newpage":
             # A new page starts with a title and an address; everything else is on the page itself.
@@ -1136,7 +1164,8 @@ class ClubSiteDialogView(_SiteEditorMixin, View):
                 menu_order=club_sites.next_menu_position(self.site),
             )
             return f"{club_sites.page_url(page.path)}?edit=1"
-        old_path = item.path
+        # As stored: the form's is_valid() has already written the new address onto ``item``.
+        old_path = SitePage.objects.filter(pk=item.pk).values_list("path", flat=True).first()
         page = club_sites.save_page(
             self.site,
             request.user,
@@ -1183,7 +1212,8 @@ class ClubSiteSponsorLogoView(_SiteEditorMixin, View):
     """A sponsor's logo, for the website's sponsors page."""
 
     def post(self, request, slug, pk):
-        vendor = get_object_or_404(DonationVendor, club=self.club, pk=pk, is_deleted=False)
+        # Only the sponsors the page lists: a website editor doesn't otherwise touch donation records.
+        vendor = get_object_or_404(club_sites.sponsors(self.club), pk=pk)
         form = SponsorLogoForm(request.POST, request.FILES, instance=vendor)
         if form.is_valid():
             form.save()
@@ -1210,6 +1240,8 @@ class ClubSiteFormView(_SiteEditorMixin, View):
             preview=preview,
             honeypot=site_forms.HONEYPOT,
             warnings=site_forms.warnings(item) if item else [],
+            # Answers, and the club settings a warning links to, are for the club's own editors.
+            can_manage=club_sites.can_manage(request.user, self.club),
         )
         return render(request, "auctions/club_site/form_form.html", context)
 
@@ -1263,7 +1295,10 @@ class ClubSiteFormAnswersView(_SiteEditorMixin, View):
     def post(self, request, slug, pk):
         site_form = get_object_or_404(SiteForm, site=self.site, pk=pk)
         if request.POST.get("action") == "delete":
-            get_object_or_404(SiteFormSubmission, form=site_form, pk=request.POST.get("answer") or 0).delete()
+            pk = request.POST.get("answer") or ""
+            if not pk.isdecimal():
+                raise Http404
+            get_object_or_404(SiteFormSubmission, form=site_form, pk=int(pk)).delete()
             messages.success(request, "Deleted.")
         return redirect("club_site_form_answers", slug=self.club.slug, pk=site_form.pk)
 
@@ -1280,9 +1315,13 @@ class ClubSiteFormAnswersView(_SiteEditorMixin, View):
 
         for key, _value in keyed({"label": field.label} for field in site_form.fields.all()):
             columns.append(key)
-        for answer in answers:
-            for key, _value in keyed(answer.answers):
-                if key not in columns:
+        # Each answer's JSON read once, for both the columns and its row.
+        read = [(answer, dict(keyed(answer.answers))) for answer in answers]
+        known = set(columns)
+        for _answer, values in read:
+            for key in values:
+                if key not in known:
+                    known.add(key)
                     columns.append(key)
         response = HttpResponse(content_type="text/csv")
         response["Content-Disposition"] = f'attachment; filename="form-{site_form.pk}.csv"'
@@ -1297,8 +1336,7 @@ class ClubSiteFormAnswersView(_SiteEditorMixin, View):
             "Payment",
         ]
         writer.writerow([csv_cell(cell) for cell in header])
-        for answer in answers:
-            values = dict(keyed(answer.answers))
+        for answer, values in read:
             cells = [answer.created_on.isoformat(), answer.name, answer.email, *([answer.people] if event else [])]
             cells += [values.get(column, "") for column in columns]
             cells.append(site_forms.paid_label(answer))
@@ -1376,8 +1414,10 @@ class ClubSiteDomainsView(_SiteEditorMixin, View):
                 _history(
                     self.club, user, f"Added the domain {domain.hostname}{' for email' if domain.mail_only else ''}"
                 )
-                if club_domains.check(domain) == "ok":
-                    messages.success(request, f"{domain.hostname} works.")
+                # Cloudflare and DNS can take 20 s; the card says how it stands once the check is back.
+                from auctions.tasks import check_club_domain
+
+                transaction.on_commit(lambda pk=domain.pk: check_club_domain.delay(pk))
             return self._back(request)
         try:
             pk = int(request.POST.get("domain") or 0)
@@ -1485,12 +1525,14 @@ class ClubSiteFormsView(_SiteEditorMixin, View):
 
     def get(self, request, slug):
         rows = []
-        for site_form in self.site.forms.prefetch_related("pages"):
+        # One query for the forms, their club (each warning reads it) and their answer counts, one for the pages.
+        found = self.site.forms.select_related("site__club").prefetch_related("pages")
+        for site_form in found.annotate(answer_count=Count("submissions")):
             rows.append(
                 {
                     "form": site_form,
                     "pages": [(page.title, club_sites.page_url(page.path)) for page in site_form.pages.all()],
-                    "answers": site_form.submissions.count(),
+                    "answers": site_form.answer_count,
                     "warnings": site_forms.warnings(site_form),
                 }
             )

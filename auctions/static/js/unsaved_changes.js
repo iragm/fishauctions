@@ -205,7 +205,9 @@
       window.setTimeout(function () {
         if (event.defaultPrevented) { return; }
         Array.prototype.forEach.call(form.querySelectorAll("[type=submit]"), function (button) {
+          if (button.disabled) { return; }
           button.disabled = true;
+          button.setAttribute("data-unsaved-guard", "1");
         });
       }, 0);
       // A cancelled submit is not a save. Anything that posts with fetch re-snapshots through
@@ -334,6 +336,23 @@
   // sendBeacon, both of which survive the page going away.
   window.addEventListener("pagehide", function () {
     live().forEach(report);
+  });
+
+  // Back to a page the browser kept in its back/forward cache: the form was sent, so its buttons
+  // come back working (only the ones the double-submit guard disabled) and what it shows is clean.
+  window.addEventListener("pageshow", function (event) {
+    if (!event.persisted) { return; }
+    Array.prototype.forEach.call(document.querySelectorAll("[data-unsaved-guard]"), function (button) {
+      button.disabled = false;
+      button.removeAttribute("data-unsaved-guard");
+    });
+    live().forEach(function (tracker) {
+      if (tracker.submitting) {
+        tracker.submitting = false;
+        tracker.snapshot();
+      }
+    });
+    refresh();
   });
 
   window.setTimeout(start, SNAPSHOT_DELAY_MS);

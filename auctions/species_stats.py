@@ -151,10 +151,12 @@ def popularity_rank(species, now) -> tuple[int, int] | None:
 
 def representative_photo(species) -> str | None:
     """One picture of this species: a seller's own uploaded photo, from a lot in an auction shown to everyone,
-    primary images first, then the newest. Never a pasted link (it would put someone else's host on the page)
-    and never "not my photo". Not cached, so a removed lot's picture goes at once.
+    primary images first, then the newest. Never a pasted link (it would put someone else's host on the page),
+    never "not my photo", and never from a seller who turned off ``share_lot_images``, as
+    ``species_images`` honours it. Not cached, so a removed lot's picture goes at once.
     """
     lots = lots_for(species).filter(Q(auction__isnull=True) | Q(auction__promote_this_auction=True))
+    lots = lots.filter(Q(user__isnull=True) | Q(user__userdata__share_lot_images=True))
     images = (
         LotImage.objects.filter(lot_number__in=lots.values("pk"), image_source__in=OWN_PHOTO_SOURCES)
         .exclude(image="", cloudflare_image_id="")

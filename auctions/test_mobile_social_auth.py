@@ -285,7 +285,7 @@ class GoogleSignInTests(SocialAuthTestCase):
         self.assertTrue(EmailAddress.objects.get(user=user, email="g@example.com").verified)
 
     def test_existing_google_socialaccount_signs_in_to_the_same_account(self):
-        """Accounts created by the old /auth/google/ endpoint keep working."""
+        """Accounts created by the retired /auth/google/ endpoint keep working."""
         user = User.objects.create_user("oldgoogle", "old@example.com", "pw")
         EmailAddress.objects.create(user=user, email="old@example.com", verified=True, primary=True)
         SocialAccount.objects.create(user=user, provider="google", uid="google-sub-legacy")
@@ -698,26 +698,6 @@ class AppleAuthorizationCodeTests(SocialAuthTestCase):
             resp = self.post_apple(
                 self.apple_claims(sub="badcode-sub", email="badcode@example.com"),
                 authorization_code="bad",
-            )
-        self.assertEqual(resp.status_code, 200, resp.content)
-        self.assertIn("access", resp.json())
-
-
-@isolated_cache("legacy-google-endpoint")
-class LegacyGoogleEndpointTests(TestCase):
-    """The old Google-only endpoint stays alive until older installs age out."""
-
-    def setUp(self):
-        cache.clear()
-
-    @override_settings(GOOGLE_OAUTH_CLIENT_ID="test-client.apps.googleusercontent.com")
-    def test_still_issues_tokens(self):
-        with patch(
-            "google.oauth2.id_token.verify_oauth2_token",
-            return_value={"sub": "legacy-sub", "email": "legacy@example.com", "email_verified": True},
-        ):
-            resp = self.client.post(
-                reverse("mobile-auth-google"), {"id_token": "stub"}, content_type="application/json"
             )
         self.assertEqual(resp.status_code, 200, resp.content)
         self.assertIn("access", resp.json())

@@ -457,12 +457,13 @@ function initMap() {
                         <ul class="nav nav-tabs flex-nowrap mb-3" role="tablist" style="flex-wrap: nowrap;">
                             {% for location in pickup_locations %}
                             <li class="nav-item" role="presentation">
-                                <a class="nav-link {% if hasChosenLocation == location.pk%}active{% endif %}"
+                                <a class="nav-link {% if open_location_pk == location.pk %}active{% endif %}"
+                                   id="location-{{location.pk}}-tab"
                                    data-bs-toggle="tab"
-                                   href="#location_{{location.pk}}{{location.short_name}}"
+                                   href="#location_{{location.pk}}"
                                    role="tab"
-                                   aria-controls="location_{{location.pk}}{{location.short_name}}"
-                                   aria-selected="{% if hasChosenLocation == location.pk%}true{% else %}false{% endif %}">
+                                   aria-controls="location_{{location.pk}}"
+                                   aria-selected="{% if open_location_pk == location.pk %}true{% else %}false{% endif %}">
                                     {% if location.pickup_by_mail %}Mail me my lots{% else %}{{ location.name }}{% endif %}
                                 </a>
                             </li>
@@ -473,8 +474,8 @@ function initMap() {
                     <div id="locationTabContent" class="tab-content">
                         {% for location in pickup_locations %}
                         {# location content for multi-location auction ONLY here #}
-                        <div class="tab-pane fade {% if hasChosenLocation == location.pk%}active show{% endif %}"
-                             id="location_{{location.pk}}{{location.short_name}}"
+                        <div class="tab-pane fade {% if open_location_pk == location.pk %}active show{% endif %}"
+                             id="location_{{location.pk}}"
                              role="tabpanel"
                              aria-labelledby="location-{{location.pk}}-tab">
 
@@ -557,7 +558,7 @@ function initMap() {
                     </div>
                     <div class="col-12 col-md-auto">
                         <div class="btn-group" role="group">
-                            <a href="https://twitter.com/share?ref_src=twsrc%5Etfw" class="btn btn-sm btn-primary twitter-share-button" data-text="Check out the {{ auction.title }}" data-url="{{ share_url }}?utm_source=twitter" data-dnt="true" data-show-count="false"><i class="bi bi-twitter"></i> Tweet</a>
+                            <a target="_blank" rel="noopener" href="https://twitter.com/intent/tweet?text=Check%20out%20the%20{{ auction.title|urlencode:'' }}&amp;url={% filter urlencode:'' %}{{ share_url }}?utm_source=twitter{% endfilter %}" class="btn btn-sm btn-primary"><i class="bi bi-twitter"></i> Tweet</a>
                             <a target="_blank" href="https://www.facebook.com/sharer/sharer.php?u={% filter urlencode:'' %}{{ share_url }}?utm_source=facebook{% endfilter %}&amp;src=sdkpreparse" class="btn btn-sm btn-primary"><i class="bi bi-facebook"></i> Share</a>
                         </div>
                     </div>

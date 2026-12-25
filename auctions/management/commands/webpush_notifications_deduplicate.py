@@ -1,5 +1,5 @@
 from django.core.management.base import BaseCommand
-from django.db.models import Count, Min
+from django.db.models import Count, Max
 from webpush.models import SubscriptionInfo
 
 
@@ -7,13 +7,13 @@ class Command(BaseCommand):
     help = "Duplicate subscriptions can be created, this removes them.  See https://github.com/safwanrahman/django-webpush/issues/135"
 
     def handle(self, *args, **options):
-        # Step 1: Annotate each WebpushSubscriptionInfo with the minimum id for each group of auth and p256dh.
+        # Each group of identical auth and p256dh keeps its newest row, as before; every older copy goes in one run, not one a run.
         duplicates = (
             SubscriptionInfo.objects.values("auth", "p256dh")
-            .annotate(min_id=Min("id"), count_id=Count("id"))
+            .annotate(newest_id=Max("id"), count_id=Count("id"))
             .filter(count_id__gt=1)
         )
-        # Step 2: Collect the IDs of the entries with the lowest id in each group.
-        min_ids_to_delete = [entry["min_id"] for entry in duplicates]
-        # Step 3: Delete these entries.
-        SubscriptionInfo.objects.filter(id__in=min_ids_to_delete).delete()
+        for entry in duplicates:
+            SubscriptionInfo.objects.filter(
+                auth=entry["auth"], p256dh=entry["p256dh"], id__lt=entry["newest_id"]
+            ).delete()

@@ -93,7 +93,7 @@ regulars" from "put this on the front page". See auctions/announcements.py.{% en
 {# ── Tabbed layout when BAP is enabled ─────────────────────────────── #}
 <ul class="nav nav-tabs mb-3" id="clubTabs" role="tablist">
   <li class="nav-item" role="presentation">
-    <button class="nav-link {% if active_club_tab == 'auctions' %}active{% endif %}" id="auctions-tab-btn" data-bs-toggle="tab" data-bs-target="#auctions-tab" data-tab-url="{% url 'club_detail' club.slug %}" type="button" role="tab">Events</button>
+    <button class="nav-link {% if active_club_tab == 'auctions' %}active{% endif %}" id="auctions-tab-btn" data-bs-toggle="tab" data-bs-target="#auctions-tab" data-tab-url="{% url 'club_detail' club.slug %}?tab=auctions" type="button" role="tab">Events</button>
   </li>
   <li class="nav-item" role="presentation">
     <button class="nav-link {% if active_club_tab == 'bap' %}active{% endif %}" id="bap-tab-btn" data-bs-toggle="tab" data-bs-target="#bap-tab" data-tab-url="{% url 'club_detail_tab' club.slug 'bap' %}" type="button" role="tab">BAP</button>

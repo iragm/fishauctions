@@ -863,9 +863,11 @@ class ClubEventsEmbedTests(TestCase):
         self.client.force_login(self.member)
         self.assertEqual(self.client.get(integration).status_code, 403)
 
-        # The view's permission check runs before LoginRequiredMixin.
+        # Signed out is sent to sign in, like every other club page.
         self.client.logout()
-        self.assertEqual(self.client.get(integration).status_code, 403)
+        response = self.client.get(integration)
+        self.assertEqual(response.status_code, 302)
+        self.assertIn(reverse("account_login"), response["Location"])
 
     def test_the_snippet_is_a_script_tag_not_an_iframe(self):
         """The snippet is a script tag: WordPress mangles inline JS like `&&`."""

@@ -1,5 +1,4 @@
 {% extends "base.html" %}
-{{ form.media }}
 {% load crispy_forms_tags %}
 {% block extra_js %}
 <script type="text/javascript">
@@ -40,7 +39,7 @@ function toggleCustomRandomSettings() {
 }
 
 function renderOption(option) {
-    const escapedValue = $('<div>').text(option.value).html();
+    const escapedValue = $('<div>').text(option.value).html().replace(/"/g, '&quot;');
     return `
         <li class="list-group-item d-flex align-items-center flex-wrap gap-2" data-option-id="${option.id}">
             <input type="text" class="form-control form-control-sm option-value" maxlength="{{ custom_dropdown_max_length }}" value="${escapedValue}">

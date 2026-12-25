@@ -21,7 +21,6 @@ from .ajax import *  # noqa: F403
 from .auction_admin import *  # noqa: F403
 from .auction_extras import *  # noqa: F403
 from .auction_pages import *  # noqa: F403
-from .auction_stats import *  # noqa: F403
 from .bap import *  # noqa: F403
 from .base import *  # noqa: F403
 from .browse import *  # noqa: F403

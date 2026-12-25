@@ -111,4 +111,4 @@ class MissingObjectTests(StandardTestCase):
 
     def test_stats_for_a_missing_auction(self):
         self.client.force_login(self.user)
-        self.assertEqual(self.client.get("/api/auctionstats/no-such-auction/activity").status_code, 404)
+        self.assertEqual(self.client.get("/auctions/no-such-auction/stats/").status_code, 404)

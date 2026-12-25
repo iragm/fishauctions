@@ -52,6 +52,13 @@ class FakeResponse:
         self.content = content
         self.status_code = status_code
 
+    def iter_content(self, chunk_size=1):
+        for start in range(0, len(self.content), chunk_size):
+            yield self.content[start : start + chunk_size]
+
+    def close(self):
+        pass
+
 
 def fake_get(url, **kwargs):
     return FakeResponse(content=_tarball())

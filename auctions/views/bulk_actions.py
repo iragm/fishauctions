@@ -111,12 +111,15 @@ class BulkSetLotsWon(LoginRequiredMixin, TemplateView, FormMixin, AuctionViewMix
     def post(self, request, *args, **kwargs):
         form = self.get_form()
         if form.is_valid():
+            sold = 0
             for lot in self.queryset:
                 try:
                     lot.sell_to_online_high_bidder()
                 except Exception:
                     logger.exception("sell_to_online_high_bidder failed for lot %s", lot.pk)
                     continue
+                if lot.winner_id:
+                    sold += 1
                 if lot.auctiontos_winner:
                     try:
                         lot.add_winner_message(self.request.user, lot.auctiontos_winner, lot.winning_price)
@@ -125,7 +128,8 @@ class BulkSetLotsWon(LoginRequiredMixin, TemplateView, FormMixin, AuctionViewMix
             try:
                 self.auction.create_history(
                     applies_to="LOTS",
-                    action=f"Sold {self.queryset.count()} lots to online high bidder",
+                    # Not self.queryset.count(): that re-runs the unsold filter after the sale, so it said 0.
+                    action=f"Sold {sold} lots to online high bidder",
                     user=request.user,
                 )
             except Exception:

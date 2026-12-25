@@ -61,7 +61,7 @@ link. Nothing here assumes which — `standalone` only controls the close button
   <p style="white-space: pre-line;">{{ speaker.programs }}</p>
   {% endif %}
 
-  {% if speaker.email or speaker.phone or speaker.website or speaker.facebook_page %}
+  {% if show_contact %}
   <h6 class="text-muted text-uppercase small">Contact</h6>
   <ul class="list-unstyled">
     {% comment %}Email and phone only for people signed in, so a scraper can't harvest them; on a page somebody else typed in, only for NEC clubs (SpeakerPanelView).{% endcomment %}

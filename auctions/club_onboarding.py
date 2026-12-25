@@ -64,7 +64,7 @@ def club_fields(params: dict[str, Any]) -> tuple[dict[str, Any], str]:
     if not contact_method:
         contact_method = Club.EMAIL if contact_email else Club.FACEBOOK if facebook_page and not homepage else ""
     found = club_import.ImportedClub(name=name, homepage=homepage)
-    existing = club_import.find_existing(found, Club.objects.all())
+    existing = club_import.find_existing(found, club_import.match_candidates())
     if existing is not None:
         return {}, f"That looks like {existing.name} (club {existing.pk}), already on the site."
     listed = _flag(params, "listed")
@@ -103,7 +103,7 @@ def add_my_club(user, params: dict[str, Any]):
         return None, "Your other clubs are still waiting for approval."
     homepage = web_address(_str(params, "homepage"))
     existing = club_import.find_existing(
-        club_import.ImportedClub(name=_str(params, "name"), homepage=homepage), Club.objects.all()
+        club_import.ImportedClub(name=_str(params, "name"), homepage=homepage), club_import.match_candidates()
     )
     if existing is not None:
         if existing.is_listed:

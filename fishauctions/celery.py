@@ -273,13 +273,13 @@ app.conf.beat_schedule = {
         "task": "auctions.tasks.delete_pending_accounts",
         "schedule": 86400.0,  # Run every 24 hours
     },
-    # Delete sent mail older than settings.MAIL_RETENTION_DAYS.
     # Delete expired sessions. Without it django_session only grows: one row per anonymous
     # visitor, and /api/pageview/ writes one per unauthenticated beacon.
     "clearsessions": {
         "task": "auctions.tasks.clearsessions",
         "schedule": 86400.0,  # Run every 24 hours
     },
+    # Delete sent mail older than settings.MAIL_RETENTION_DAYS.
     "cleanup_mail": {
         "task": "auctions.tasks.cleanup_mail",
         "schedule": 86400.0,  # Run every 24 hours
@@ -339,20 +339,6 @@ def start_auction_stats_task(sender, **kwargs):
     from auctions.tasks import schedule_auction_stats_update
 
     schedule_auction_stats_update(timezone.now() + timedelta(seconds=WORKER_READY_TASK_DELAY_SECONDS))
-
-
-@worker_ready.connect
-def start_bap_recalculation_tasks(sender, **kwargs):
-    """Bootstrap the self-scheduling BAP recalculation tasks when the worker is ready."""
-    if _is_documents_worker():
-        return
-    from datetime import timedelta
-
-    from django.utils import timezone
-
-    from auctions.tasks import bootstrap_bap_recalculation_tasks
-
-    bootstrap_bap_recalculation_tasks(timezone.now() + timedelta(seconds=WORKER_READY_TASK_DELAY_SECONDS))
 
 
 @worker_ready.connect

@@ -232,6 +232,21 @@ def _decimal(params: dict[str, Any], key: str) -> Decimal | None:
     return number if number.is_finite() else None
 
 
+def _aliased(params: dict[str, Any], names: dict[str, str]) -> dict[str, Any]:
+    """*params* with each accepted alias's value under the name the resolver reads (``{"name": "club"}``),
+    unless that name was given as well.
+
+    An alias the registry accepts and nothing reads is a parameter the caller sent and the tool ignored:
+    ``leave_auction(name=...)`` used to leave whichever auction was the default, and ``search_documents(q=...)``
+    asked what to look for.
+    """
+    out = dict(params)
+    for alias, name in names.items():
+        if out.get(name) in (None, "") and out.get(alias) not in (None, ""):
+            out[name] = out[alias]
+    return out
+
+
 def _query(request) -> str:
     """What the person actually said, when a resolver needs to read a name out of it. "" for an agent."""
     return str(getattr(request, "palette_query", "") or "")
@@ -559,6 +574,10 @@ def _auction_or_problem(request, params: dict[str, Any], key: str = "auction", i
     return auction, None
 
 
+#: Actions whose resolver reads an alias as the auction (``_aliased``), for :func:`pin_the_subject`.
+_AUCTION_ALIASES = {"leave_auction": "name"}
+
+
 def pin_the_subject(request, action: Action, params: dict[str, Any]) -> dict[str, Any]:
     """*params* with the auction this command is about written into them.
 
@@ -573,7 +592,10 @@ def pin_the_subject(request, action: Action, params: dict[str, Any]) -> dict[str
     """
     if not action.accepts("auction") or _str(params, "auction"):
         return params
-    auction, problem = _named_or_resolved(request, "")
+    # An action whose resolver reads an alias as the auction: pinning the default over it made "leave the
+    # Spring Auction" leave whichever auction was current.
+    alias = _AUCTION_ALIASES.get(action.name)
+    auction, problem = _named_or_resolved(request, _str(params, alias) if alias else "")
     if problem is not None or auction is None:
         return params
     return {**params, "auction": auction.slug}
@@ -597,7 +619,7 @@ def resolve_person(user, auction, hint: str):
     if len(matches) > 1:
         options = [
             {
-                "label": f"{tos.name or tos.email or 'Bidder'} (bidder {tos.bidder_number})",
+                "label": f"{untrusted_short(tos.name or tos.email) or 'Bidder'} (bidder {tos.bidder_number})",
                 "value": tos.bidder_number or str(tos.pk),
             }
             for tos in matches
@@ -630,7 +652,7 @@ def _club_member_arriving(auction, hint: str):
                 {
                     # Membership number in the label, not the value: the value goes back through
                     # resolve_person as a bidder number in this auction.
-                    "label": f"{member.name or member.email or 'A member'}"
+                    "label": f"{untrusted_short(member.name or member.email) or 'A member'}"
                     + (f" (member {member.membership_number})" if member.membership_number else ""),
                     "value": member.name,
                 }
@@ -1196,6 +1218,7 @@ def add_lots(request, params: dict[str, Any]) -> dict[str, Any]:
     Each goes through ``_create_one_lot``. Failures are reported by name alongside successes. The
     seller's invoice is recalculated once at the end.
     """
+    params = _aliased(params, {"names": "lots", "items": "lots"})
     raw = params.get("lots")
     if isinstance(raw, str):
         # A comma-separated string is split rather than refused.
@@ -2775,6 +2798,7 @@ def update_contact_info(request, params: dict[str, Any]) -> dict[str, Any]:
     Through ``UserLocation`` then ``services.propagate_contact_info``, which updates recent auctions and
     clubs. An address change doesn't move the marker; the answer says so and offers a geocoded point.
     """
+    params = _aliased(params, {"phone": "phone_number", "region": "location", "full_name": "name"})
     user = request.user
     userdata = getattr(user, "userdata", None)
     if userdata is None:
@@ -2934,6 +2958,7 @@ def update_username(request, params: dict[str, Any]) -> dict[str, Any]:
     """Change the caller's own username through ``ChangeUsernameForm`` (uniqueness, no ``@``). Says the old
     one, since usernames are public.
     """
+    params = _aliased(params, {"new_username": "username"})
     from .forms import ChangeUsernameForm
 
     user = request.user
@@ -2974,6 +2999,7 @@ def change_email(request, params: dict[str, Any]) -> dict[str, Any]:
     """Start changing the caller's email with allauth's ``AddEmailForm``. The new address is unverified
     until its link is opened, so nothing changes where mail goes. The form decides what's allowed.
     """
+    params = _aliased(params, {"new_email": "email"})
     from allauth.account.forms import AddEmailForm
 
     user = request.user
@@ -3277,6 +3303,7 @@ def leave_auction(request, params: dict[str, Any]) -> dict[str, Any]:
     """Undo the user's own join, the X next to Join. ``services.leave_auction_problem`` says when an
     organizer has to do it instead.
     """
+    params = _aliased(params, {"name": "auction"})
     from .services import LEAVE_REFUSALS, paid_club_for
     from .services import leave_auction as leave_auction_service
 
@@ -3300,6 +3327,7 @@ def leave_club(request, params: dict[str, Any]) -> dict[str, Any]:
     """End the caller's own club membership, the Leave club button. ``services.leave_club_problem`` says when
     they can't; only the caller's own membership is ever touched.
     """
+    params = _aliased(params, {"name": "club"})
     from .services import LEAVE_CLUB_REFUSALS
     from .services import leave_club as leave_club_service
 
@@ -4167,6 +4195,7 @@ def _lot_whereabouts(lot, user) -> dict[str, Any]:
 
 def describe_person(request, params: dict[str, Any]) -> dict[str, Any]:
     """One participant, for the auction's admins only (through ``resolve_person``)."""
+    params = _aliased(params, {"query": "name"})
     user = request.user
     auction, problem = _auction_or_problem(request, params)
     if problem:
@@ -4486,7 +4515,9 @@ def _watched_ending_soon(user, auction, limit: int = 5):
             for lot in live[:limit]
         ]
     entries = list(
-        LotQueueEntry.objects.filter(auction=auction, passed_at__isnull=True).select_related("lot").order_by("order")
+        LotQueueEntry.objects.filter(auction=auction, passed_at__isnull=True)
+        .select_related("lot__auction")
+        .order_by("order")
     )
     if not entries:
         return None
@@ -4641,7 +4672,13 @@ def list_lots(request, params: dict[str, Any]) -> dict[str, Any]:
     total = lots.count()
     limit, offset = _slice(params)
     rows = []
-    for lot in lots.order_by("lot_number_int", "custom_lot_number")[offset : offset + limit]:
+    # Every row reads its auction (number, link), seller and pictures: fetched with the page, not per row.
+    page = (
+        lots.order_by("lot_number_int", "custom_lot_number")
+        .select_related("auction", "auctiontos_seller", "use_images_from")
+        .prefetch_related("lotimage_set", "use_images_from__lotimage_set")
+    )
+    for lot in page[offset : offset + limit]:
         row: dict[str, Any] = {
             "lot_number": lot.lot_number_display,
             "name": untrusted_short(lot.lot_name),
@@ -4691,10 +4728,8 @@ def _sample_prices(sales) -> list[Decimal]:
     return [price for price in sales.values_list("winning_price", flat=True)[:PRICE_SAMPLE_CAP] if price is not None]
 
 
-def _comparable_sales(user, *, text: str = "", species=None, exclude_lot=None, years: int = PRICE_HISTORY_YEARS):
-    """Past sales of one thing in the user's auctions, newest first. Banned lots excluded, donations kept.
-    By ``species`` when given, else by name (the usual path for older lots).
-    """
+def _sales_in_reach(user):
+    """Every past sale in the user's auctions (all of them for a superuser): what prices are quoted from."""
     sales = (
         Lot.objects.filter(is_deleted=False, banned=False, winning_price__isnull=False, auction__isnull=False)
         .exclude(auction__is_deleted=True)
@@ -4702,6 +4737,29 @@ def _comparable_sales(user, *, text: str = "", species=None, exclude_lot=None, y
     )
     if not user.is_superuser:
         sales = sales.filter(auction__in=command_palette._joined_auctions(user))
+    return sales
+
+
+def _prices_by_species(user, species_ids, years: int = PRICE_HISTORY_YEARS) -> dict[int, list[Decimal]]:
+    """``_sample_prices(_comparable_sales(user, species=...))`` for several species in one query."""
+    prices: dict[int, list[Decimal]] = {}
+    if not species_ids:
+        return prices
+    sales = _sales_in_reach(user).filter(species_id__in=species_ids)
+    if years:
+        sales = sales.filter(date_posted__gte=timezone.now() - timezone.timedelta(days=365 * years))
+    for species_id, price in sales.order_by("-date_posted").values_list("species_id", "winning_price"):
+        bucket = prices.setdefault(species_id, [])
+        if len(bucket) < PRICE_SAMPLE_CAP:
+            bucket.append(price)
+    return prices
+
+
+def _comparable_sales(user, *, text: str = "", species=None, exclude_lot=None, years: int = PRICE_HISTORY_YEARS):
+    """Past sales of one thing in the user's auctions, newest first. Banned lots excluded, donations kept.
+    By ``species`` when given, else by name (the usual path for older lots).
+    """
+    sales = _sales_in_reach(user)
     if species is not None:
         sales = sales.filter(species=species)
     elif text:
@@ -4852,8 +4910,9 @@ def price_history(request, params: dict[str, Any]) -> dict[str, Any]:
 
 def suggest_starting_prices(request, params: dict[str, Any]) -> dict[str, Any]:
     """Opening bids for unpriced lots in an auction. Admins only. Read-only on purpose: ``edit_lot`` applies
-    one. Paged, since it runs a comparables query per lot.
+    one. Paged: lots with a species share one comparables query, but each lot known only by name has its own.
     """
+    params = _aliased(params, {"query": "lot"})
     user = request.user
     auction, problem = _auction_or_problem(request, params)
     if problem:
@@ -4864,7 +4923,11 @@ def suggest_starting_prices(request, params: dict[str, Any]) -> dict[str, Any]:
     lots = Lot.objects.filter(auction=auction, is_deleted=False, banned=False, winning_price__isnull=True)
     named = _str(params, "lot")
     if named:
-        lots = lots.filter(Q(custom_lot_number__iexact=named) | Q(lot_name__icontains=named))
+        # A number is the lot's printed number (lot_number_int outside seller-dash auctions), as find_lot
+        # reads it; matching only custom_lot_number made "lot 12" a name search everywhere else.
+        number = _spoken_lot_number(named)
+        by_number = [lot.pk for lot in _lots_by_number(lots, number)] if number else []
+        lots = lots.filter(pk__in=by_number) if by_number else lots.filter(lot_name__icontains=named)
     unpriced = not _preference_boolean(params.get("all_lots"))
     if unpriced:
         # "Unpriced" means at or under the minimum: the form always submits the minimum.
@@ -4875,10 +4938,14 @@ def suggest_starting_prices(request, params: dict[str, Any]) -> dict[str, Any]:
     limit, offset = _slice(params)
     rows: list[dict[str, Any]] = []
     priced = 0
-    for lot in lots[offset : offset + limit]:
-        species = lot.species if lot.species_id else None
-        sales = _comparable_sales(user, text="" if species else lot.lot_name, species=species, exclude_lot=lot)
-        prices = _sample_prices(sales)
+    page = list(lots[offset : offset + limit])
+    # Every lot here is unsold, so none is among the sales it would be excluded from.
+    by_species = _prices_by_species(user, {lot.species_id for lot in page if lot.species_id})
+    for lot in page:
+        if lot.species_id:
+            prices = by_species.get(lot.species_id, [])
+        else:
+            prices = _sample_prices(_comparable_sales(user, text=lot.lot_name, exclude_lot=lot))
         stats = _price_stats(prices)
         suggestion = _suggested_opening(prices, auction.minimum_bid)
         if suggestion is not None:
@@ -5220,7 +5287,9 @@ def lot_queue(request, params: dict[str, Any]) -> dict[str, Any]:
         return _error(f"{auction.title} is an online auction, so there's no lot queue — lots end on their own clock.")
     # From the lot on the block; the lots the room has passed aren't the queue any more.
     entries = list(
-        LotQueueEntry.objects.filter(auction=auction, passed_at__isnull=True).select_related("lot").order_by("order")
+        LotQueueEntry.objects.filter(auction=auction, passed_at__isnull=True)
+        .select_related("lot__auction")
+        .order_by("order")
     )
     if not entries:
         return {
@@ -5707,6 +5776,7 @@ def auctions_near_me(request, params: dict[str, Any]) -> dict[str, Any]:
     them (``auctions``, ``models.nearby_auctions``, as the notification uses). The first half works
     without a location.
     """
+    params = _aliased(params, {"radius": "distance", "miles": "distance"})
     from .queryset_annotations import nearby_auctions as nearby
 
     user = request.user
@@ -5786,6 +5856,7 @@ def auctions_near_me(request, params: dict[str, Any]) -> dict[str, Any]:
 
 def clubs_near_me(request, params: dict[str, Any]) -> dict[str, Any]:
     """Fish clubs near the user, ordered by the same ``distance_to`` as the clubs map."""
+    params = _aliased(params, {"radius": "distance", "miles": "distance"})
     from .models import Club, distance_to
 
     user = request.user
@@ -6039,6 +6110,7 @@ def search_help(request, params: dict[str, Any]) -> dict[str, Any]:
     complete by ``test_help``. ``query`` is optional (whole FAQ in page order, for ``help://faq``);
     ``source`` narrows. Agent-only FAQ entries are included; that flag isn't privacy.
     """
+    params = _aliased(params, {"q": "query"})
     from . import help_guides
     from .models import FAQ
 
@@ -6637,17 +6709,21 @@ def edit_lot(request, params: dict[str, Any]) -> dict[str, Any]:
         return problem
     auction = lot.auction
     if not auction:
-        return _error(f"{lot.lot_name} isn't part of an auction, so it has to be edited on its own page.")
+        return _error(
+            f"{untrusted_short(lot.lot_name)} isn't part of an auction, so it has to be edited on its own page."
+        )
     is_admin = _is_auction_admin(user, auction)
     seller = lot.auctiontos_seller
     owns = lot.user_id == user.pk or (seller and seller.user_id == user.pk)
     if not (owns or is_admin):
-        return _error(f"{lot.lot_name} isn't your lot.")
+        return _error(f"{untrusted_short(lot.lot_name)} isn't your lot.")
     if not is_admin and lot.cannot_be_edited_reason:
         return _error(str(lot.cannot_be_edited_reason))
     if seller is None and not is_admin:
         # QuickAddLot.clean needs a seller row; a legacy lot without one can't be edited here.
-        return _error(f"{lot.lot_name} has no seller in {auction.title}, so it has to be edited on its own page.")
+        return _error(
+            f"{untrusted_short(lot.lot_name)} has no seller in {auction.title}, so it has to be edited on its own page."
+        )
 
     changes: dict[str, Any] = {}
     if _str(params, "name") and _str(params, "name") != _str(params, "lot"):
@@ -7258,7 +7334,12 @@ def _resolve_member(club, hint: str, *, include_inactive: bool = False):
     members = ClubMember.objects.filter(club=club)
     if not include_inactive:
         members = members.filter(is_deleted=False)
-    exact = members.filter(Q(bidder_number__iexact=hint) | Q(email__iexact=hint)).first()
+    exact_q = Q(bidder_number__iexact=hint) | Q(email__iexact=hint)
+    if hint.isdigit() and int(hint) < 2**63:
+        # Every tool resolving a member advertises "name, email or membership number"; a membership
+        # number used to fall through to a name search and come back "couldn't find anyone".
+        exact_q |= Q(membership_number=int(hint))
+    exact = members.filter(exact_q).first()
     if exact:
         return exact, None
     matches = list(members.filter(name__icontains=hint)[: AMBIGUOUS_LIMIT + 1])
@@ -7268,7 +7349,10 @@ def _resolve_member(club, hint: str, *, include_inactive: bool = False):
         return None, _need(
             f"There's more than one “{hint}” in {club.name}. Which one?",
             [
-                {"label": f"{member.name} ({member.email or 'no email'})", "value": member.email or member.name}
+                {
+                    "label": f"{untrusted_short(member.name)} ({untrusted_short(member.email) or 'no email'})",
+                    "value": member.email or member.name,
+                }
                 for member in matches
             ],
         )
@@ -7643,7 +7727,7 @@ def list_donation_vendors(request, params: dict[str, Any]) -> dict[str, Any]:
         return problem
     asked = (_str(params, "status") or "all").lower().replace(" ", "_").replace("-", "_")
     vendors = (
-        DonationVendor.objects.filter(club=club, is_deleted=False)
+        DonationVendor.annotate_unsubscribed(DonationVendor.objects.filter(club=club, is_deleted=False))
         .annotate(
             # One string per vendor, so a subquery rather than a prefetch, exactly as the page does it.
             latest_reply_summary=Subquery(
@@ -8790,6 +8874,7 @@ def _resolve_club_event(club, hint: str, user=None):
 
 def list_club_events(request, params: dict[str, Any]) -> dict[str, Any]:
     """A club's calendar: what's coming up."""
+    params = _aliased(params, {"name": "club"})
     user = request.user
     club, problem = _club_or_problem(request, params)
     if problem:
@@ -8950,6 +9035,9 @@ def club_site(request, params: dict[str, Any]) -> dict[str, Any]:
         return problem
     pages = [_site_page_row(page) for page in site.pages.all()]
     address = club_sites.site_url(site)
+    # Domains (with the mail they forward, and to whom) and imports are the club editors' pages
+    # (ClubSiteDomainsView, ClubSiteImportView: club_editors_only); a website-only editor gets neither.
+    can_manage = club_sites.can_manage(request.user, club)
     return {
         "found": True,
         "club": club.name,
@@ -8981,8 +9069,10 @@ def club_site(request, params: dict[str, Any]) -> dict[str, Any]:
         "post_count": site.posts.count(),
         "board": [{"role": officer.title, "name": officer.name} for officer in site.officers.all()],
         "menu_links": [{"label": link.label, "link": link.url, "place": link.place} for link in site.menu_links.all()],
-        "last_import": site_import.last_report(site),
-        "domains": [_site_domain_row(domain) for domain in site.domains.order_by("-is_primary", "pk")],
+        "last_import": site_import.last_report(site) if can_manage else None,
+        "domains": [_site_domain_row(domain) for domain in site.domains.order_by("-is_primary", "pk")]
+        if can_manage
+        else [],
         "summary": f"{club.name}'s website is at {address}, with {len(pages)} page(s).",
         "followups": [{"label": "Website settings", "url": reverse("club_site", kwargs={"slug": club.slug})}],
     }
@@ -9753,9 +9843,15 @@ def read_site_form_answers(request, params: dict[str, Any]) -> dict[str, Any]:
     rows = [
         {
             "sent": user_time(request.user, answer.created_on),
-            "name": answer.name,
+            # A stranger's words, typed into a public form: fenced like every other outsider's text.
+            "name": untrusted_short(answer.name),
             "email": answer.email,
-            "answers": answer.answers,
+            "answers": [
+                {**row, "value": untrusted_short(str(row.get("value") or ""))}
+                if isinstance(row, dict)
+                else untrusted_short(str(row))
+                for row in (answer.answers or [])
+            ],
             **({"people": answer.people} if event else {}),
             "payment": site_forms.paid_label(answer) or None,
         }
@@ -9783,6 +9879,7 @@ def update_club_event(request, params: dict[str, Any]) -> dict[str, Any]:
     """Change or cancel a club event. Auction-generated events accept only wording; dates, location and
     existence belong to the auction.
     """
+    params = _aliased(params, {"name": "event", "where": "location"})
     from .forms import ClubEventForm
     from .views.club_integrations import _push_event_to_integrations
 
@@ -9854,6 +9951,7 @@ def send_club_announcement(request, params: dict[str, Any]) -> dict[str, Any]:
     """Send a club announcement through ``ClubAnnouncementForm`` (including the Mailchimp/Brevo exclusivity)
     and ``announcements.queue``. Nothing is delivered in this call; the grace window allows retracting.
     """
+    params = _aliased(params, {"name": "club"})
     from auctions import announcements as announcements_module
 
     from .forms import ClubAnnouncementForm
@@ -9928,6 +10026,7 @@ def retract_announcement(request, params: dict[str, Any]) -> dict[str, Any]:
     """Retract one of the club's announcements (the newest, unless ``announcement`` names another), and say
     what couldn't be taken back.
     """
+    params = _aliased(params, {"name": "club"})
     from auctions import announcements as announcements_module
 
     from .models import ClubAnnouncement, ClubHistory
@@ -10777,6 +10876,7 @@ def club_website_snippets(request, params: dict[str, Any]) -> dict[str, Any]:
     """The code a club pastes into its website, and calendar links, whether or not each feature is on.
     ``script_tag`` is the ``website_snippet.html`` one-liner.
     """
+    params = _aliased(params, {"name": "club"})
     from .views import check_club_permission
 
     user = request.user
@@ -11034,6 +11134,7 @@ def club_setup(request, params: dict[str, Any]) -> dict[str, Any]:
     """What this site can do for a club and which features it uses. Read-only; needs permission to see
     settings.
     """
+    params = _aliased(params, {"filter": "show"})
     from .views import check_club_permission
 
     user = request.user
@@ -11427,7 +11528,7 @@ def _rename_option(request, params: dict[str, Any], kind) -> dict[str, Any]:
     )
     return _ok(
         f"Renamed “{old_value}” to “{new_value}” in {auction.title}'s {noun}s."
-        + (" Lots that had it now have the new name." if kind == "random" else ""),
+        + " Lots that had it now have the new name.",
         auction=auction.slug,
         options=_option_values(model, auction),
         undo={
@@ -11473,7 +11574,7 @@ def add_dropdown_option(request, params: dict[str, Any]) -> dict[str, Any]:
 
 
 def rename_dropdown_option(request, params: dict[str, Any]) -> dict[str, Any]:
-    """Rename one of the auction's custom dropdown options. Lots keep the value they were given."""
+    """Rename one of the auction's custom dropdown options; lots that picked it are renamed with it."""
     return _rename_option(request, params, "dropdown")
 
 
@@ -11610,7 +11711,7 @@ def request_volunteers(request, params: dict[str, Any]) -> dict[str, Any]:
     job.auction = auction
     job.created_by = user
     job.save()
-    bounty_txt = f" (bounty ${job.bounty:.0f})" if job.bounty else ""
+    bounty_txt = f" (bounty {auction.currency_symbol}{job.bounty:.0f})" if job.bounty else ""
     auction.create_history(
         applies_to="USERS",
         action=f"Asked for {job.people_needed} people: {job.description}{bounty_txt} {via(request)}",
@@ -11647,7 +11748,7 @@ def cancel_volunteer_request(request, params: dict[str, Any]) -> dict[str, Any]:
         if len(jobs) > 1:
             return _need(
                 "Which request should I cancel?",
-                [{"label": job.description, "value": job.description} for job in jobs],
+                [{"label": untrusted_short(job.description), "value": job.description} for job in jobs],
             )
         job = jobs[0]
     else:
@@ -11661,7 +11762,7 @@ def cancel_volunteer_request(request, params: dict[str, Any]) -> dict[str, Any]:
         if len(matched) > 1:
             return _need(
                 f"Which one did you mean by “{wanted}”?",
-                [{"label": job.description, "value": job.description} for job in matched],
+                [{"label": untrusted_short(job.description), "value": job.description} for job in matched],
             )
         job = matched[0]
     job.canceled = True
@@ -11697,7 +11798,7 @@ def _species_lot(request, params):
     seller = lot.auctiontos_seller
     owns = lot.user_id == user.pk or (seller and seller.user_id == user.pk)
     if not (owns or is_admin):
-        return None, False, _error(f"{lot.lot_name} isn't your lot.")
+        return None, False, _error(f"{untrusted_short(lot.lot_name)} isn't your lot.")
     if not is_admin and lot.cannot_be_edited_reason:
         from .species_flags import seller_may_fix
 
@@ -12081,7 +12182,7 @@ def _image_problem(lot, user):
             "be added here. Add it to that lot instead."
         )
     if not lot.image_permission_check(user):
-        return _error(f"You can't add pictures to lot {lot.lot_number_display}, {lot.lot_name}.")
+        return _error(f"You can't add pictures to lot {lot.lot_number_display}, {untrusted_short(lot.lot_name)}.")
     if lot.image_count > MAX_LOT_IMAGES:
         return _error(
             f"Lot {lot.lot_number_display} already has {lot.image_count} pictures, which is as many "
@@ -12169,6 +12270,7 @@ def add_lot_image(request, params: dict[str, Any]) -> dict[str, Any]:
 
 def remove_lot_image(request, params: dict[str, Any]) -> dict[str, Any]:
     """Take a picture off a lot. Removing the thumbnail promotes the next oldest, as ``ImageDelete`` does."""
+    params = _aliased(params, {"image": "image_id"})
     from .models import LotImage
 
     user = request.user
@@ -12188,7 +12290,7 @@ def remove_lot_image(request, params: dict[str, Any]) -> dict[str, Any]:
                 f"Lot {lot.lot_number_display} has {len(images)} pictures. Which one should I remove?",
                 [
                     {
-                        "label": f"{image.caption or 'Picture'} {image.display_url}"[:120],
+                        "label": f"{untrusted_short((image.caption or '')[:60]) or 'Picture'} {image.display_url}",
                         "value": str(image.pk),
                     }
                     for image in images
@@ -12354,13 +12456,20 @@ def create_auction(request, params: dict[str, Any]) -> dict[str, Any]:
     Only copies, so nothing is guessed; a first auction is sent to the create page. Not undoable: the copy
     is edited or deleted from its own page.
     """
-    from .services import auction_to_copy, clone_auction
+    from .services import auction_to_copy, clone_auction, missing_contact_info, readable_list
 
     user = request.user
     if not _can_create_auctions(user):
         return _error(
             "Your account can't create auctions yet. Ask the site admin to turn that on, or join a club that runs them."
         )
+    # AuctionCreateView.dispatch's second gate, which the copy button goes through as well: name, address
+    # and phone before any auction. Skipping it here made the assistant the way around it.
+    missing = missing_contact_info(user, require_phone=True)
+    if missing:
+        gated = _error(f"Please add your {readable_list(missing)} before creating an auction.")
+        gated["followups"] = [{"label": "My contact info", "url": reverse("contact_info")}]
+        return gated
     title = _str(params, "title") or _str(params, "name")
     if not title:
         return _need("What should the new auction be called? Something like “Spring Auction 2027”.")
@@ -12448,7 +12557,7 @@ def remove_lot(request, params: dict[str, Any]) -> dict[str, Any]:
             return _error("Selling outside an auction isn't available here, so the lot can't go back on sale.")
         lot.deactivated = False
         lot.save(update_fields=["deactivated"])
-        return _ok(f"Put lot {lot.lot_number_display}, {lot.lot_name}, back on sale.", **echo)
+        return _ok(f"Put lot {lot.lot_number_display}, {untrusted_short(lot.lot_name)}, back on sale.", **echo)
 
     # Auction lots can only be deleted, if the auction allows.
     if lot.auction_id or permanently:
@@ -12465,7 +12574,8 @@ def remove_lot(request, params: dict[str, Any]) -> dict[str, Any]:
             )
         lot.delete()
         return _ok(
-            f"Deleted lot {lot.lot_number_display}, {lot.lot_name}" + (f", from {auction.title}." if auction else "."),
+            f"Deleted lot {lot.lot_number_display}, {untrusted_short(lot.lot_name)}"
+            + (f", from {auction.title}." if auction else "."),
             **echo,
             deleted=True,
         )
@@ -12479,7 +12589,7 @@ def remove_lot(request, params: dict[str, Any]) -> dict[str, Any]:
         removed += 1
     lot.deactivated = True
     lot.save(update_fields=["deactivated"])
-    summary = f"Took lot {lot.lot_number_display}, {lot.lot_name}, off sale. It can be put back."
+    summary = f"Took lot {lot.lot_number_display}, {untrusted_short(lot.lot_name)}, off sale. It can be put back."
     if removed:
         summary += f" {removed} bid{'s' if removed != 1 else ''} on it {'were' if removed != 1 else 'was'} removed."
     return _ok(summary, **echo, deactivated=True, bids_removed=removed)
@@ -12512,10 +12622,9 @@ def _queued_lot_or_problem(request, auction, params: dict[str, Any]):
     if not hint:
         return None, _need("Which lot? Give me its lot number.")
     lots = auction.lots_qs.select_related("auction")
-    match = Q(custom_lot_number__iexact=hint) | Q(lot_name__icontains=hint)
-    if hint.isdigit():
-        match = match | Q(lot_number_int=int(hint))
-    matches = list(lots.filter(match)[: AMBIGUOUS_LIMIT + 1])
+    # A number is the number on the label, as the queue page reads it: "12" used to match lot_number_int 12
+    # in a seller-dash auction (whose label says 101-3) and every lot with 12 in its name.
+    matches = _lots_matching(lots, hint) or list(lots.filter(custom_lot_number__iexact=hint)[: AMBIGUOUS_LIMIT + 1])
     if not matches:
         return None, _error(f"There's no lot “{hint}” in {auction.title}.")
     if len(matches) > 1:
@@ -12801,7 +12910,7 @@ def remove_award(request, params: dict[str, Any]) -> dict[str, Any]:
     echo.update(_about(club=club, lot=lot))
     return _ok(
         f"Took back {untrusted_short(member_name)}'s {points} points for lot {lot.lot_number_display}, "
-        f"{lot.lot_name}. It's back on the pending list.",
+        f"{untrusted_short(lot.lot_name)}. It's back on the pending list.",
         **echo,
         club=club.name,
         person=untrusted_short(member_name),
@@ -12932,6 +13041,7 @@ def remove_invoice_adjustment(request, params: dict[str, Any]) -> dict[str, Any]
     """Take one adjustment line off an invoice. Admins only. Named by what it says; several matches is a
     question. Settled invoices refuse.
     """
+    params = _aliased(params, {"name": "person", "bidder_number": "person"})
     user = request.user
     auction, problem = _auction_or_problem(request, params)
     if problem:
@@ -12946,7 +13056,7 @@ def remove_invoice_adjustment(request, params: dict[str, Any]) -> dict[str, Any]
         return _error(f"{untrusted_short(tos.name)} has no invoice in {auction.title} yet.")
     if invoice.status != "DRAFT":
         return _error(
-            f"{tos.name}'s invoice is {invoice.get_status_display().lower()}, not open, so lines can't "
+            f"{untrusted_short(tos.name)}'s invoice is {invoice.get_status_display().lower()}, not open, so lines can't "
             "be taken off it. Reopen it first if this is meant to change what they owe."
         )
     lines = list(invoice.invoiceadjustment_set.all())
@@ -13069,6 +13179,7 @@ def set_invoice_renewal(request, params: dict[str, Any]) -> dict[str, Any]:
     Applies the member discount and alternate split, so the answer gives the new total. **Permission is
     the invoice's own**: auction invoices ask the auction, club invoices ask the club.
     """
+    params = _aliased(params, {"name": "person", "bidder_number": "person"})
     from .views import check_club_permission
     from .views.base import _sync_tos_alternate_split
 
@@ -13153,7 +13264,16 @@ def resend_member_card(request, params: dict[str, Any]) -> dict[str, Any]:
         return _error(f"{untrusted_short(member.display_name)} is marked do-not-contact, so no email was sent.")
     if not club.can_send_email:
         return _error(NO_MAILING_ADDRESS.format(club=club.name))
-    send_membership_card_email(member)
+    # As ClubMemberResendCardView: a send that wasn't queued is a refusal, never "Emailed".
+    try:
+        sent = send_membership_card_email(member)
+    except Exception:
+        logger.exception("Palette failed to resend a membership card to club member %s", member.pk)
+        sent = False
+    if not sent:
+        return _error(
+            f"I couldn't email {untrusted_short(member.display_name)}'s card just now. Try again in a minute."
+        )
     ClubHistory.objects.create(
         club=club,
         user=user,
@@ -13317,7 +13437,10 @@ def find_lots_by_feedback(request, params: dict[str, Any]) -> dict[str, Any]:
         "count": total,
         "showing": len(rows),
         "offset": offset,
-        "summary": f"{total} lots {scope} have matching feedback.{_showing(total, limit, offset)}",
+        "summary": (
+            f"{total} lot{'' if total == 1 else 's'} {scope} {'has' if total == 1 else 'have'} matching feedback."
+            f"{_showing(total, limit, offset)}"
+        ),
     }
 
 
@@ -13528,6 +13651,7 @@ def rotate_lot_image(request, params: dict[str, Any]) -> dict[str, Any]:
     """Rotate a lot's photo or pick its thumbnail (``ImagesRotate``, ``ImagesPrimary``). Permission is
     ``Lot.image_permission_check``.
     """
+    params = _aliased(params, {"image": "image_id"})
     from .models import LotImage
 
     user = request.user
@@ -15388,7 +15512,8 @@ register(
             "after_sending": "string, optional. What the visitor sees once it's sent.",
             "email_answers_to": "string, optional. Comma-separated addresses; blank for the club's contact address.",
             "event": "string, optional. For an event sign-up: the club event, by title.",
-            "price": "integer, optional. For an event sign-up: whole dollars per person, paid by PayPal or Square.",
+            "price": "integer, optional. For an event sign-up: whole dollars per person, paid by PayPal or Square if "
+            "connected, otherwise at the event.",
             "places": "integer, optional. For an event sign-up: how many can sign up.",
             "open": "boolean, optional, default true. False stops it taking answers.",
             "questions": (
@@ -15747,8 +15872,8 @@ register(
     Action(
         name="rename_dropdown_option",
         description=(
-            "Rename one option on an auction's custom dropdown. Lots that already picked the old name "
-            "keep it. Auction admins only."
+            "Rename one option on an auction's custom dropdown. Lots that picked it get the new name. "
+            "Auction admins only."
         ),
         params={
             "option": "string, required. The option's current name.",
@@ -17704,8 +17829,9 @@ def _document_or_problem(request, params: dict[str, Any]):
     if not said:
         return None, _need("Which document? Give its number or its title.")
     documents = visible_documents(request.user).select_related("club")
-    if said.isdigit():
-        document = documents.filter(pk=int(said)).first()
+    if said.isdecimal():
+        # Past a BIGINT the database errors instead of finding nothing.
+        document = documents.filter(pk=int(said)).first() if int(said) < 2**63 else None
         if document is None:
             return None, _error(f"There's no document {said} in any library you can see.")
         return document, None
@@ -17805,6 +17931,7 @@ def _library_scope(request, params: dict[str, Any]):
 
 def search_documents(request, params: dict[str, Any]) -> dict[str, Any]:
     """Search the library the way ``/library/?q=`` does, through :func:`auctions.documents.search.search`."""
+    params = _aliased(params, {"q": "query", "question": "query", "search": "query"})
     from .documents.search import search
 
     query = _str(params, "query")
@@ -17839,6 +17966,7 @@ def search_documents(request, params: dict[str, Any]) -> dict[str, Any]:
 
 def read_document(request, params: dict[str, Any]) -> dict[str, Any]:
     """A page of one document's text, with what it is tagged with. The same text ``/library/<n>/`` shows."""
+    params = _aliased(params, {"name": "document", "title": "document", "id": "document", "offset": "start"})
     document, problem = _document_or_problem(request, params)
     if problem:
         return problem
@@ -17851,7 +17979,8 @@ def read_document(request, params: dict[str, Any]) -> dict[str, Any]:
         "status": document.get_status_display(),
         "topics": document.topic_labels,
         "species": list(document.species.order_by("scientific_name").values_list("scientific_name", flat=True)),
-        "notes": document.notes,
+        # What the reader left out, written by a model reading somebody else's file: fenced like the text.
+        "notes": untrusted(document.notes),
         "start": start,
         "end": end,
         "length": total,
@@ -17871,6 +18000,7 @@ def read_document(request, params: dict[str, Any]) -> dict[str, Any]:
 
 def update_document(request, params: dict[str, Any]) -> dict[str, Any]:
     """Correct a document's title, author, year or topics, through the edit page's own form."""
+    params = _aliased(params, {"name": "document", "id": "document"})
     from .documents.forms import DocumentEditForm
     from .documents.search import can_manage
 
@@ -17902,7 +18032,7 @@ def update_document(request, params: dict[str, Any]) -> dict[str, Any]:
     if not form.has_changed():
         return _ok(f"“{document.display_title}” already says that.", **_document_facts(document))
     form.save()
-    return _ok(f"Updated “{document.display_title}”. {via(request)}", **_document_facts(document))
+    return _ok(f"Updated “{document.display_title}”.", **_document_facts(document))
 
 
 def list_documents(request, params: dict[str, Any]) -> dict[str, Any]:
@@ -17949,6 +18079,7 @@ def add_document(request, params: dict[str, Any]) -> dict[str, Any]:
     a better model than the site's own. It is saved as a Markdown file through the upload form, so the
     size, quota, duplicate and club rules are the upload's own; the site then tags and indexes it.
     """
+    params = _aliased(params, {"name": "title", "body": "text", "markdown": "text", "content": "text"})
     from django.core.files.uploadedfile import SimpleUploadedFile
 
     from .documents import index
@@ -18007,7 +18138,7 @@ def add_document(request, params: dict[str, Any]) -> dict[str, Any]:
         "private": ", where only you can see it",
     }[visibility]
     return _ok(
-        f"Added “{title}” to {where}. It's searchable once indexed, usually within a minute. {via(request)}",
+        f"Added “{title}” to {where}. It's searchable once indexed, usually within a minute.",
         **_document_facts(document),
         **_pictures_facts(request, document),
         **_about(club=club),
@@ -18130,7 +18261,7 @@ def save_transcription(request, params: dict[str, Any]) -> dict[str, Any]:
     if not text:
         if batch and finished:
             finish(item)
-            return _ok(f"Closed “{untrusted_short(str(item))}”. {via(request)}", item=f"batch {item.pk}")
+            return _ok(f"Closed “{untrusted_short(str(item))}”.", item=f"batch {item.pk}")
         return _need("What does it say? Send the whole transcription, as Markdown.")
     title = _str(params, "title")
     if batch and not title:
@@ -18167,7 +18298,7 @@ def save_transcription(request, params: dict[str, Any]) -> dict[str, Any]:
         finish(item)
         summary += f" That was the last of “{untrusted_short(str(item))}”."
     return _ok(
-        f"{summary} {via(request)}",
+        summary,
         **_document_facts(document),
         **_pictures_facts(request, document),
         **_about(club=document.club),
@@ -18176,6 +18307,7 @@ def save_transcription(request, params: dict[str, Any]) -> dict[str, Any]:
 
 def delete_document_action(request, params: dict[str, Any]) -> dict[str, Any]:
     """Delete one document and its file, as the page's Delete button does."""
+    params = _aliased(params, {"name": "document", "id": "document", "title": "document"})
     from .documents.search import can_manage, delete_document
 
     document, problem = _document_or_problem(request, params)
@@ -18184,7 +18316,7 @@ def delete_document_action(request, params: dict[str, Any]) -> dict[str, Any]:
     if not can_manage(request.user, document):
         return _error(f"Only whoever added “{document.display_title}”, or its club's admins, can delete it.")
     title = delete_document(document)
-    return _ok(f"Deleted “{title}” from the library. {via(request)}")
+    return _ok(f"Deleted “{title}” from the library.")
 
 
 _DOCUMENT_PARAM = "string, required. The document's number (from search_documents) or its title."
@@ -18820,6 +18952,10 @@ _PALETTE = "The palette's own endpoint. It is the thing running the skills."
 
 #: Views with no skill, and why.
 NOT_A_SKILL: dict[str, str] = {
+    "AuctionShowHighBidder": (
+        "The 'Reveal max bid' link beside an in-person lot's high bid; it records in the lot's history that an "
+        "admin looked, which is all it is for."
+    ),
     "ClubSiteFormAnswersView": (
         "Its only write is deleting one visitor's answer, a click beside it; read_site_form_answers reads "
         "them for an agent."
@@ -19203,6 +19339,11 @@ NOT_A_SKILL: dict[str, str] = {
         "Every reason for wanting a sponsor gone is answered by marking them do not contact, which "
         "keeps the address on the list so nobody writes to them again by accident. Deleting the row "
         "loses exactly that protection."
+    ),
+    "UnsubscribeView": (
+        "The opt-out link in an email's footer, pressed by whoever holds that email, signed in or not, "
+        "and by mail clients' own Unsubscribe button. A signed-in person already changes the same "
+        "settings through update_preferences."
     ),
     "DonationUnsubscribeView": (
         "The vendor's own opt-out, performed by a stranger with no account on this site from a link "

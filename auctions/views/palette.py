@@ -105,7 +105,7 @@ class UserAPIKeyView(View):
         if disconnect:
             from auctions.mcp import auth as mcp_auth
 
-            pk = int(disconnect) if disconnect.isdigit() else 0
+            pk = int(disconnect) if disconnect.isascii() and disconnect.isdigit() else 0
             if mcp_auth.disconnect_app(request.user, pk, admin=request.POST.get("endpoint") == "admin"):
                 messages.info(request, "Disconnected. It will ask you to sign in again if you reconnect it.")
             else:
@@ -114,7 +114,9 @@ class UserAPIKeyView(View):
         revoke = request.POST.get("revoke", "").strip()
         if revoke:
             # Revoked, not deleted, so last use stays visible. ``isdigit``: a non-numeric pk would raise.
-            UserAPIKey.objects.filter(pk=revoke if revoke.isdigit() else 0, user=request.user).update(is_active=False)
+            # ``isascii`` too: "²".isdigit() is True and still isn't a number.
+            pk = int(revoke) if revoke.isascii() and revoke.isdigit() else 0
+            UserAPIKey.objects.filter(pk=pk, user=request.user).update(is_active=False)
             messages.info(request, "That key has been revoked and will stop working immediately.")
             return redirect(reverse("user_api_keys"))
         name = request.POST.get("name", "").strip()

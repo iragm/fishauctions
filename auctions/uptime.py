@@ -131,12 +131,18 @@ def longest_quiet(now: datetime | None = None) -> list[dict[str, Any]]:
     ]
 
 
-def uptime() -> dict[str, Any]:
-    """Boot and start times for ``site_health``, as ISO timestamps; ``None`` where one can't be read."""
-    return {
+def uptime(quiet: bool = True) -> dict[str, Any]:
+    """Boot and start times for ``site_health``, as ISO timestamps; ``None`` where one can't be read.
+
+    ``quiet=False`` leaves out the quiet stretches, which read a day of page views: the half-hourly
+    health check wants only the start times.
+    """
+    started = {
         "host_booted": _iso(host_booted()),
         "containers_started": {"django": _iso(container_started()), **_celery_started()},
         "database_started": _database_started(),
         "redis_started": _redis_started(),
-        "longest_without_page_views_24h": longest_quiet(),
     }
+    if quiet:
+        started["longest_without_page_views_24h"] = longest_quiet()
+    return started

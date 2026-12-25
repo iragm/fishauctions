@@ -10,6 +10,8 @@ import channels.layers
 import requests
 from asgiref.sync import async_to_sync
 from django.conf import settings
+from django.contrib.auth.mixins import LoginRequiredMixin
+from django.core.cache import cache
 from django.core.exceptions import ImproperlyConfigured
 from django.db import transaction
 from django.db.models import (
@@ -121,15 +123,20 @@ class PayPalWebhookView(PayPalAPIMixin, View):
             return HttpResponse(status=500)
 
         # Call PayPal verify webhook signature endpoint
-        verify_resp = requests.post(
-            f"{settings.PAYPAL_API_BASE}/v1/notifications/verify-webhook-signature",
-            headers={
-                "Authorization": f"Bearer {access_token}",
-                "Content-Type": "application/json",
-            },
-            json=verify_payload,
-            timeout=10,
-        )
+        try:
+            verify_resp = requests.post(
+                f"{settings.PAYPAL_API_BASE}/v1/notifications/verify-webhook-signature",
+                headers={
+                    "Authorization": f"Bearer {access_token}",
+                    "Content-Type": "application/json",
+                },
+                json=verify_payload,
+                timeout=10,
+            )
+        except requests.RequestException as exc:
+            # PayPal retries a non-2xx delivery, so a timeout here loses nothing.
+            logger.warning("PayPal verify-webhook-signature unreachable: %s", exc)
+            return HttpResponse(status=503)
         try:
             verify_resp.raise_for_status()
         except requests.HTTPError as exc:
@@ -232,10 +239,11 @@ class PayPalWebhookView(PayPalAPIMixin, View):
                 logger.info("Capture webhook resolved order_id=%s reference_id=%s", order_id, reference_id)
 
                 invoice = Invoice.objects.filter(pk=reference_id).first()
-                if invoice:
+                # Only an auction has a checkout screen to tell; a club's dues invoice has no auction.
+                if invoice and invoice.auction_id:
                     channel_layer = channels.layers.get_channel_layer()
                     async_to_sync(channel_layer.group_send)(
-                        f"auctions_{invoice.auction.pk}",
+                        f"auctions_{invoice.auction_id}",
                         {"type": "capture_complete", "pk": invoice.pk},
                     )
             except Exception:
@@ -249,13 +257,14 @@ class PayPalWebhookView(PayPalAPIMixin, View):
                 reference_id = purchase_unit.get("reference_id")
                 logger.info("PayPal webhook CHECKOUT.ORDER.APPROVED reference_id=%s", reference_id)
                 invoice = Invoice.objects.filter(pk=reference_id).first()
-                if invoice:
+                # A club's dues invoice has no auction: invoice.auction.pk was a 500, which PayPal retries.
+                if invoice and invoice.auction_id:
                     channel_layer = channels.layers.get_channel_layer()
                     async_to_sync(channel_layer.group_send)(
-                        f"auctions_{invoice.auction.pk}",
+                        f"auctions_{invoice.auction_id}",
                         {"type": "invoice_approved", "pk": invoice.pk},
                     )
-            except ValueError:
+            except (ValueError, IndexError):
                 logger.exception("Failed to extract reference_id for CHECKOUT.ORDER.APPROVED: %s", resource)
             return JsonResponse({"status": "ok"})
 
@@ -907,7 +916,7 @@ class SquareWebhookView(SquareAPIMixin, View):
                                 "amount": -abs(refund_amount),  # Ensure negative for refund
                                 "currency": payment_record.currency,
                                 "payment_method": "Square Refund",
-                                "memo": refund.get("reason", "")[:500],
+                                "memo": (refund.get("reason") or "")[:500],
                             },
                         )
 
@@ -939,7 +948,7 @@ class SquareWebhookView(SquareAPIMixin, View):
         return HttpResponse(status=200)
 
 
-class QuickCheckout(AuctionViewMixin, TemplateView):
+class QuickCheckout(LoginRequiredMixin, AuctionViewMixin, TemplateView):
     """Enter a bidder number or name and mark their invoice paid (issue #292)."""
 
     template_name = "auctions/quick_checkout.html"
@@ -950,6 +959,10 @@ class QuickCheckout(AuctionViewMixin, TemplateView):
         # Always shipped; the template hides the camera on larger screens.
         context["show_camera_scanner"] = True
         return context
+
+
+# Long enough to cover one person at the checkout table; a PayPal order expires after three hours.
+CHECKOUT_LINK_CACHE_SECONDS = 15 * 60
 
 
 class QuickCheckoutHTMX(AuctionViewMixin, PayPalAPIMixin, SquareAPIMixin, TemplateView):
@@ -976,6 +989,17 @@ class QuickCheckoutHTMX(AuctionViewMixin, PayPalAPIMixin, SquareAPIMixin, Templa
                 return member.bidder_number
         return term
 
+    @classmethod
+    def _checkout_link_cache_key(cls, provider, invoice):
+        """One payment link per invoice, amount and payee: every search keystroke re-renders this
+        partial. A payment changes the amount, and reconnecting another account changes the payee."""
+        if provider == "paypal":
+            payee = cls.paypal_merchant_for(invoice)
+        else:
+            seller = invoice.auction.effective_square_seller if invoice.auction else None
+            payee = getattr(seller, "square_merchant_id", None) or getattr(seller, "pk", None)
+        return f"quick_checkout_{provider}_link:{invoice.pk}:{invoice.rounded_net_after_payments}:{payee}"
+
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
         context["auction"] = self.auction
@@ -995,20 +1019,33 @@ class QuickCheckoutHTMX(AuctionViewMixin, PayPalAPIMixin, SquareAPIMixin, Templa
                 invoice = context["tos"].invoice
                 context["invoice"] = invoice
                 _ensure_invoice_renewal_state(invoice)
-            if invoice:
+            # The app hides both QR codes (Tap to Pay replaces them), so don't make the orders behind them.
+            if invoice and not getattr(self.request, "is_mobile_app", False):
                 # The PayPal QR relies on webhooks to update this screen; own-credential clubs have none.
                 if (
                     invoice.show_paypal_button
                     and not invoice.reason_for_payment_not_available
                     and not invoice.paypal_credentials
                 ):
-                    try:
-                        context["paypal_qr_code_link"] = self.create_order(invoice)
-                    except Exception:
-                        logger.warning("PayPal order creation failed for invoice %s", invoice.pk, exc_info=True)
+                    cache_key = self._checkout_link_cache_key("paypal", invoice)
+                    link = cache.get(cache_key)
+                    if not link:
+                        try:
+                            link = self.create_order(invoice)
+                        except Exception:
+                            logger.warning("PayPal order creation failed for invoice %s", invoice.pk, exc_info=True)
+                        if link:
+                            cache.set(cache_key, link, CHECKOUT_LINK_CACHE_SECONDS)
+                    if link:
+                        context["paypal_qr_code_link"] = link
                 # Generate Square QR code if available
                 if invoice.show_square_button and not invoice.reason_for_payment_not_available:
-                    payment_url, error_message = self.create_payment_link(invoice)
+                    cache_key = self._checkout_link_cache_key("square", invoice)
+                    payment_url, error_message = cache.get(cache_key), None
+                    if not payment_url:
+                        payment_url, error_message = self.create_payment_link(invoice)
+                        if payment_url:
+                            cache.set(cache_key, payment_url, CHECKOUT_LINK_CACHE_SECONDS)
                     if payment_url:
                         context["square_qr_code_link"] = payment_url
                     elif error_message:

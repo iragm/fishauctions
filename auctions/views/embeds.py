@@ -253,7 +253,12 @@ def _viewer_runs_this_club(request, club):
     # One query: public endpoint hit on every page load of the club's site.
     return (
         ClubMember.objects.filter(club=club, user=request.user, is_deleted=False)
-        .filter(Q(permission_admin=True) | Q(permission_manage_auctions=True) | Q(permission_edit_club=True))
+        .filter(
+            Q(permission_admin=True)
+            | Q(permission_manage_auctions=True)
+            | Q(permission_edit_club=True)
+            | Q(permission_send_announcements=True)
+        )
         .exists()
     )
 
@@ -317,7 +322,7 @@ class ClubPastEventsEmbedView(ClubEventsEmbedView):
 CLUB_ANNOUNCEMENTS_EMBED_MAX = 3
 
 
-def _club_announcements_embed_rows(club, count):
+def _club_announcements_embed_rows(club, count, *, count_view=True):
     """The club's latest announcements marked "show on website", for the embed."""
     rows = []
     shown = announcements.latest_for_website(club, count)
@@ -330,8 +335,9 @@ def _club_announcements_embed_rows(club, count):
                 "posted": created.isoformat(),
             }
         )
-    # Every format counts, JSON included.
-    announcements.record_website_views(shown)
+    # Every format counts, JSON included; the club's own officers don't.
+    if count_view:
+        announcements.record_website_views(shown)
     return rows
 
 
@@ -349,7 +355,7 @@ class ClubAnnouncementsEmbedView(View):
             count = 1
         count = max(1, min(count, CLUB_ANNOUNCEMENTS_EMBED_MAX))
 
-        rows = _club_announcements_embed_rows(club, count)
+        rows = _club_announcements_embed_rows(club, count, count_view=not _viewer_runs_this_club(request, club))
         embed_mode = embed_mode_from_request(request)
         if embed_mode is None:
             return embed_json({"club": club.name, "announcements": rows})
@@ -516,8 +522,9 @@ class ClubAnnouncementsView(LoginRequiredMixin, ClubViewMixin, TemplateView):
 
     def dispatch(self, request, *args, **kwargs):
         self.get_club(kwargs.get("slug", ""))
-        # Its own permission: one press reaches Discord, phones and the mailing list.
-        if not self.user_has_club_permission("permission_send_announcements"):
+        # Its own permission: one press reaches Discord, phones and the mailing list. Signed out goes on
+        # to LoginRequiredMixin's sign-in redirect.
+        if request.user.is_authenticated and not self.user_has_club_permission("permission_send_announcements"):
             raise PermissionDenied()
         return super().dispatch(request, *args, **kwargs)
 
@@ -590,7 +597,7 @@ class ClubAnnouncementRetractView(LoginRequiredMixin, ClubViewMixin, View):
 
     def dispatch(self, request, *args, **kwargs):
         self.get_club(kwargs.get("slug", ""))
-        if not self.user_has_club_permission("permission_send_announcements"):
+        if request.user.is_authenticated and not self.user_has_club_permission("permission_send_announcements"):
             raise PermissionDenied()
         return super().dispatch(request, *args, **kwargs)
 
@@ -633,7 +640,8 @@ class ClubWebsiteIntegrationView(LoginRequiredMixin, ClubViewMixin, TemplateView
 
     def dispatch(self, request, *args, **kwargs):
         self.get_club(kwargs.get("slug", ""))
-        if not (self.can_manage_auctions or self.can_edit_settings):
+        # Signed out goes on to LoginRequiredMixin's sign-in redirect.
+        if request.user.is_authenticated and not (self.can_manage_auctions or self.can_edit_settings):
             raise PermissionDenied()
         return super().dispatch(request, *args, **kwargs)
 

@@ -1,7 +1,6 @@
 """The numbers on an auction's stats page, and the invoice wording that quotes them."""
 
 import datetime
-import json
 import re
 from decimal import Decimal
 from unittest.mock import patch
@@ -14,7 +13,6 @@ from django.utils import timezone
 from auctions.models import (
     Auction,
     AuctionTOS,
-    Bid,
     Club,
     ClubMoney,
     Invoice,
@@ -302,15 +300,6 @@ class SellPriceChartBinTests(TestCase):
             quantity=1,
         )
 
-    def _fallback_view(self, auction):
-        """A view instance for the fallback branch (no cached_stats)."""
-        from auctions.views import AuctionStatsLotSellPricesJSONView
-
-        view = AuctionStatsLotSellPricesJSONView()
-        view.auction = auction
-        view.compare_auction = None
-        return view
-
     @staticmethod
     def _bar_range(label):
         """(lower, upper) for a priced label like "$3-5", or None."""
@@ -343,49 +332,6 @@ class SellPriceChartBinTests(TestCase):
                 len(stats["data"][0]),
                 f"length mismatch for prices {prices}",
             )
-
-    def test_view_fallback_labels_and_data_have_equal_length(self):
-        # For a $25 top price the old fallback produced 16 labels against 17 data points.
-        auction = self._auction()
-        seller = self._tos(auction)
-        self._lot(auction, seller, 25)
-        view = self._fallback_view(auction)
-        self.assertIsNone(auction.cached_stats)  # confirm we are exercising the fallback branch
-        labels = view.get_labels()
-        row = view.get_data()[0]
-        self.assertEqual(len(labels), len(row))
-
-    def test_fallback_priced_lot_lands_in_labeled_bar(self):
-        auction = self._auction()
-        seller = self._tos(auction)
-        self._lot(auction, seller, 25)
-        view = self._fallback_view(auction)
-        self.assertIsNone(auction.cached_stats)
-        self._assert_price_in_labeled_bar(view.get_labels(), view.get_data()[0], 25)
-
-    def test_cached_priced_lot_lands_in_labeled_bar(self):
-        auction = self._auction()
-        seller = self._tos(auction)
-        self._lot(auction, seller, 25)
-        auction.cached_stats = {"lot_sell_prices": auction.set_stat_lot_sell_prices()}
-        auction.save()
-        view = self._fallback_view(auction)
-        self._assert_price_in_labeled_bar(view.get_labels(), view.get_data()[0], 25)
-
-    def test_view_fallback_matches_cached_stats(self):
-        auction = self._auction()
-        seller = self._tos(auction)
-        for price in (5, 12, 25, 500):
-            self._lot(auction, seller, price)
-        fallback = self._fallback_view(auction)
-        fallback_labels = fallback.get_labels()
-        fallback_data = fallback.get_data()
-
-        auction.cached_stats = {"lot_sell_prices": auction.set_stat_lot_sell_prices()}
-        auction.save()
-        cached = self._fallback_view(auction)
-        self.assertEqual(fallback_labels, cached.get_labels())
-        self.assertEqual(fallback_data, cached.get_data())
 
     def test_boundary_value_goes_to_upper_bin(self):
         # A $25 top keeps bins width 2; a lot priced exactly 3 belongs to "3-5".
@@ -439,6 +385,13 @@ class SellPriceChartBinTests(TestCase):
         self._lot(auction, seller, 25, banned=True)
         after = sum(auction.set_stat_lot_sell_prices()["data"][0][1:])
         self.assertEqual(after, 1, "adding a banned lot must not change the priced-bar totals")
+
+    def test_cached_priced_lot_lands_in_labeled_bar(self):
+        auction = self._auction()
+        seller = self._tos(auction)
+        self._lot(auction, seller, 25)
+        stats = auction.set_stat_lot_sell_prices()
+        self._assert_price_in_labeled_bar(stats["labels"], stats["data"][0], 25)
 
 
 class ParticipantCountTests(TestCase):
@@ -1122,83 +1075,6 @@ class StatsBannedExclusionReviewTests(TestCase):
         self.assertEqual(len(stats["data"][0]), 2, "banned lot must not add an extra auctioneer-speed point")
 
 
-class StatsBiddersChartReviewTests(TestCase):
-    """AuctionLotBiddersChartData: 7+ bidders bucketed, bidless sold lots not "Not sold", distinct users."""
-
-    def setUp(self):
-        self.creator = User.objects.create_user("bidderstats_creator", "bidderstats@example.com", "pw")
-        self.club = Club.objects.create(name="Bidder Stats Club")
-        self._n = 0
-
-    def _auction(self):
-        auction = Auction.objects.create(
-            created_by=self.creator,
-            title="Bidder Stats Auction",
-            is_online=True,
-            date_start=datetime.datetime(2026, 3, 15, 12, 0, tzinfo=datetime.timezone.utc),
-            date_end=datetime.datetime(2026, 3, 16, 12, 0, tzinfo=datetime.timezone.utc),
-            club=self.club,
-        )
-        PickupLocation.objects.create(name="Bidder Stats Pickup", auction=auction, pickup_time=timezone.now())
-        return auction
-
-    def _tos(self, auction):
-        self._n += 1
-        return AuctionTOS.objects.create(
-            name=f"Person {self._n}",
-            auction=auction,
-            pickup_location=PickupLocation.objects.filter(auction=auction).first(),
-        )
-
-    def _lot(self, auction, seller, *, sold=True):
-        self._n += 1
-        return Lot.objects.create(
-            lot_name=f"Bidder lot {self._n}",
-            auction=auction,
-            auctiontos_seller=seller,
-            winning_price=Decimal(10) if sold else None,
-            active=False,
-            quantity=1,
-        )
-
-    def _chart_data(self, auction):
-        from auctions.views import AuctionLotBiddersChartData
-
-        view = AuctionLotBiddersChartData()
-        view.auction = auction
-        return json.loads(view.get().content)["data"]
-
-    def test_more_than_six_bidders_counted_in_top_bucket(self):
-        auction = self._auction()
-        seller = self._tos(auction)
-        lot = self._lot(auction, seller)
-        for i in range(7):
-            bidder = User.objects.create_user(f"bidder7_{i}", f"bidder7_{i}@example.com", "pw")
-            Bid.objects.create(user=bidder, lot_number=lot, amount=10 + i)
-        data = self._chart_data(auction)
-        self.assertEqual(data[6], 1, "a lot with 7 bidders must be counted in the 6+ bucket")
-        self.assertEqual(sum(data), 1, "the 7-bidder lot must not be dropped")
-
-    def test_sold_lot_with_no_bids_not_counted_as_unsold(self):
-        auction = self._auction()
-        seller = self._tos(auction)
-        self._lot(auction, seller, sold=True)
-        data = self._chart_data(auction)
-        self.assertEqual(data[0], 0, "a sold lot must never be counted as 'Not sold'")
-        self.assertEqual(data[1], 1, "a sold lot with no recorded bids floors at the 1-bidder bucket")
-
-    def test_distinct_bidders_counted_not_raw_bid_rows(self):
-        auction = self._auction()
-        seller = self._tos(auction)
-        lot = self._lot(auction, seller)
-        bidder = User.objects.create_user("repeat_bidder", "repeat_bidder@example.com", "pw")
-        for amount in (10, 11, 12):
-            Bid.objects.create(user=bidder, lot_number=lot, amount=amount)
-        data = self._chart_data(auction)
-        self.assertEqual(data[1], 1, "repeated bids from one user count as a single bidder")
-        self.assertEqual(data[3], 0, "raw Bid rows must not be counted as distinct bidders")
-
-
 class StatsCompareSlugGuardReviewTests(StandardTestCase):
     """An invalid ?compare= slug doesn't 500 the stats page."""
 
@@ -1208,6 +1084,35 @@ class StatsCompareSlugGuardReviewTests(StandardTestCase):
         response = self.client.get(url)
         self.assertEqual(response.status_code, 200, "a bad ?compare= slug must not 500")
         self.assertIsNone(response.context.get("compare_auction"), "a bad compare slug must not set compare_auction")
+
+
+class StatsPagePermissionTests(StandardTestCase):
+    """What the retired chart endpoints' tests guarded, now on the page that draws the charts."""
+
+    def test_compare_with_someone_elses_auction_is_ignored(self):
+        stranger = User.objects.create_user(username="stats_stranger", password="x")
+        theirs = Auction.objects.create(
+            created_by=stranger,
+            title="Not yours",
+            is_online=True,
+            date_start=timezone.now() - datetime.timedelta(days=3),
+            date_end=timezone.now() - datetime.timedelta(days=2),
+        )
+        self.client.force_login(self.user)
+        response = self.client.get(f"/auctions/{self.online_auction.slug}/stats/?compare={theirs.slug}")
+        self.assertEqual(response.status_code, 200)
+        self.assertIsNone(response.context.get("compare_auction"))
+        self.assertNotContains(response, "Not yours")
+
+    def test_compare_with_an_auction_you_run_is_used(self):
+        self.client.force_login(self.user)
+        response = self.client.get(f"/auctions/{self.online_auction.slug}/stats/?compare={self.in_person_auction.slug}")
+        self.assertEqual(response.context["compare_auction"], self.in_person_auction)
+
+    def test_a_participant_who_is_not_an_admin_is_refused(self):
+        self.client.force_login(self.userB)
+        response = self.client.get(f"/auctions/{self.online_auction.slug}/stats/")
+        self.assertNotEqual(response.status_code, 200)
 
 
 class LotsAddedAndLabelsPrintedByTests(StandardTestCase):

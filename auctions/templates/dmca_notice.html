@@ -15,7 +15,7 @@
     <div>
       Use this if something on this site uses your photo, text or other work without permission.
       It goes straight to our designated copyright agent{% if agent %}, {{ agent.name }}{% endif %}.
-      <a href="{% url 'dmca' %}">What happens next, and how to send a counter-notice.</a>
+      {% if agent %}<a href="{% url 'dmca' %}">What happens next, and how to send a counter-notice.</a>{% endif %}
     </div>
   </div>
 

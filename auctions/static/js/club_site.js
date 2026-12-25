@@ -6,8 +6,9 @@
  *   on a phone the whole menu is behind it. In edit mode everything shows, so it can all be dragged.
  * - On a phone a long club name gets smaller to fit, then gives way to the club's short name; its editors
  *   are told, with a link to change the short name.
- * - On this site's pages under /a/, the club's own tools (club_sidebar.html) are reached from this menu,
- *   as "Club tools", instead of from a button of their own.
+ * - Those who run the club get "Club tools" in the menu (club_sites.club_tools, drawn by the header), in
+ *   place of the club page's sidebar. Where a page still draws that sidebar (another club's page), its
+ *   drawer opens from the menu as "Club tools" instead of from a button of its own.
  * - Someone signed in on the main site is signed in here too: once a visit, the page takes a quick
  *   trip there and back (views/club_site.py: club_site_sso_start with silent=1). Someone who isn't
  *   comes straight back, signed out, and is never asked to sign in. sessionStorage keeps it to once
