@@ -407,14 +407,14 @@ class AddAuctionUsersToClub(LoginRequiredMixin, AuctionViewMixin, View):
         )
         added = []
         skipped_count = 0
-        # Who is already a member, in one query; emails matched case-insensitively. A deactivated
-        # member isn't in the club: they're reactivated rather than skipped and counted as a member.
+        removed_seen = set()
+        # Who is already a member, in one query; emails matched case-insensitively. A deactivated member
+        # (removed, or left) isn't counted as in the club, and isn't brought back by one bulk click: a
+        # removal was deliberate. The single-person add can still bring someone back.
         members_by_email = {}
         members_by_user = {}
         removed_by_email = {}
         removed_by_user = {}
-        # Someone who pressed Leave club stays out: only members an organizer removed come back.
-        left_on_their_own = left_the_club_themselves(club)
         for member in ClubMember.objects.filter(club=club).only("pk", "email", "user_id", "is_deleted"):
             by_email, by_user = (
                 (removed_by_email, removed_by_user) if member.is_deleted else (members_by_email, members_by_user)
@@ -433,26 +433,21 @@ class AddAuctionUsersToClub(LoginRequiredMixin, AuctionViewMixin, View):
             removed = (tos.email and removed_by_email.get(tos.email.lower())) or (
                 tos.user_id and removed_by_user.get(tos.user_id)
             )
-            if removed and removed.pk in left_on_their_own:
-                skipped_count += 1
-                continue
             if removed:
-                removed.is_deleted = False
-                removed.save(update_fields=["is_deleted"])
-                member = removed
-            else:
-                member = ClubMember.objects.create(
-                    club=club,
-                    user=tos.user,
-                    name=tos.name or "",
-                    email=tos.email,
-                    phone_number=tos.phone_number or "",
-                    address=tos.address or "",
-                    source=str(auction.title)[:200],
-                    added_by=request.user,
-                    # Participants, not people who asked to join; they're welcomed when they first pay.
-                    send_welcome_email=False,
-                )
+                removed_seen.add(removed.pk)  # once, however many rows they have
+                continue
+            member = ClubMember.objects.create(
+                club=club,
+                user=tos.user,
+                name=tos.name or "",
+                email=tos.email,
+                phone_number=tos.phone_number or "",
+                address=tos.address or "",
+                source=str(auction.title)[:200],
+                added_by=request.user,
+                # Participants, not people who asked to join; they're welcomed when they first pay.
+                send_welcome_email=False,
+            )
             # Keep the maps current, so two rows with one email aren't both added.
             if tos.email:
                 members_by_email[tos.email.lower()] = True
@@ -460,12 +455,15 @@ class AddAuctionUsersToClub(LoginRequiredMixin, AuctionViewMixin, View):
                 members_by_user[tos.user_id] = True
             added.append(member)
         added_count = len(added)
+        removed_count = len(removed_seen)
+        removed_note = f"  {removed_count} no longer in the club left out." if removed_count else ""
 
         if added_count:
             messages.success(
                 request,
                 f"Added {added_count} user{'s' if added_count != 1 else ''} to {club.name}."
-                + (f"  {skipped_count} already in club." if skipped_count else ""),
+                + (f"  {skipped_count} already in club." if skipped_count else "")
+                + removed_note,
             )
             auction.create_history(
                 applies_to="USERS",
@@ -480,18 +478,17 @@ class AddAuctionUsersToClub(LoginRequiredMixin, AuctionViewMixin, View):
                 members=added,
             )
         else:
-            messages.info(
-                request,
-                f"No new users to add — all {skipped_count} participant{'s' if skipped_count != 1 else ''} with an email are already in {club.name}."
-                if skipped_count
-                else "No participants with email addresses found.",
-            )
+            if skipped_count or removed_count:
+                summary = f"No new users to add: {skipped_count} already in {club.name}.{removed_note}"
+            else:
+                summary = "No participants with email addresses found."
+            messages.info(request, summary)
         return redirect(reverse("auction_tos_list", kwargs={"slug": auction.slug}))
 
 
 def left_the_club_themselves(club, member_ids=None):
     """Deactivated members of ``club`` who pressed Leave club (``services.leave_club`` writes that
-    history), as opposed to ones an organizer removed. Adding people from an auction leaves them out."""
+    history), as opposed to ones an organizer removed. The single-person add won't bring them back."""
     left = ClubMember.objects.filter(
         club=club, is_deleted=True, history__club=club, history__action__endswith=" left the club"
     )

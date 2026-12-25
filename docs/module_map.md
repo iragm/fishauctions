@@ -714,7 +714,7 @@ this only quotes its opening sentence.
 - **`test_mobile_offline.py`** (599 lines)
   Tests for the mobile offline-mode backend (in-person sale).
   `MobileOfflineSnapshotTests`, `MobileOfflineSyncTests`
-- **`test_mobile_payments.py`** (672 lines)
+- **`test_mobile_payments.py`** (673 lines)
   Tap to Pay from inside the app: confirming a payment, and which Square seller it routes to.
   `MobilePaymentConfirmTests`, `MobilePaymentEndpointTests`, `SquareSellerRoutingTests`, `SquareTokenHandoutAuditTests`
 - **`test_mobile_social_auth.py`** (852 lines)
@@ -956,7 +956,7 @@ this only quotes its opening sentence.
 - **`test_timezones.py`** (85 lines)
   A saved or cookie timezone of UTC is a browser that didn't know where it was, and must not stick.
   `TimezoneTests`
-- **`test_triage_2026_12_ab.py`** (500 lines)
+- **`test_triage_2026_12_ab.py`** (504 lines)
   Regression tests for the 2026-12-25 triage fixes in the auctions (A) and lots (B) slices.
 - **`test_triage_2026_12_cj.py`** (368 lines)
   Regression tests for the December 2026 triage, slices C (money) and J (background jobs).
@@ -965,7 +965,7 @@ this only quotes its opening sentence.
 - **`test_triage_2026_12_fg.py`** (333 lines)
   Regression tests for the December 2026 fix list, slices F (accounts and site pages) and G (palette).
   `ConfirmEmailOnButtonTests`, `UnsubscribeOnButtonTests`, `InvoiceToastWindowTests`, `LotSearchHistoryTests`, `CrashGroupQueriesTests`, `BinDataEmptyTests`, `OwnPointsChartTests`, `PaletteFixTests`, `SourceArchiveCapTests`, `TOSValidationLoggingTests`
-- **`test_triage_2026_12_hi.py`** (345 lines)
+- **`test_triage_2026_12_hi.py`** (353 lines)
   Regression tests for slices H and I of the 2026-12-25 fix list (MCP and AI; species, speakers, mobile).
 - **`test_triage_2026_12_k.py`** (326 lines)
   Regression tests for slice K of the 2026-12-25 fix list (models.py and its two helper modules).
@@ -1282,7 +1282,7 @@ The site's Model Context Protocol server, and the tool catalogue behind it.
 - **`offline.py`** (542 lines)
   Offline mode for the app's in-person sale screens.
   `get_last_admin_auction`, `build_snapshot`, `apply_ops`
-- **`payments.py`** (632 lines)
+- **`payments.py`** (647 lines)
   Taking a card payment in the room, through the app's Tap to Pay.
   `PaymentVerificationError`, `PaymentAlreadyChargedError`, `TapToPayAttemptOpen`, `SquareReconnectRequired`, `PaymentService`
 - **`printers.py`** (138 lines)
@@ -1389,7 +1389,7 @@ Every view on the site, split by the part of it the view belongs to.
   The library: the list of your own and your clubs' documents (``/library/``), adding them
 - **`embeds.py`** (774 lines)
   The snippets a club puts on its own website, and the pages behind them.
-- **`exports.py`** (1044 lines)
+- **`exports.py`** (1041 lines)
   Taking data back out: the CSV exports, the reports, and the mailing list.
 - **`help.py`** (138 lines)
   The public help at /help/: the index, one guide, and the sitemap that lets search engines find them.

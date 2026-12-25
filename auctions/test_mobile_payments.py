@@ -4,6 +4,7 @@ from decimal import Decimal
 from unittest.mock import MagicMock, patch
 
 from django.contrib.auth.models import User
+from django.test import override_settings
 from django.urls import reverse
 
 from auctions.models import (
@@ -574,6 +575,8 @@ class SquareSellerRoutingTests(StandardTestCase):
         self.assertIsNone(self.pay_invoice.club_id)
         self.assertEqual(PaymentService._get_seller_for_invoice(self.pay_invoice), club_seller)
 
+    # Outside single-club mode, running the auction is enough (inside it, see test_triage_2026_12_hi).
+    @override_settings(SINGLE_CLUB_MODE=False)
     def test_tap_to_pay_hands_out_club_token_not_creator_token(self):
         from auctions.mobile.services.payments import PaymentService
         from auctions.models import SQUARE_TAP_TO_PAY_SCOPE
@@ -583,8 +586,6 @@ class SquareSellerRoutingTests(StandardTestCase):
         club_seller.save()
         self.online_auction.club = self.club
         self.online_auction.save()
-        # The club's own token goes to its money people only (test_triage_2026_12_hi covers the refusal).
-        ClubMember.objects.create(club=self.club, user=self.admin_user, name="Treasurer", permission_money=True)
         with patch.object(SquareSeller, "get_location_id", return_value="LOC1"):
             result = PaymentService.create_mobile_payment(invoice_pk=self.pay_invoice.pk, user=self.admin_user)
         # "creator-tok" here would mean an admin got a personal merchant credential.

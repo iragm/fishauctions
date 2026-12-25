@@ -593,6 +593,8 @@ class PaymentAuthorizationEndpointTests(StandardTestCase):
         self.assertTrue(body["eligible"])
         self.assertNotIn("access_token", body)
 
+    # Outside single-club mode, running the auction is enough (inside it, see test_triage_2026_12_hi).
+    @override_settings(SINGLE_CLUB_MODE=False)
     def test_club_auction_hands_out_the_club_token_not_the_creators(self):
         club = Club.objects.create(name="TTP Club")
         club_owner = User.objects.create_user("ttpclubowner", "ttpco@example.com", "pw")
@@ -602,8 +604,6 @@ class PaymentAuthorizationEndpointTests(StandardTestCase):
         self.in_person_auction.save()
         self.user.userdata.last_auction_used = self.in_person_auction
         self.user.userdata.save()
-        # The club's token goes to its money people, not to every auction creator.
-        ClubMember.objects.create(club=club, user=self.user, permission_money=True)
 
         with patch.object(SquareSeller, "get_location_id", return_value="LOC1"):
             body = self.client.get(self.url, **_bearer(self.user)).json()

@@ -6,7 +6,7 @@ from unittest.mock import MagicMock, patch
 
 from django.contrib.auth.models import User
 from django.template.loader import render_to_string
-from django.test import RequestFactory
+from django.test import RequestFactory, override_settings
 from django.urls import NoReverseMatch, reverse
 from rest_framework_simplejwt.tokens import RefreshToken
 
@@ -133,10 +133,18 @@ class TriageHiClubSquareTokenTests(StandardTestCase):
         with patch.object(PaymentService, "_get_seller_for_invoice", return_value=seller):
             return PaymentService._check_admin_access(self.invoice, user)
 
-    def test_auction_creator_without_club_permission_is_refused(self):
+    def test_in_single_club_mode_an_auction_runner_without_club_permission_is_refused(self):
         self.assertTrue(self.online_auction.permission_check(self.user))
         self.assertEqual(self.club.effective_square_seller, self.club_seller)
-        self.assertFalse(self._allowed(self.user, self.club_seller))
+        with override_settings(SINGLE_CLUB_MODE=True):
+            self.assertFalse(self._allowed(self.user, self.club_seller))
+
+    # Outside single-club mode, running the auction is enough (inside it, see test_triage_2026_12_hi).
+    @override_settings(SINGLE_CLUB_MODE=False)
+    def test_otherwise_whoever_runs_the_auction_can_charge(self):
+        """Only club staff can attach an auction to a club there, so running it is permission enough."""
+        self.assertTrue(self._allowed(self.user, self.club_seller))
+        self.assertFalse(self._allowed(self.userB, self.club_seller))
 
     def test_money_manager_gets_it(self):
         ClubMember.objects.create(club=self.club, user=self.user, name="Treasurer", permission_money=True)
