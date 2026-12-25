@@ -237,7 +237,7 @@ class CreateLotFormTests(OpenAuctionMixin, StandardTestCase):
         Auction.objects.filter(pk=auction.pk).update(created_by=None)
         form = self._form(auction)
         form.is_valid()
-        self.assertNotIn("You've been banned from selling lots in this auction", str(form.errors))
+        self.assertNotIn("You've been banned from selling lots in this auction", form.errors.get("auction", []))
 
     def test_a_ban_by_any_admin_is_refused(self):
         auction, _location, _tos = self.make_open_auction()
@@ -251,7 +251,7 @@ class CreateLotFormTests(OpenAuctionMixin, StandardTestCase):
         UserBan.objects.create(user=self.admin_user, banned_user=self.user_with_no_lots)
         form = self._form(auction)
         self.assertFalse(form.is_valid())
-        self.assertIn("You've been banned from selling lots in this auction", str(form.errors))
+        self.assertIn("You've been banned from selling lots in this auction", form.errors.get("auction", []))
 
 
 class AuctionPageLocationTabsTests(StandardTestCase):

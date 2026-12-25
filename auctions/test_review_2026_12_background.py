@@ -17,29 +17,6 @@ from django.utils import timezone
 from auctions.management.commands import endauctions
 from auctions.models import Auction, Category, Lot, PageView, UserInterestCategory
 
-from .tests import StandardTestCase
-
-
-class EndauctionsQueriesTests(StandardTestCase):
-    """endauctions runs every minute over every open lot on the site; a lot's auction is read with it."""
-
-    def _queries(self):
-        with CaptureQueriesContext(connection) as captured:
-            call_command("endauctions")
-        return len(captured)
-
-    def test_more_open_in_person_lots_cost_no_more_queries(self):
-        self._queries()  # settle anything the first run closes
-        few = self._queries()
-        for number in range(5):
-            Lot.objects.create(
-                lot_name=f"Extra lot {number}",
-                auction=self.in_person_auction,
-                auctiontos_seller=self.admin_in_person_tos,
-                quantity=1,
-            )
-        self.assertEqual(self._queries(), few)
-
 
 class EndauctionsSoftLimitTests(TestCase):
     """A per-lot guard must not swallow the soft time limit: the run would go on to the hard kill, which

@@ -548,7 +548,7 @@ this only quotes its opening sentence.
 - **`test_direct_sales_off.py`** (109 lines)
   Selling outside an auction, switched off by ``ALLOW_USERS_TO_CREATE_LOTS``: nothing user facing offers it,
   `DirectSalesOffTests`
-- **`test_dmca.py`** (472 lines)
+- **`test_dmca.py`** (479 lines)
   What the DMCA safe harbour needs to be true, checked.
   `AgentConfigurationTests`, `DmcaPageTests`, `NoticeIntakeTests`, `NoticeRoutingTests`, `ReportContentTests`, `StrikeTests`, `TakedownRemovesTheMaterialTests`, `MobileConfigTests`, `ImageSourceLabelTests`, `AccountDeletionTests`
 - **`test_documents.py`** (1792 lines)
@@ -765,7 +765,7 @@ this only quotes its opening sentence.
 - **`test_palette_routes.py`** (164 lines)
   Tests for the palette's page catalog.
   `RouteAuditTests`, `RouteMatchingTests`, `PageContextTests`
-- **`test_palette_skills.py`** (3531 lines)
+- **`test_palette_skills.py`** (3539 lines)
   Tests for what the command palette assistant can *do*.
 - **`test_palette_sweep_fixes.py`** (457 lines)
   Regression tests for one sweep over ``palette_actions``' writes.
@@ -803,9 +803,9 @@ this only quotes its opening sentence.
 - **`test_review_2026_12_auctions.py`** (144 lines)
   Regression tests for the December 2026 review of the auction pages (slice A_auctions).
   `AuctionPagesReviewTests`, `LocationCSVReviewTests`, `BulkSellReviewTests`, `ChatSubscriptionsReviewTests`, `LotTableReviewTests`, `AuctionTOSAdminSlugReviewTests`, `TosMemoReviewTests`, `FilterInputReviewTests`
-- **`test_review_2026_12_background.py`** (149 lines)
+- **`test_review_2026_12_background.py`** (126 lines)
   Regression tests for the 2026-12-25 review of the background jobs, management commands and the admin.
-  `EndauctionsQueriesTests`, `EndauctionsSoftLimitTests`, `EmailUnseenChatsQueriesTests`, `UpdateUserInterestTests`, `AdminFixesTests`
+  `EndauctionsSoftLimitTests`, `EmailUnseenChatsQueriesTests`, `UpdateUserInterestTests`, `AdminFixesTests`
 - **`test_review_2026_12_clubs.py`** (142 lines)
   Regression tests for the December 2026 review of the club pages (slice D_clubs).
   `ClubReviewBase`, `SignedOutGoesToSignInTests`, `ImportMembersLinkTests`, `PostOnlyPagesAnswerAGetTests`, `CadenceAnswerTests`, `MemberValidationTokenTests`
