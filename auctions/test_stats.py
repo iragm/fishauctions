@@ -1106,9 +1106,7 @@ class StatsPagePermissionTests(StandardTestCase):
 
     def test_compare_with_an_auction_you_run_is_used(self):
         self.client.force_login(self.user)
-        response = self.client.get(
-            f"/auctions/{self.online_auction.slug}/stats/?compare={self.in_person_auction.slug}"
-        )
+        response = self.client.get(f"/auctions/{self.online_auction.slug}/stats/?compare={self.in_person_auction.slug}")
         self.assertEqual(response.context["compare_auction"], self.in_person_auction)
 
     def test_a_participant_who_is_not_an_admin_is_refused(self):

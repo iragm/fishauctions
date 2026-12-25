@@ -303,11 +303,12 @@ class CalendarLinkWithoutAuctionTests(StandardTestCase):
         self.assertEqual(response.status_code, 404)
 
 
-class CardScanFailureRollsBackTests(StandardTestCase):
-    """r90: a card scan whose adjustment hit a closed invoice answered "ok: false" but kept the check-in."""
+class CardScanAdjustmentFailureTests(StandardTestCase):
+    """r90: a card scan whose adjustment hit a closed invoice answered "ok: false" but kept the check-in.
+    Now it says what happened: checked in (a prepaid member mustn't stall the door), adjustment refused."""
 
-    def test_closed_invoice_scan_leaves_the_person_unchecked(self):
-        from auctions.models import Invoice
+    def test_closed_invoice_scan_checks_in_and_reports_the_adjustment(self):
+        from auctions.models import Invoice, InvoiceAdjustment
 
         club = Club.objects.create(name="Scan Club")
         Auction.objects.filter(pk=self.in_person_auction.pk).update(club=club, manage_users_through_club="checkin")
@@ -328,9 +329,13 @@ class CardScanFailureRollsBackTests(StandardTestCase):
                 "adjustment_label": "Table fee",
             },
         )
-        self.assertFalse(response.json()["ok"])
+        body = response.json()
+        self.assertTrue(body["ok"])
+        self.assertIn("cannot be adjusted", body["adjustment_error"])
+        self.assertEqual(body["adjustment_desc"], "")
         tos.refresh_from_db()
-        self.assertIsNone(tos.checked_in)
+        self.assertIsNotNone(tos.checked_in)
+        self.assertFalse(InvoiceAdjustment.objects.filter(invoice=invoice).exists())
 
 
 class DeadTemplatesGoneTests(StandardTestCase):

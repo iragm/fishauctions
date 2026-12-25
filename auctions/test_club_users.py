@@ -1255,7 +1255,8 @@ class ManageUsersThroughClubTests(TestCase):
         self.assertFalse(InvoiceAdjustment.objects.filter(invoice__auctiontos_user=tos).exists())
 
     def test_barcode_scan_adjustment_on_member_card_with_closed_invoice_errors(self):
-        """A closed invoice on the member card errors without creating another."""
+        """A closed invoice on the member card refuses the adjustment without creating another invoice; the
+        person is still checked in, and the scanner is told why the adjustment wasn't added."""
         self._enable_checkin_mode()
         member = ClubMember.objects.create(club=self.club, user=self.joiner, name="Joiner")
         tos = AuctionTOS.objects.get(auction=self.auction, clubmember=member)
@@ -1270,9 +1271,10 @@ class ManageUsersThroughClubTests(TestCase):
                 "adjustment_label": "raffle",
             },
         )
-        self.assertEqual(response.status_code, 400)
-        self.assertIn("is not open", response.json()["message"])
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("is not open", response.json()["adjustment_error"])
         self.assertFalse(InvoiceAdjustment.objects.filter(invoice__auctiontos_user=tos).exists())
+        self.assertEqual(Invoice.objects.filter(auctiontos_user=tos).count(), 1)
 
     def test_self_check_in_page(self):
         self._enable_checkin_mode()

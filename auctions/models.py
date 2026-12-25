@@ -8958,7 +8958,8 @@ class AuctionDropdown(AuctionOption):
 
     def after_rename(self, old_value):
         lots = Lot.objects.filter(auction=self.auction, custom_dropdown=old_value)
-        lots.filter(label_printed=True).update(label_needs_reprinting=True)
+        # A sold lot's label has done its job: only the ones still on the table need a new one.
+        lots.filter(label_printed=True, winning_price__isnull=True).update(label_needs_reprinting=True)
         lots.update(custom_dropdown=self.value)
 
 

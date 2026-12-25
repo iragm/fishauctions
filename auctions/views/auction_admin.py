@@ -1112,6 +1112,7 @@ class AuctionBarcodeScan(LoginRequiredMixin, AuctionViewMixin, View):
             message = "Unrecognized barcode" if check_in_only else "No club member matches that barcode."
             return JsonResponse({"ok": False, "message": message}, status=404)
         adjustment_desc = ""
+        adjustment_error = ""
         with transaction.atomic():
             # In check-in mode a bare card scan re-checks the member in, but a scan applying an
             # adjustment or bidder number to an already checked-in member keeps their original time.
@@ -1143,9 +1144,9 @@ class AuctionBarcodeScan(LoginRequiredMixin, AuctionViewMixin, View):
                     tos, adjustment_type, adjustment_amount, adjustment_label, request.user
                 )
                 if error_response:
-                    # The scanner shows a failure, so undo the check-in and bidder number made above.
-                    transaction.set_rollback(True)
-                    return error_response
+                    # The person is still checked in (a prepaid invoice mustn't stall the door line);
+                    # only the adjustment is refused, and the scanner says so.
+                    adjustment_error = json.loads(error_response.content).get("message", "")
         verb = "Checked in" if self.auction.use_check_in_mode else "Added"
         history_action = f"{verb} {tos.name} via {'self check-in scan' if check_in_only else 'barcode'}"
         if assign_bidder_number:
@@ -1161,6 +1162,7 @@ class AuctionBarcodeScan(LoginRequiredMixin, AuctionViewMixin, View):
                 "bidder_number": tos.bidder_number,
                 "verb": verb,
                 "adjustment_desc": adjustment_desc,
+                "adjustment_error": adjustment_error,
             }
         )
 

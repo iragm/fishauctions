@@ -65,7 +65,9 @@ class DropdownRenameTests(StandardTestCase):
 
     def test_lots_follow_the_rename(self):
         option = AuctionDropdown.objects.create(auction=self.online_auction, value="Red")
-        Lot.objects.filter(pk=self.lot.pk).update(custom_dropdown="Red", label_printed=True)
+        Lot.objects.filter(pk=self.lot.pk).update(custom_dropdown="Red", label_printed=True, winning_price=None)
+        sold = Lot.objects.filter(pk=self.lotC.pk)
+        sold.update(custom_dropdown="Red", label_printed=True, winning_price=10)
         Lot.objects.filter(pk=self.lotB.pk).update(custom_dropdown="Blue")
         option.value = "Crimson"
         option.save()
@@ -74,6 +76,9 @@ class DropdownRenameTests(StandardTestCase):
         self.assertEqual(self.lot.custom_dropdown, "Crimson")
         self.assertTrue(self.lot.label_needs_reprinting)
         self.assertEqual(self.lotB.custom_dropdown, "Blue")
+        sold = Lot.objects.get(pk=self.lotC.pk)
+        self.assertEqual(sold.custom_dropdown, "Crimson")
+        self.assertFalse(sold.label_needs_reprinting, "a sold lot's label has done its job")
 
 
 class AuctionMovesClubLedgerTests(StandardTestCase):

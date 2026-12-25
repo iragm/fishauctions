@@ -164,7 +164,7 @@ this only quotes its opening sentence.
 - **`duplicate_accounts.py`** (271 lines)
   Finding people who seem to have two accounts, and telling each account once that merging exists.
   `likely_duplicate_pairs`, `accounts_to_email`, `send_merge_suggestions`
-- **`email_footer.py`** (60 lines)
+- **`email_footer.py`** (76 lines)
   The identification block every email this site sends has to carry.
   `mailing_address`, `one_click_unsubscribe_headers`
 - **`email_routing.py`** (145 lines)
@@ -243,7 +243,7 @@ this only quotes its opening sentence.
 - **`model_caching.py`** (79 lines)
   ``@cached_property`` on a model, and the invalidation that makes it safe.
   `InvalidatesRelatedCache`, `CachedPropertiesMixin`
-- **`models.py`** (16999 lines)
+- **`models.py`** (17014 lines)
   The database: 80 models, mostly in one file because 29 of them form a single dependency cycle
 - **`moderation_admin.py`** (175 lines)
   The Django admin for the moderation queue: reports, copyright notices, strikes, and library documents.
@@ -307,7 +307,7 @@ this only quotes its opening sentence.
 - **`sign_in_forms.py`** (106 lines)
   The sign-in system's fields: what each box is called and what a browser may fill in or remember.
   `email_box`, `password_box`, `SignInLoginForm`, `SignInConfirmCodeForm`, `SignInChangePasswordForm`, `SignInSetPasswordForm`, `SignInResetPasswordKeyForm`, `SignInAddEmailForm`
-- **`signals.py`** (1279 lines)
+- **`signals.py`** (1282 lines)
   Signal handlers for the auctions app.
 - **`site_checks.py`** (259 lines)
   Checks for the site quietly not doing its job, which no error line would show. Read by ``site_health``.
@@ -476,7 +476,7 @@ this only quotes its opening sentence.
   Tests for Part 6 — proximity check-in & welcome (mobile ping/join/set-location).
 - **`test_club_announcements.py`** (1143 lines)
   Tests for club announcements, the website-integration snippets, and the embeds.
-- **`test_club_api_read.py`** (1451 lines)
+- **`test_club_api_read.py`** (1462 lines)
   The club REST API's read side: members, BAP lots, auctions and lots.
   `ClubAPITests`, `ClubAPIKeyMemberPermissionTests`, `ClubBapLotAPITests`, `ClubAuctionReadAPITests`, `ParseBoolEnvTests`, `RequireSecureProdSecretsTests`, `ClubAuctionIntegrationTests`
 - **`test_club_discord_link.py`** (174 lines)
@@ -521,7 +521,7 @@ this only quotes its opening sentence.
   `ClubBapSettingsViewTests`, `ClubSettingsViewTests`, `ClubEmailRoutingTests`, `RoutedSenderDisplayNameTests`, `SesSendsTheMessagesOwnFromAddressTests`, `InboundEmailRoutingAPITests`, `AuctionSlugSanitizationTests`, `AuctionEmailSenderTests`, `ClubEmailSettingsFormTests`, `ClubContactEmailPrivacyTests`
 - **`test_club_sites.py`** (4552 lines)
   Club websites (``auctions/club_sites.py``): routing by host, sign-in across, the editor and its skills.
-- **`test_club_users.py`** (1490 lines)
+- **`test_club_users.py`** (1492 lines)
   Managing people through a club rather than through an auction, and the bid API.
   `ManageUsersThroughClubTests`, `PlaceBidApiTests`
 - **`test_clubs.py`** (1394 lines)
@@ -917,7 +917,7 @@ this only quotes its opening sentence.
 - **`test_static_html.py`** (85 lines)
   ``format_html`` is never called with nothing to format, and ``static_html`` only ever takes a literal.
   `misuses`, `StaticHtmlTests`, `StaticHtmlCheckerTests`
-- **`test_stats.py`** (1280 lines)
+- **`test_stats.py`** (1309 lines)
   The numbers on an auction's stats page, and the invoice wording that quotes them.
 - **`test_stats_and_browse_views.py`** (469 lines)
   Regression tests for the lot-browsing endpoints, the superuser dashboards and the per-user and per-lot admin
@@ -956,18 +956,18 @@ this only quotes its opening sentence.
 - **`test_timezones.py`** (85 lines)
   A saved or cookie timezone of UTC is a browser that didn't know where it was, and must not stick.
   `TimezoneTests`
-- **`test_triage_2026_12_ab.py`** (460 lines)
+- **`test_triage_2026_12_ab.py`** (500 lines)
   Regression tests for the 2026-12-25 triage fixes in the auctions (A) and lots (B) slices.
-- **`test_triage_2026_12_cj.py`** (359 lines)
+- **`test_triage_2026_12_cj.py`** (368 lines)
   Regression tests for the December 2026 triage, slices C (money) and J (background jobs).
 - **`test_triage_2026_12_de.py`** (291 lines)
   Regression tests for slices D (clubs) and E (club websites) of the 2026-12-25 fix list.
-- **`test_triage_2026_12_fg.py`** (326 lines)
+- **`test_triage_2026_12_fg.py`** (333 lines)
   Regression tests for the December 2026 fix list, slices F (accounts and site pages) and G (palette).
   `ConfirmEmailOnButtonTests`, `UnsubscribeOnButtonTests`, `InvoiceToastWindowTests`, `LotSearchHistoryTests`, `CrashGroupQueriesTests`, `BinDataEmptyTests`, `OwnPointsChartTests`, `PaletteFixTests`, `SourceArchiveCapTests`, `TOSValidationLoggingTests`
 - **`test_triage_2026_12_hi.py`** (345 lines)
   Regression tests for slices H and I of the 2026-12-25 fix list (MCP and AI; species, speakers, mobile).
-- **`test_triage_2026_12_k.py`** (295 lines)
+- **`test_triage_2026_12_k.py`** (326 lines)
   Regression tests for slice K of the 2026-12-25 fix list (models.py and its two helper modules).
 - **`test_untrusted_text.py`** (114 lines)
   Text somebody typed reaches the page as text, and ``?next=`` never leaves the site.
@@ -1338,7 +1338,7 @@ Every view on the site, split by the part of it the view belongs to.
   `AdminSetupChecklistView`
 - **`ajax.py`** (897 lines)
   The small endpoints pages call: POST targets, HTMx fragments and moderation actions.
-- **`auction_admin.py`** (1296 lines)
+- **`auction_admin.py`** (1298 lines)
   Setting an auction up and running the room: pickup locations, users, check-in.
 - **`auction_extras.py`** (768 lines)
   The rest of an auction's admin surface: label config, bulk printing, no-shows, chat.
@@ -1362,7 +1362,7 @@ Every view on the site, split by the part of it the view belongs to.
   `BulkAddLots`, `BulkAddLotsAuto`, `SaveLotAjax`, `ImportLotsFromCSV`
 - **`club_admin.py`** (1095 lines)
   Setting a club up: its details, membership settings, payment accounts, email.
-- **`club_api.py`** (1213 lines)
+- **`club_api.py`** (1219 lines)
   The club REST API: ``/api/v1/clubs/<slug>/…``.
 - **`club_api_keys.py`** (407 lines)
   Club API keys, and the page that documents the API they open.
@@ -1389,7 +1389,7 @@ Every view on the site, split by the part of it the view belongs to.
   The library: the list of your own and your clubs' documents (``/library/``), adding them
 - **`embeds.py`** (774 lines)
   The snippets a club puts on its own website, and the pages behind them.
-- **`exports.py`** (1026 lines)
+- **`exports.py`** (1044 lines)
   Taking data back out: the CSV exports, the reports, and the mailing list.
 - **`help.py`** (138 lines)
   The public help at /help/: the index, one guide, and the sitemap that lets search engines find them.
@@ -1434,7 +1434,7 @@ Every view on the site, split by the part of it the view belongs to.
 - **`voice.py`** (188 lines)
   Voice on set lot winners: reading what was heard, opening the page's OpenAI session, and the log.
   `VoiceCommandLogView`, `VoiceInterpretView`, `VoiceCloudSessionView`
-- **`webhooks.py`** (1050 lines)
+- **`webhooks.py`** (1056 lines)
   Webhooks from PayPal, Square and the email provider: unauthenticated POSTs verified by signature.
   `PayPalWebhookView`, `PayPalSubscriptionWebhookView`, `SquareWebhookView`, `QuickCheckout`, `QuickCheckoutHTMX`
 

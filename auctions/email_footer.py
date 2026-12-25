@@ -19,9 +19,8 @@ admin setup checklist is what tells the owner to fix it.
 
 import re
 
-from django.core.exceptions import ValidationError
-
 from django.conf import settings
+from django.core.exceptions import ValidationError
 
 #: settings.py's default for MAILING_ADDRESS. Also the placeholder ``.env.example`` ships.
 UNSET_MAILING_ADDRESS = "No address configured"
