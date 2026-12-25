@@ -445,8 +445,16 @@ class SpeakerPanelView(SpeakerAccessMixin, DetailView):
         context["show_contact_details"] = user.is_authenticated and bool(
             speaker.user_id or self.is_nec_member or speaker.is_owned_by(user)
         )
-        # Tags and comments: read by anyone signed in, left by NEC clubs, and only on pages those clubs can
-        # list (SpeakerTagView looks the speaker up the same way), not on link-only or hidden ones.
+        # The Contact heading only when something goes under it: the web links, the email and phone, or the
+        # signed-out "sign in" line. A signed-in viewer kept from the email and phone gets no empty heading.
+        private = bool(speaker.email or speaker.phone)
+        context["show_contact"] = bool(
+            speaker.website
+            or speaker.facebook_page
+            or (private and (context["show_contact_details"] or not user.is_authenticated))
+        )
+        # Tags and comments: read, tagged and commented on by anyone signed in, and only on the pages that
+        # show comments (SpeakerTagView looks the speaker up the same way), not on link-only or hidden ones.
         context["show_club_notes"] = user.is_authenticated and shows_comments(speaker, self.is_nec_member)
         context["tags_read_only"] = False
         if context["show_club_notes"]:

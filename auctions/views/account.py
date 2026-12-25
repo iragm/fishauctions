@@ -78,11 +78,19 @@ class UserView(DetailView):
             context["banned"] = UserBan.objects.get(user=self.request.user.pk, banned_user=self.object.pk)
         except UserBan.DoesNotExist:
             context["banned"] = False
+        # Each row names the other party and links the lot (auction for its URL): one query, not three per row.
+        related = ("winner", "user", "auction", "auctiontos_winner__auction", "auctiontos_winner__user__userdata")
         context["seller_feedback"] = (
-            context["data"].my_lots_qs.exclude(feedback_text__isnull=True).order_by("-date_posted")
+            context["data"]
+            .my_lots_qs.exclude(feedback_text__isnull=True)
+            .select_related(*related)
+            .order_by("-date_posted")
         )
         context["buyer_feedback"] = (
-            context["data"].my_won_lots_qs.exclude(winner_feedback_text__isnull=True).order_by("-date_posted")
+            context["data"]
+            .my_won_lots_qs.exclude(winner_feedback_text__isnull=True)
+            .select_related(*related)
+            .order_by("-date_posted")
         )
         return context
 
@@ -102,7 +110,7 @@ class UserByName(UserView):
         raise Http404
 
 
-class UsernameUpdate(UpdateView, SuccessMessageMixin):
+class UsernameUpdate(SuccessMessageMixin, UpdateView):
     template_name = "user_username.html"
     model = User
     success_message = "Username updated"
@@ -127,7 +135,7 @@ class UsernameUpdate(UpdateView, SuccessMessageMixin):
         return safe_next_url(self.request, reverse("account"))
 
 
-class UserLabelPrefsView(UpdateView, SuccessMessageMixin):
+class UserLabelPrefsView(SuccessMessageMixin, UpdateView):
     template_name = "user_labels.html"
     model = UserLabelPrefs
     success_message = "Printing preferences updated"
@@ -493,7 +501,7 @@ class UserNotificationsUpdate(OwnUserDataUpdate):
         return kwargs
 
 
-class UserLocationUpdate(UpdateView, SuccessMessageMixin):
+class UserLocationUpdate(SuccessMessageMixin, UpdateView):
     template_name = "user_location.html"
     model = UserData
     success_message = "Contact info updated"

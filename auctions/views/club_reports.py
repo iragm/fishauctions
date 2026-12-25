@@ -441,6 +441,10 @@ class ClubMoneyCreateView(LoginRequiredMixin, ClubViewMixin, View):
             raise PermissionDenied()
         return super().dispatch(request, *args, **kwargs)
 
+    def get(self, request, *args, **kwargs):
+        # The help and the palette link here; the button that posts is on this page.
+        return redirect("club_treasurer_report", slug=self.club.slug)
+
     def post(self, request, *args, **kwargs):
         # A hand-entered auto category would be undone the next time its invoice is reconciled.
         blocked = set(ClubMoney.AUTO_CATEGORIES) | {ClubMoney.CATEGORY_ADJUSTMENT}
@@ -486,6 +490,10 @@ class ClubMoneyBalanceView(LoginRequiredMixin, ClubViewMixin, View):
         ):
             raise PermissionDenied()
         return super().dispatch(request, *args, **kwargs)
+
+    def get(self, request, *args, **kwargs):
+        # The help and the palette link here; the button that posts is on this page.
+        return redirect("club_treasurer_report", slug=self.club.slug)
 
     def post(self, request, *args, **kwargs):
         form = ClubMoneyBalanceForm(request.POST)
@@ -558,7 +566,9 @@ class ClubMemberCSVImportView(LoginRequiredMixin, CSVContactImportMixin, ClubVie
         preview_token = request.GET.get("preview")
         if preview_token:
             return self.render_preview(preview_token)
-        return redirect(self.import_cancel_url())
+        # Every link here (club setup, the palette, the help guide, an empty member list) wants the upload
+        # form, which lives on the members page; ?import opens it there.
+        return redirect(self.import_cancel_url() + "?import=1")
 
     def post(self, request, *args, **kwargs):
         import_response = self.handle_import_post(request)
@@ -810,7 +820,8 @@ class ClubMemberCSVExportView(LoginRequiredMixin, ClubViewMixin, View):
         if include_membership_number:
             header.append("Membership Number")
         writer.writerow(header)
-        base_qs = ClubMember.objects.filter(club=self.club, is_deleted=False)
+        # Every row reads member.club (renewal link, distance, tags): one join, not a query per member.
+        base_qs = ClubMember.objects.filter(club=self.club, is_deleted=False).select_related("club")
         filterset = ClubMemberFilter(request.GET, queryset=base_qs)
         qs = filterset.qs
         for member in qs:

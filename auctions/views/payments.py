@@ -7,6 +7,7 @@ connect/callback pairs for both follow. Provider webhooks are in :mod:`auctions.
 import base64
 import json
 import logging
+import re
 import secrets
 from decimal import Decimal
 from urllib.parse import urlencode, urlparse
@@ -17,6 +18,7 @@ from asgiref.sync import async_to_sync
 from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth.mixins import LoginRequiredMixin
+from django.core.exceptions import ValidationError
 from django.db import transaction
 from django.db.models.base import Model as Model
 from django.shortcuts import get_object_or_404, redirect, render
@@ -52,6 +54,9 @@ logger = logging.getLogger(__name__)
 #: A fresh random OAuth state per Square connect, kept in the session. It used to be the user's
 #: unsubscribe UUID, which is printed in the footer of every email they get.
 SQUARE_OAUTH_STATE_SESSION_KEY = "square_oauth_state"
+
+#: What a PayPal order id can look like: letters, digits and dashes, never a path.
+PAYPAL_ORDER_ID = re.compile(r"[A-Za-z0-9-]{1,64}")
 
 
 class PayPalRequestError(Exception):
@@ -370,7 +375,17 @@ class PayPalAPIMixin:
         invoice_id = purchase_unit.get("reference_id")
 
         # Load invoice
-        invoice = Invoice.objects.filter(pk=invoice_id).first()
+        invoice = Invoice.objects.filter(pk=invoice_id).first() if str(invoice_id or "").isdigit() else None
+        # Only the PayPal app this invoice is paid through can credit it. reference_id is whatever the order's
+        # creator wrote, so a club with its own PayPal app could otherwise create an order naming another
+        # auction's invoice, pay itself, capture it here and mark that invoice paid (Square checks its payee too).
+        if invoice and (invoice.paypal_credentials or None) != (getattr(self, "club_paypal_credentials", None) or None):
+            logger.warning(
+                "PayPal order %s names invoice %s, which the capturing PayPal app does not collect for",
+                order_data.get("id"),
+                invoice.pk,
+            )
+            invoice = None
         if not invoice:
             return (
                 "No invoice associated with this PayPal order, please ask the auction administrator to manually confirm payment.",
@@ -736,7 +751,11 @@ class PayPalConnectView(LoginRequiredMixin, PayPalAPIMixin, View):
                 # "return_url_description": f"Continue on {settings.NAVBAR_BRAND}",
             },
         }
-        data = self.post_to_paypal("v2/customer/partner-referrals", payload)
+        try:
+            data = self.post_to_paypal("v2/customer/partner-referrals", payload)
+        except PayPalRequestError:
+            # Already logged; PayPal being down was a 500 page.
+            data = {}
 
         # Extract the action_url from the links list
         action_url = next((link["href"] for link in data.get("links", []) if link.get("rel") == "action_url"), None)
@@ -817,9 +836,14 @@ class PayPalCallbackView(LoginRequiredMixin, PayPalAPIMixin, View):
             return self.get_success_url()
 
         # Fetch referral info from PayPal
-        merchant_info = self.get_from_paypal(
-            f"v1/customer/partners/{partner_merchant_id}/merchant-integrations/{merchant_id}"
-        )
+        try:
+            merchant_info = self.get_from_paypal(
+                f"v1/customer/partners/{partner_merchant_id}/merchant-integrations/{merchant_id}"
+            )
+        except PayPalRequestError:
+            # Already logged. A 500 here lost the connection with no way back; the seller can re-link.
+            self.error = "PayPal didn't answer, so your account isn't linked yet. Please try linking it again."
+            return self.get_success_url()
         # merchantIdInPayPal is only a query parameter: the merchant must have onboarded under this
         # user's tracking_id, or a link could attach someone else's PayPal account to this user.
         if str(merchant_info.get("tracking_id") or "") != str(tracking_id):
@@ -938,10 +962,19 @@ class PayPalSuccessView(PayPalAPIMixin, View):
         invoice_uuid = request.GET.get("invoice")
         invoice_for_creds = None
         if invoice_uuid:
-            invoice_for_creds = Invoice.objects.filter(no_login_link=invoice_uuid).first()
+            try:
+                invoice_for_creds = Invoice.objects.filter(no_login_link=invoice_uuid).first()
+            except ValidationError:
+                # A mangled return link: not a UUID, which the lookup raised as a 500.
+                invoice_for_creds = None
             if invoice_for_creds:
                 self.club_paypal_credentials = invoice_for_creds.paypal_credentials
-        error, invoice = self.handle_order(order_id)
+        if order_id and PAYPAL_ORDER_ID.fullmatch(order_id):
+            error, invoice = self.handle_order(order_id)
+        else:
+            # The token goes into the capture URL, so anything that isn't an order id (none at all, or a
+            # "../" path) was a signed POST to some other PayPal endpoint.
+            error, invoice = "PayPal didn't take this payment. Please try paying again.", None
         if error:
             messages.error(request, error)
         else:

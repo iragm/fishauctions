@@ -74,7 +74,8 @@ class ClubBarcodeLabelsView(LoginRequiredMixin, ClubViewMixin, TemplateView):
 
     def dispatch(self, request, *args, **kwargs):
         self.get_club(kwargs.get("slug", ""))
-        if not self.can_access_admin:
+        # Signed out goes on to LoginRequiredMixin's sign-in redirect, as every other club page does.
+        if request.user.is_authenticated and not self.can_access_admin:
             raise PermissionDenied()
         return super().dispatch(request, *args, **kwargs)
 
@@ -252,7 +253,8 @@ class ClubBarcodeLabelsViewPDF(LoginRequiredMixin, ClubViewMixin, TemplateView, 
 
     def dispatch(self, request, *args, **kwargs):
         self.get_club(kwargs.get("slug", ""))
-        if not self.can_access_admin:
+        # Signed out goes on to LoginRequiredMixin's sign-in redirect, as every other club page does.
+        if request.user.is_authenticated and not self.can_access_admin:
             raise PermissionDenied()
         return super().dispatch(request, *args, **kwargs)
 
@@ -862,7 +864,7 @@ class ClubLinkPaymentAccountView(LoginRequiredMixin, ClubViewMixin, View):
     ``provider`` is ``paypal`` or ``square``; ``action`` is ``attach`` (default) or ``detach``.
     """
 
-    http_method_names = ["post"]
+    http_method_names = ["get", "post"]
 
     def dispatch(self, request, *args, **kwargs):
         self.get_club(kwargs.get("slug", ""))
@@ -871,6 +873,10 @@ class ClubLinkPaymentAccountView(LoginRequiredMixin, ClubViewMixin, View):
         ):
             raise PermissionDenied()
         return super().dispatch(request, *args, **kwargs)
+
+    def get(self, request, *args, **kwargs):
+        # The help and the palette link here; the button that posts is on this page.
+        return redirect("club_membership_settings", slug=self.club.slug)
 
     def post(self, request, *args, **kwargs):
         provider = request.POST.get("provider") or request.GET.get("provider")
@@ -930,7 +936,7 @@ class ClubPayPalCredentialsView(LoginRequiredMixin, ClubViewMixin, View):
     Shown only when the club has ``allow_non_oauth_paypal``, and editable by whoever manages its money.
     """
 
-    http_method_names = ["post"]
+    http_method_names = ["get", "post"]
 
     def dispatch(self, request, *args, **kwargs):
         self.get_club(kwargs.get("slug", ""))
@@ -942,6 +948,10 @@ class ClubPayPalCredentialsView(LoginRequiredMixin, ClubViewMixin, View):
         if not self.club.allow_non_oauth_paypal:
             raise PermissionDenied()
         return super().dispatch(request, *args, **kwargs)
+
+    def get(self, request, *args, **kwargs):
+        # The help and the palette link here; the button that posts is on this page.
+        return redirect("club_membership_settings", slug=self.club.slug)
 
     def post(self, request, *args, **kwargs):
         settings_url = reverse("club_membership_settings", kwargs={"slug": self.club.slug})

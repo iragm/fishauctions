@@ -109,7 +109,7 @@ class DynamicSetLotWinner(LoginRequiredMixin, AuctionViewMixin, TemplateView):
             else:
                 try:
                     lot = int(lot)
-                except ValueError:
+                except (ValueError, TypeError):
                     error = "Lot number must be a number"
                 if not error and lot:
                     result_lot_qs = self.auction.lots_qs.filter(lot_number_int=lot)

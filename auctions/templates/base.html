@@ -482,7 +482,7 @@
             });
           } else {
             {% if request.user.is_authenticated %}
-            window.location = "/users/{{ request.user.pk }}/location/";
+            window.location = "{% url 'contact_info' %}";
             {% endif %}
           }
         }

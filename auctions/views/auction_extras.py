@@ -262,10 +262,12 @@ class PickupLocationsIncoming(View, AuctionViewMixin):
 
     def dispatch(self, request, *args, **kwargs):
         self.location = PickupLocation.objects.filter(pk=kwargs.pop("pk")).first()
-        if self.location:
-            self.auction = self.location.auction
-            self.require_auction_admin()
-            return super().dispatch(request, *args, **kwargs)
+        # A missing location (or one with no auction) used to fall through and return None: a 500.
+        if not self.location or not self.location.auction_id:
+            raise Http404
+        self.auction = self.location.auction
+        self.require_auction_admin()
+        return super().dispatch(request, *args, **kwargs)
 
     def get(self, request):
         # Each row prints the winner, the seller and where the lot is coming from.
@@ -302,10 +304,12 @@ class PickupLocationsOutgoing(View, AuctionViewMixin):
 
     def dispatch(self, request, *args, **kwargs):
         self.location = PickupLocation.objects.filter(pk=kwargs.pop("pk")).first()
-        if self.location:
-            self.auction = self.location.auction
-            self.require_auction_admin()
-            return super().dispatch(request, *args, **kwargs)
+        # A missing location (or one with no auction) used to fall through and return None: a 500.
+        if not self.location or not self.location.auction_id:
+            raise Http404
+        self.auction = self.location.auction
+        self.require_auction_admin()
+        return super().dispatch(request, *args, **kwargs)
 
     def get(self, request):
         # each row prints the winner, the seller and where the lot is going
@@ -596,9 +600,10 @@ class ChatSubscriptions(LoginRequiredMixin, TemplateView):
 
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
+        # Each row prints the lot's number and link, which read the lot and its auction.
         context["subscriptions"] = self.request.user.userdata.subscriptions_with_new_message_annotation.order_by(
             "-new_message_count", "-lot__date_posted"
-        )
+        ).select_related("lot__auction")
         context["data"] = self.request.user.userdata
         return context
 
@@ -610,8 +615,9 @@ class AddTosMemo(APIView, AuctionViewMixin):
     permission_classes = [IsAuthenticated]
 
     def dispatch(self, request, *args, **kwargs):
-        pk = kwargs.pop("pk")
-        self.auctiontos = AuctionTOS.objects.filter(pk=pk).first()
+        pk = str(kwargs.pop("pk"))
+        # The route is <str:pk>: filter(pk="some-slug") raised ValueError, a 500.
+        self.auctiontos = AuctionTOS.objects.filter(pk=pk).first() if pk.isdigit() else None
         if not self.auctiontos:
             raise Http404
         self.auction = self.auctiontos.auction

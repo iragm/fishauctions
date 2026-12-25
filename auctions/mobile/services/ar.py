@@ -156,16 +156,19 @@ def build_lot_metadata(auction, pks, user, request):
     # select_related the FKs Lot.sold and lot_link touch, so a 50-pk scan is a couple of queries.
     lots = {
         lot.pk: lot
-        for lot in Lot.objects.filter(pk__in=pks, is_deleted=False).select_related(
+        for lot in Lot.objects.filter(pk__in=pks, is_deleted=False)
+        .select_related(
             # species__parent: a strain falls back to its parent's common name. See
-            # Lot.common_name_line.
+            # Lot.common_name_line. user__userdata: Lot.auto_image reads it for a lot with no picture.
             "auction",
-            "user",
+            "user__userdata",
             "winner",
             "auctiontos_winner",
             "species",
             "species__parent",
         )
+        # Lot.images reads this for the thumbnail and the card image: one query, not one a lot.
+        .prefetch_related("lotimage_set")
     }
     watched = (
         set(Watch.objects.filter(user=user, lot_number_id__in=pks).values_list("lot_number_id", flat=True))

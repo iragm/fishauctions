@@ -165,6 +165,10 @@ class MailchimpAudienceSelectView(LoginRequiredMixin, ClubViewMixin, View):
             raise PermissionDenied()
         return super().dispatch(request, *args, **kwargs)
 
+    def get(self, request, *args, **kwargs):
+        # The help and the palette link here; the button that posts is on this page.
+        return redirect("club_mailchimp_config", slug=self.club.slug)
+
     def post(self, request, slug):
         from auctions import mailchimp as mc
 
@@ -233,6 +237,10 @@ class MailchimpSyncNowView(LoginRequiredMixin, ClubViewMixin, View):
             raise PermissionDenied()
         return super().dispatch(request, *args, **kwargs)
 
+    def get(self, request, *args, **kwargs):
+        # The help and the palette link here; the button that posts is on this page.
+        return redirect("club_mailchimp_config", slug=self.club.slug)
+
     def post(self, request, slug):
         from auctions import mailchimp as mc
 
@@ -254,6 +262,10 @@ class MailchimpDisconnectView(LoginRequiredMixin, ClubViewMixin, View):
         if request.user.is_authenticated and not self.user_has_club_permission("permission_edit_club"):
             raise PermissionDenied()
         return super().dispatch(request, *args, **kwargs)
+
+    def get(self, request, *args, **kwargs):
+        # The help and the palette link here; the button that posts is on this page.
+        return redirect("club_mailchimp_config", slug=self.club.slug)
 
     def post(self, request, slug):
         club = self.club
@@ -494,6 +506,10 @@ class GoogleCalendarSyncNowView(LoginRequiredMixin, ClubViewMixin, View):
             raise PermissionDenied()
         return super().dispatch(request, *args, **kwargs)
 
+    def get(self, request, *args, **kwargs):
+        # The help and the palette link here; the button that posts is on this page.
+        return redirect("club_google_calendar_config", slug=self.club.slug)
+
     def post(self, request, slug):
         from auctions import google_calendar as gcal
 
@@ -521,6 +537,10 @@ class GoogleCalendarDisconnectView(LoginRequiredMixin, ClubViewMixin, View):
         if request.user.is_authenticated and not self.user_has_club_permission("permission_edit_club"):
             raise PermissionDenied()
         return super().dispatch(request, *args, **kwargs)
+
+    def get(self, request, *args, **kwargs):
+        # The help and the palette link here; the button that posts is on this page.
+        return redirect("club_google_calendar_config", slug=self.club.slug)
 
     def post(self, request, slug):
         from auctions import google_calendar as gcal
@@ -904,6 +924,10 @@ class BrevoConnectView(LoginRequiredMixin, ClubViewMixin, View):
             raise PermissionDenied()
         return super().dispatch(request, *args, **kwargs)
 
+    def get(self, request, *args, **kwargs):
+        # The help and the palette link here; the button that posts is on this page.
+        return redirect("club_brevo_config", slug=self.club.slug)
+
     def post(self, request, slug):
         from auctions import brevo
 
@@ -955,6 +979,10 @@ class BrevoListSelectView(LoginRequiredMixin, ClubViewMixin, View):
         if request.user.is_authenticated and not self.user_has_club_permission("permission_edit_club"):
             raise PermissionDenied()
         return super().dispatch(request, *args, **kwargs)
+
+    def get(self, request, *args, **kwargs):
+        # The help and the palette link here; the button that posts is on this page.
+        return redirect("club_brevo_config", slug=self.club.slug)
 
     def post(self, request, slug):
         from auctions import brevo
@@ -1023,6 +1051,10 @@ class BrevoSyncNowView(LoginRequiredMixin, ClubViewMixin, View):
             raise PermissionDenied()
         return super().dispatch(request, *args, **kwargs)
 
+    def get(self, request, *args, **kwargs):
+        # The help and the palette link here; the button that posts is on this page.
+        return redirect("club_brevo_config", slug=self.club.slug)
+
     def post(self, request, slug):
         from auctions import brevo
 
@@ -1044,6 +1076,10 @@ class BrevoDisconnectView(LoginRequiredMixin, ClubViewMixin, View):
         if request.user.is_authenticated and not self.user_has_club_permission("permission_edit_club"):
             raise PermissionDenied()
         return super().dispatch(request, *args, **kwargs)
+
+    def get(self, request, *args, **kwargs):
+        # The help and the palette link here; the button that posts is on this page.
+        return redirect("club_brevo_config", slug=self.club.slug)
 
     def post(self, request, slug):
         club = self.club

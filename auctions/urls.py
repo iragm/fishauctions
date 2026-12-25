@@ -281,10 +281,7 @@ urlpatterns = [
     ),
     # Unnamed, like robots.txt: it is for crawlers, not a page anybody navigates to.
     path("sitemap.xml", views.SitemapView.as_view()),
-    path(
-        "ads.txt",
-        TemplateView.as_view(template_name="ads.txt", content_type="text/plain"),
-    ),
+    path("ads.txt", views.AdsTxt.as_view()),
     path("site.webmanifest", views.site_webmanifest, name="site_webmanifest"),
     path("offline-worker.js", views.OfflineWorkerView.as_view(), name="offline_worker"),
     path("offline/", views.OfflinePageView.as_view(), name="offline"),

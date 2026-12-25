@@ -454,12 +454,10 @@ def _ask_to_confirm(submission_pk: int) -> None:
         logger.warning("Website %s hit its daily mailing-list confirmation limit", site.pk)
         return
     path = reverse("club_site_confirm", kwargs={"token": confirm_token(submission)}, urlconf="auctions.club_site_urls")
-    if submission.form.kind == "join":
-        # It signs somebody in, so only on the address this site always answers for (``signs_in_here``).
-        scheme = "http" if settings.DEBUG else "https"
-        link = f"{scheme}://{site.subdomain}.{club_sites.site_domain()}{path}"
-    else:
-        link = club_sites.site_url(site).rstrip("/") + path
+    # On the address this site always answers for, never a custom domain (``club_sites.link_base``): the
+    # link carries a token, outlives the email, and a join's signs somebody in (``signs_in_here``).
+    scheme = "http" if settings.DEBUG else "https"
+    link = f"{scheme}://{site.subdomain}.{club_sites.site_domain()}{path}"
     if submission.form.kind == "join":
         subject = f"Join {club.name}"
         message = f"To finish joining {club.name}, open this link within an hour:\n\n{link}\n\nIf you didn't ask, ignore this."

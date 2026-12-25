@@ -80,11 +80,12 @@ class ClubMemberValidation(ClubViewMixin, APIPostView):
     auto-fill suggestions from existing members.
     """
 
-    def dispatch(self, request, *args, **kwargs):
-        self.get_club(kwargs.get("slug", ""))
-        if request.user.is_authenticated and not check_club_permission(request.user, self.club, "permission_add_edit"):
+    def initial(self, request, *args, **kwargs):
+        # After DRF has authenticated: in dispatch() a token-authenticated caller is still anonymous,
+        # so a check there skipped them and handed any club's member contact details to any token.
+        super().initial(request, *args, **kwargs)
+        if not check_club_permission(request.user, self.club, "permission_add_edit"):
             raise PermissionDenied()
-        return super().dispatch(request, *args, **kwargs)
 
     def post(self, request, *args, **kwargs):
         try:

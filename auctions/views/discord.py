@@ -798,6 +798,10 @@ class ClubDiscordFetchRolesView(LoginRequiredMixin, ClubViewMixin, View):
             raise PermissionDenied()
         return super().dispatch(request, *args, **kwargs)
 
+    def get(self, request, *args, **kwargs):
+        # The help and the palette link here; the button that posts is on this page.
+        return redirect("club_discord_config", slug=self.club.slug)
+
     def post(self, request, *args, **kwargs):
         club = self.club
         if not club.discord_server_id:
@@ -914,6 +918,10 @@ class ClubDiscordSendJoinMessageView(LoginRequiredMixin, ClubViewMixin, View):
         if request.user.is_authenticated and not self.user_has_club_permission("permission_edit_club"):
             raise PermissionDenied()
         return super().dispatch(request, *args, **kwargs)
+
+    def get(self, request, *args, **kwargs):
+        # The help and the palette link here; the button that posts is on this page.
+        return redirect("club_discord_config", slug=self.club.slug)
 
     def post(self, request, *args, **kwargs):
         config_url = reverse("club_discord_config", kwargs={"slug": self.club.slug})

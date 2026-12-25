@@ -7,6 +7,7 @@ migration, and a Redis lock lets the next run resume where the last left off. Ru
 to create the variants on Cloudflare.
 """
 
+import requests
 from django.core.cache import cache
 from django.core.management.base import BaseCommand, CommandError
 from easy_thumbnails.files import get_thumbnailer
@@ -80,6 +81,11 @@ class Command(BaseCommand):
                 image_id = cloudflare_images.upload(
                     field_file, metadata={"model": type(instance).__name__, "pk": instance.pk}
                 )
+            except requests.RequestException as e:
+                # Before OSError, which it subclasses: an outage or timeout is not this file's fault, and
+                # read as one the run made a doomed request for every remaining image.
+                msg = f"Uploading {label} ({field_file.name}) failed: {e}"
+                raise CommandError(msg) from e
             except OSError as e:
                 # local file is missing or unreadable; leave it and move on to the next one
                 self.stderr.write(f"Skipping {label}: cannot read {field_file.name}: {e}")

@@ -2732,6 +2732,10 @@ class AppleDeviceRegistration(models.Model):
 class ClubHistoryManager(models.Manager):
     def create(self, member=None, members=(), **kwargs):
         """``member``/``members`` link the row to the people it is about, for a member's own history."""
+        action = kwargs.get("action")
+        if action and len(action) > 800:
+            # Strict mode refuses an overlong value (DataError) instead of cutting it; as create_history does.
+            kwargs["action"] = action[:797] + "..."
         row = super().create(**kwargs)
         linked = [m for m in [member, *members] if m is not None and m.pk]
         if linked:
@@ -6072,7 +6076,8 @@ class Auction(CachedPropertiesMixin, models.Model):
     def median_lot_price(self):
         # Sold, non-banned lots on hammer price; partial refunds not netted.
         lots = self.lots_qs.filter(winning_price__isnull=False).exclude(banned=True)
-        if lots:
+        # exists(): truth-testing the queryset fetched every lot just to throw them away.
+        if lots.exists():
             return median_value(lots, "winning_price")
         else:
             return 0
@@ -6205,9 +6210,13 @@ class Auction(CachedPropertiesMixin, models.Model):
             return None
         bids = {
             (lot, user): when
+            # Oldest first, so each (lot, user) keeps its latest bid: unordered, an earlier bid could
+            # overwrite a later one and a person who came back counted as gone.
             for lot, user, when in Bid.objects.filter(
                 lot_number__auction=self, user__in={user for _lot, user, _stage, _when in rows}
-            ).values_list("lot_number_id", "user_id", "last_bid_time")
+            )
+            .order_by("last_bid_time", "pk")
+            .values_list("lot_number_id", "user_id", "last_bid_time")
         }
         result = {"total": len(rows), "came_back": 0, "typed": 0, "blocked": 0, "confirm": 0}
         for lot, user, stage, when in rows:
@@ -6339,7 +6348,7 @@ class Auction(CachedPropertiesMixin, models.Model):
     @property
     def template_lot_link(self):
         """Not used directly; see template_lot_link_first_column and template_lot_link_separate_column."""
-        if timezone.now() > self.lot_submission_start_date:
+        if not self.lot_submission_start_date or timezone.now() > self.lot_submission_start_date:
             return format_html("<a href='{}'>View lots</a>", self.view_lot_link)
         return static_html("<small class='text-muted'>Lots not yet open</small>")
 
@@ -6355,16 +6364,16 @@ class Auction(CachedPropertiesMixin, models.Model):
 
     @property
     def can_submit_lots(self):
-        if timezone.now() < self.lot_submission_start_date:
+        if self.lot_submission_start_date and timezone.now() < self.lot_submission_start_date:
             return False
         if self.lot_submission_end_date:
             if self.lot_submission_end_date < timezone.now():
                 return False
             else:
                 return True
-        if self.is_online:
-            if self.date_end > timezone.now():
-                return False
+        # No end set (pre_save normally sets one): an online auction takes lots until bidding ends.
+        if self.is_online and self.date_end and self.date_end < timezone.now():
+            return False
         return True
 
     @cached_property
@@ -6639,10 +6648,12 @@ class Auction(CachedPropertiesMixin, models.Model):
 
     @cached_property
     def auction_admins_qs(self):
-        # user_id, not user, to avoid fetching the creator row.
-        return AuctionTOS.objects.filter(
-            Q(is_admin=True) | Q(user_id=self.created_by_id), auction__pk=self.pk
-        ).order_by("name")
+        # user_id, not user, to avoid fetching the creator row. Only with a creator: user_id=None is
+        # "user IS NULL", which made everyone added without an account an admin.
+        admins = Q(is_admin=True)
+        if self.created_by_id:
+            admins |= Q(user_id=self.created_by_id)
+        return AuctionTOS.objects.filter(admins, auction__pk=self.pk).order_by("name")
 
     @cached_property
     def auction_admins_pks(self):
@@ -10003,9 +10014,10 @@ class Lot(CachedPropertiesMixin, models.Model):
     def tos_needed(self):
         if not self.auction:
             return False
-        if self.auctiontos_seller:
+        # No seller account means nobody to ask (and user=None would be "user IS NULL", any walk-in).
+        if self.auctiontos_seller or not self.user_id:
             return False
-        if AuctionTOS.objects.filter(user=self.user, auction=self.auction).exists():
+        if AuctionTOS.objects.filter(user_id=self.user_id, auction=self.auction).exists():
             return False
         return self.auction.get_absolute_url()
 
@@ -10021,7 +10033,10 @@ class Lot(CachedPropertiesMixin, models.Model):
             pass  # no winner's AuctionTOS: fall back to the user's below
         except Exception:
             logger.warning("Couldn't read lot %s's winner pickup location", self.pk, exc_info=True)
-        tos = AuctionTOS.objects.filter(user=self.winner, auction=self.auction).first()
+        # Only with a winner: user=None is "user IS NULL", so an unsold lot showed a walk-in's location.
+        tos = (
+            AuctionTOS.objects.filter(user_id=self.winner_id, auction=self.auction).first() if self.winner_id else None
+        )
         if tos:
             return str(tos.pickup_location)
         return ""
@@ -10035,7 +10050,8 @@ class Lot(CachedPropertiesMixin, models.Model):
             pass  # no seller's AuctionTOS: fall back to the user's below
         except Exception:
             logger.warning("Couldn't read lot %s's seller pickup location", self.pk, exc_info=True)
-        tos = AuctionTOS.objects.filter(user=self.user, auction=self.auction).first()
+        # Only with a seller account: user=None is "user IS NULL", which matched any walk-in.
+        tos = AuctionTOS.objects.filter(user_id=self.user_id, auction=self.auction).first() if self.user_id else None
         if tos:
             return tos.pickup_location
         return None
@@ -11615,6 +11631,9 @@ class Invoice(CachedPropertiesMixin, models.Model):
         if self.auction.club:
             return self.show_paypal_button or self.show_square_button
 
+        # Only the creator's own accounts are left, and with no creator there is no one to pay.
+        if not self.auction.created_by_id:
+            return False
         # Check if auction allows any payment method
         has_payment_method = False
         if self.auction.enable_online_payments:
@@ -11665,7 +11684,7 @@ class Invoice(CachedPropertiesMixin, models.Model):
         # Club site or own-credential PayPal supersedes the per-auction flag.
         if self.auction.club and (self.auction.club.uses_site_paypal or self.auction.club.uses_own_paypal_credentials):
             return True
-        if not self.auction.enable_online_payments:
+        if not self.auction.enable_online_payments or not self.auction.created_by_id:
             return False
         if not self.auction.created_by.userdata.is_trusted:
             return False
@@ -11701,7 +11720,7 @@ class Invoice(CachedPropertiesMixin, models.Model):
             seller = self.auction.club.effective_square_seller
             if seller and seller.square_merchant_id and seller.user.userdata.is_trusted:
                 return True
-        if not self.auction.enable_square_payments:
+        if not self.auction.enable_square_payments or not self.auction.created_by_id:
             return False
         if not self.auction.created_by.userdata.is_trusted:
             return False
@@ -12192,7 +12211,8 @@ class Invoice(CachedPropertiesMixin, models.Model):
         if self.location:
             if self.location.pickup_location_contact_email:
                 return self.location.pickup_location_contact_email
-        if self.auction:
+        # By id: a creator whose account is gone (SET_NULL) raised AttributeError on the invoice.
+        if self.auction and self.auction.created_by_id:
             return self.auction.created_by.email
         if self.club:
             seller = self.club.effective_paypal_seller or self.club.effective_square_seller
@@ -12509,32 +12529,37 @@ class Invoice(CachedPropertiesMixin, models.Model):
                 desired[ClubMoney.CATEGORY_REGISTRATION_FEE] = adjustment
                 descriptions[ClubMoney.CATEGORY_REGISTRATION_FEE] = f"{self.club_payment_description} from {who}"
 
-        # What the ledger ALREADY shows for this invoice, per category.
-        booked = {}
-        for row in ClubMoney.objects.filter(invoice=self).values("category").annotate(total=Sum("amount")):
-            booked[row["category"]] = row["total"] or Decimal("0.00")
-
         # Only current categories; legacy rows are left alone (migration 0305 rebuilds them).
         known_categories = {choice[0] for choice in ClubMoney.CATEGORY_CHOICES}
         default_description = f"Ledger correction for {who}{where}"
         entries = []
-        for category in (set(desired) | set(booked)) & known_categories:
-            delta = _q(desired.get(category, Decimal("0.00"))) - _q(booked.get(category, Decimal("0.00")))
-            if not delta:
-                continue
-            entries.append(
-                ClubMoney(
-                    club=club,
-                    invoice=self,
-                    date=event_date,
-                    amount=delta,
-                    description=descriptions.get(category, default_description)[: ClubMoney.DESCRIPTION_MAX_LENGTH],
-                    category=category,
-                    created_by=acting_user,
+        with transaction.atomic():
+            if self.pk:
+                # Read-then-append under the invoice's row lock. Two saves entering PAID at once (the Square
+                # webhook and the Tap to Pay confirm both mark it paid) each read an empty ledger and both
+                # booked the sale; the second now waits and finds the first one's rows.
+                Invoice.objects.select_for_update().filter(pk=self.pk).values_list("pk", flat=True).first()
+            # What the ledger ALREADY shows for this invoice, per category.
+            booked = {}
+            for row in ClubMoney.objects.filter(invoice=self).values("category").annotate(total=Sum("amount")):
+                booked[row["category"]] = row["total"] or Decimal("0.00")
+            for category in (set(desired) | set(booked)) & known_categories:
+                delta = _q(desired.get(category, Decimal("0.00"))) - _q(booked.get(category, Decimal("0.00")))
+                if not delta:
+                    continue
+                entries.append(
+                    ClubMoney(
+                        club=club,
+                        invoice=self,
+                        date=event_date,
+                        amount=delta,
+                        description=descriptions.get(category, default_description)[: ClubMoney.DESCRIPTION_MAX_LENGTH],
+                        category=category,
+                        created_by=acting_user,
+                    )
                 )
-            )
-        if entries:
-            ClubMoney.objects.bulk_create(entries)
+            if entries:
+                ClubMoney.objects.bulk_create(entries)
         return entries
 
 

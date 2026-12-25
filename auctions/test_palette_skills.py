@@ -556,7 +556,12 @@ class CreateAuctionTests(SkillTestCase):
         super().setUp()
         userdata = self.user.userdata
         userdata.can_create_club_auctions = True
+        # AuctionCreateView's contact gate, which create_auction asks too.
+        userdata.address = "1 Main St"
+        userdata.phone_number = "555-0100"
         userdata.save()
+        self.user.first_name, self.user.last_name = "Pat", "Organizer"
+        self.user.save(update_fields=["first_name", "last_name"])
         self.when = (timezone.now() + datetime.timedelta(days=200)).strftime("%Y-%m-%dT%H:%M")
 
     def test_copying_carries_the_fees_and_leaves_the_dates_alone(self):
