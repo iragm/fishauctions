@@ -139,6 +139,12 @@ def bin_data(
             except ValueError:
                 msg = f"{field_name} needs to be either a datetime or an integer value, got value {value}"
                 raise ValueError(msg)
+    elif start_bin is None or end_bin is None:
+        # Nothing to take a range from: every bin is empty, and there is no range to label.
+        counts_list = [0] * (number_of_bins + add_column_for_low_overflow + add_column_for_high_overflow)
+        return ([""] * len(counts_list), counts_list) if generate_labels else counts_list
+    else:
+        working_with_date = isinstance(start_bin, datetime)
     if start_bin is None:
         start_bin = value
     if end_bin is None:

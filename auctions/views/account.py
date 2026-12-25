@@ -278,8 +278,8 @@ class ReverifyEmailView(LoginRequiredMixin, TemplateView):
 
     The button sends ``account/email/reverify_email``, at allauth's cooldown, with a link to
     ``ReverifyEmailConfirmView``. Not allauth's own link: that one only confirms an unverified address,
-    and unverifying theirs would lock them out (``services.clear_email_bounce``). Not allauth's wording
-    either: "user X has given yours as an email address" reads like phishing to someone who never asked.
+    and unverifying theirs would lock them out (``services.clear_email_bounce``). Not the sign-up
+    confirmation's wording either: that one asks someone to confirm a new address, not a bounced one.
     """
 
     template_name = "reverify_email.html"

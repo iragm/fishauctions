@@ -20,6 +20,7 @@ exempt: the callers are iPhones.
 
 import json
 import logging
+import re
 
 from django.conf import settings
 from django.http import Http404, HttpResponse, JsonResponse
@@ -32,6 +33,10 @@ from django.views.decorators.csrf import csrf_exempt
 from .models import AppleDeviceRegistration, ClubMember
 
 logger = logging.getLogger(__name__)
+
+# APNs device tokens are hex (64 characters today); 200 leaves room for Apple to lengthen them.
+PUSH_TOKEN_RE = re.compile(r"[0-9a-fA-F]{1,200}")
+DEVICE_LIBRARY_ID_MAX_LENGTH = 255
 
 
 def _member_from_serial(pass_type_id, serial_number):
@@ -88,7 +93,12 @@ class PassKitRegistrationView(View):
         except ValueError:
             body = {}
         push_token = body.get("pushToken", "") if isinstance(body, dict) else ""
-        if not push_token or not isinstance(push_token, str):
+        # The token goes raw into the APNs URL path and both columns are 255 characters.
+        if (
+            not isinstance(push_token, str)
+            or not PUSH_TOKEN_RE.fullmatch(push_token)
+            or len(device_library_id) > DEVICE_LIBRARY_ID_MAX_LENGTH
+        ):
             return HttpResponse(status=400)
         # update_or_create, since APNs tokens rotate and the registration tracks the newest.
         _registration, created = AppleDeviceRegistration.objects.update_or_create(

@@ -91,7 +91,7 @@ class AuctionLabelConfig(LoginRequiredMixin, AuctionViewMixin, FormView):
         return context
 
 
-class AuctionBulkPrinting(AuctionViewMixin, FormView):
+class AuctionBulkPrinting(LoginRequiredMixin, AuctionViewMixin, FormView):
     model = Auction
     template_name = "auction_printing.html"
     form_class = MultiAuctionTOSPrintLabelForm
@@ -182,7 +182,8 @@ class AuctionBulkPrintingPDF(LotLabelView):
                 # labels_qs, not lots_qs: an online lot has no label until it sells.
                 self.queryset = self.auction.labels_qs
             self.queryset = self.queryset.filter(auctiontos_seller__pk__in=self.selected_tos)
-        if not self.get_queryset():
+        # exists(): the PDF view fetches the rows itself; this only asks whether there are any.
+        if not self.get_queryset().exists():
             if not self.selected_tos:
                 messages.error(request, "No users selected")
             else:
@@ -257,7 +258,7 @@ def _lots_with_people(lots):
     )
 
 
-class PickupLocationsIncoming(View, AuctionViewMixin):
+class PickupLocationsIncoming(LoginRequiredMixin, View, AuctionViewMixin):
     """All lots destined for this location"""
 
     def dispatch(self, request, *args, **kwargs):
@@ -299,7 +300,7 @@ class PickupLocationsIncoming(View, AuctionViewMixin):
         return response
 
 
-class PickupLocationsOutgoing(View, AuctionViewMixin):
+class PickupLocationsOutgoing(LoginRequiredMixin, View, AuctionViewMixin):
     """CSV of all lots coming from this location"""
 
     def dispatch(self, request, *args, **kwargs):
@@ -349,7 +350,8 @@ class AddToCalendarView(LoginRequiredMixin, View):
         # Validate location exists
         if not str(self.location_pk or "").isdigit():
             raise Http404
-        self.location = get_object_or_404(PickupLocation, pk=self.location_pk)
+        # A location can have no auction (the model allows it); every redirect below needs one.
+        self.location = get_object_or_404(PickupLocation, pk=self.location_pk, auction__isnull=False)
         self.auction = self.location.auction
 
         if self.second and not self.location.second_pickup_time:
@@ -419,7 +421,7 @@ class AddToCalendarView(LoginRequiredMixin, View):
         title, details, start, end, loc = self._build_event()
 
         if self.calendar_type == "native":
-            # Consumed by the app's addToCalendar bridge (see location_fragment_short.html).
+            # Consumed by the app's addToCalendar bridge (see auction_calendar_button.html).
             return JsonResponse(
                 {
                     "title": title,

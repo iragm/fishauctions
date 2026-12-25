@@ -44,9 +44,9 @@ class Command(BaseCommand):
         self.stdout.write(f"{len(rows)} row(s) read from {path}")
         if options["dry_run"]:
             # Say which rows are new without writing, by asking the same question ingest will.
-            from auctions.club_import import find_existing
+            from auctions.club_import import find_existing, match_candidates
 
-            clubs = list(Club.objects.all())
+            clubs = list(match_candidates())
             for row in rows:
                 existing = find_existing(row, clubs)
                 verdict = f"matches '{existing}'" if existing else "new"

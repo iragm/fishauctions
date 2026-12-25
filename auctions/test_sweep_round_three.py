@@ -35,7 +35,7 @@ class InvoiceOpenedTests(StandardTestCase):
 
 class MaxBidPeekTests(StandardTestCase):
     def test_looking_at_the_max_bid_writes_one_column(self):
-        """A GET during live bidding: a full save of the lot put back a bid's end-time extension."""
+        """A look during live bidding: a full save of the lot put back a bid's end-time extension."""
         Lot.objects.filter(pk=self.lot.pk).update(winning_price=None, auctiontos_winner=None, active=True)
         self.client.force_login(self.user)
         original = Lot.save
@@ -47,7 +47,7 @@ class MaxBidPeekTests(StandardTestCase):
 
         Lot.save = spy
         try:
-            self.client.get(reverse("auction_show_high_bidder", kwargs={"pk": self.lot.pk}))
+            self.client.post(reverse("auction_show_high_bidder", kwargs={"pk": self.lot.pk}))
         finally:
             Lot.save = original
         self.assertEqual(seen, [["max_bid_revealed_by"]])

@@ -82,7 +82,6 @@ from .base import (
     check_club_permission,
     close_modal_response,
     safe_next_url,
-    user_can_add_edit_people,
 )
 
 
@@ -308,25 +307,27 @@ class AuctionTOSAdmin(LoginRequiredMixin, TemplateView, FormMixin, AuctionViewMi
     allow_non_admins = True  # we gate via can_add_edit_people for finer control
 
     def dispatch(self, request, *args, **kwargs):
-        # An int when updating, the auction slug when creating.
-        pk = str(kwargs.pop("pk"))
-        self.is_edit_form = True
-        self.auctiontos = AuctionTOS.objects.filter(pk=pk).select_related("auction").first() if pk.isdigit() else None
-        # An all-digit auction slug ("2026") also reads as a participant id: when that participant is
-        # one this user couldn't open anyway, the slug is what they meant.
-        tos_auction = self.auctiontos.auction if self.auctiontos else None
-        if not tos_auction or not (
-            tos_auction.permission_check(request.user) or user_can_add_edit_people(request.user, tos_auction)
-        ):
-            by_slug = Auction.objects.filter(slug=pk, is_deleted=False).first()
-            if by_slug:
-                self.auctiontos = None
-                self.auction = by_slug
-                self.is_edit_form = False
-        if self.auctiontos:
+        # Creating has its own route (auctiontos_create, by slug); auctiontosadmin edits a participant by id.
+        # A digit pk is always a participant, so an all-digit auction slug can't be read as one. A non-digit
+        # pk is an auction slug from a link made before the create route existed.
+        self.auctiontos = None
+        if "slug" in kwargs:
+            pk = None
+            slug = kwargs.pop("slug")
+        else:
+            pk = str(kwargs.pop("pk"))
+            slug = None if pk.isdigit() else pk
+        if pk and not slug:
+            self.auctiontos = AuctionTOS.objects.filter(pk=pk).select_related("auction").first()
+            if not self.auctiontos:
+                raise Http404
             self.auction = self.auctiontos.auction
-        elif not self.auction:
-            raise Http404
+            self.is_edit_form = True
+        else:
+            self.auction = Auction.objects.filter(slug=slug, is_deleted=False).first()
+            if not self.auction:
+                raise Http404
+            self.is_edit_form = False
         _ = self.can_add_edit_people  # raises PermissionDenied if not allowed
         if self.auction.is_club_managed:
             if self.is_edit_form and self.auctiontos and self.auctiontos.clubmember_id:
@@ -1062,6 +1063,13 @@ class AuctionInfo(FormFrictionMixin, FormMixin, DetailView, AuctionViewMixin):
         else:
             context["hasChosenLocation"] = False
             existingTos = self._only_location()
+        # The multi-location tabs open on the viewer's own location, else the first, never an empty box.
+        location_pks = [location.pk for location in context["pickup_locations"]]
+        context["open_location_pk"] = (
+            context["hasChosenLocation"]
+            if context["hasChosenLocation"] in location_pks
+            else (location_pks[0] if location_pks else None)
+        )
         context["show_club_join_message"] = bool(
             self.request.user.is_authenticated
             and self.auction.is_club_managed

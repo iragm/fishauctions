@@ -533,7 +533,7 @@ class PassKitWebServiceTests(TestCase):
         with self.settings(**self.FAKE_WALLET_SETTINGS):
             response = self.client.post(
                 self.registration_url,
-                data='{"pushToken": "apns-token-1"}',
+                data='{"pushToken": "a1b2c3"}',
                 content_type="application/json",
                 **self._auth(),
             )
@@ -541,17 +541,17 @@ class PassKitWebServiceTests(TestCase):
             registration = AppleDeviceRegistration.objects.get(
                 member=self.member, device_library_identifier=self.device_id
             )
-            self.assertEqual(registration.push_token, "apns-token-1")
+            self.assertEqual(registration.push_token, "a1b2c3")
             # Re-registering is 200 (not 201) and updates a rotated push token.
             response = self.client.post(
                 self.registration_url,
-                data='{"pushToken": "apns-token-2"}',
+                data='{"pushToken": "d4e5f6"}',
                 content_type="application/json",
                 **self._auth(),
             )
             self.assertEqual(response.status_code, 200)
             registration.refresh_from_db()
-            self.assertEqual(registration.push_token, "apns-token-2")
+            self.assertEqual(registration.push_token, "d4e5f6")
 
     def test_register_device_rejects_bad_auth(self):
         from auctions.models import AppleDeviceRegistration

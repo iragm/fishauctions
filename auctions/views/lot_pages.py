@@ -785,10 +785,14 @@ class ImageCreateView(LoginRequiredMixin, CreateView):
 
 
 class QuickBulkAddImages(ImageCreateView):
-    """Add images to any lots that don't have one"""
+    """Add images to any lots that don't have one. Auction admins only: the page says whether a bidder
+    number exists."""
 
     def get_lot(self, request, *args, **kwargs):
+        # The URL is login_required, so the user is signed in here.
         self.auction = get_object_or_404(Auction, slug=kwargs.pop("slug"), is_deleted=False)
+        if not self.auction.permission_check(self.request.user):
+            raise PermissionDenied
         self.tos = get_object_or_404(AuctionTOS, bidder_number=kwargs.pop("bidder_number"), auction=self.auction)
         return (
             Lot.objects.filter(

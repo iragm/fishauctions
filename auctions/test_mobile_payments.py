@@ -583,6 +583,8 @@ class SquareSellerRoutingTests(StandardTestCase):
         club_seller.save()
         self.online_auction.club = self.club
         self.online_auction.save()
+        # The club's own token goes to its money people only (test_triage_2026_12_hi covers the refusal).
+        ClubMember.objects.create(club=self.club, user=self.admin_user, name="Treasurer", permission_money=True)
         with patch.object(SquareSeller, "get_location_id", return_value="LOC1"):
             result = PaymentService.create_mobile_payment(invoice_pk=self.pay_invoice.pk, user=self.admin_user)
         # "creator-tok" here would mean an admin got a personal merchant credential.

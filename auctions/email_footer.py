@@ -17,6 +17,8 @@ as an evasion to a regulator -- so :func:`mailing_address` returns an empty stri
 admin setup checklist is what tells the owner to fix it.
 """
 
+import re
+
 from django.conf import settings
 
 #: settings.py's default for MAILING_ADDRESS. Also the placeholder ``.env.example`` ships.
@@ -35,3 +37,24 @@ def mailing_address():
     if address.casefold() in _PLACEHOLDERS:
         return ""
     return address
+
+
+#: The site-wide opt-out link the footer prints (``/unsubscribe/<token>/``, or ``/a/unsubscribe/...``
+#: on a club's website). Not a donation vendor's ``/donations/unsubscribe/<uuid>/``.
+_UNSUBSCRIBE_TOKEN = re.compile(r"(?<!donations)/unsubscribe/([A-Za-z0-9-]+)/")
+
+
+def one_click_unsubscribe_headers(*bodies):
+    """RFC 8058 headers for an email whose body carries the footer's opt-out link, else ``{}``.
+
+    Mail clients show their own Unsubscribe button off these and POST to the URL with no cookies, which
+    ``UnsubscribeView`` accepts. Always this site's domain: a club website's ``/a/`` proxy is for pages.
+    """
+    for body in bodies:
+        match = _UNSUBSCRIBE_TOKEN.search(body or "")
+        if match:
+            from django.contrib.sites.models import Site
+
+            url = f"https://{Site.objects.get_current().domain}/unsubscribe/{match.group(1)}/"
+            return {"List-Unsubscribe": f"<{url}>", "List-Unsubscribe-Post": "List-Unsubscribe=One-Click"}
+    return {}

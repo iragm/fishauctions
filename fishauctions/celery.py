@@ -342,20 +342,6 @@ def start_auction_stats_task(sender, **kwargs):
 
 
 @worker_ready.connect
-def start_bap_recalculation_tasks(sender, **kwargs):
-    """Bootstrap the self-scheduling BAP recalculation tasks when the worker is ready."""
-    if _is_documents_worker():
-        return
-    from datetime import timedelta
-
-    from django.utils import timezone
-
-    from auctions.tasks import bootstrap_bap_recalculation_tasks
-
-    bootstrap_bap_recalculation_tasks(timezone.now() + timedelta(seconds=WORKER_READY_TASK_DELAY_SECONDS))
-
-
-@worker_ready.connect
 @beat_init.connect
 def record_container_start(sender, **kwargs):
     """Tell site_health when this container started; the web container can't see it otherwise."""

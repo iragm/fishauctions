@@ -106,9 +106,12 @@ class AuctionTOSAdminSlugReviewTests(StandardTestCase):
         )
         Auction.objects.filter(pk=mine.pk).update(slug=str(self.in_person_tos.pk))
         self.client.force_login(self.user_who_does_not_join)
-        response = self.client.get(reverse("auctiontosadmin", kwargs={"pk": str(self.in_person_tos.pk)}))
+        # Adding has its own route now (triage r7); a digit on auctiontosadmin is always a participant.
+        response = self.client.get(reverse("auctiontos_create", kwargs={"slug": str(self.in_person_tos.pk)}))
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, "Add new user")
+        response = self.client.get(reverse("auctiontosadmin", kwargs={"pk": str(self.in_person_tos.pk)}))
+        self.assertEqual(response.status_code, 403)
 
     def test_participant_id_still_opens_the_participant_for_its_admin(self):
         self.client.force_login(self.user)

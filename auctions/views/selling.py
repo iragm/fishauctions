@@ -996,7 +996,7 @@ VOLUNTEER_PUSH_TITLE = "Auction help needed"
 def _volunteer_notification_text(job):
     body = job.description
     if job.bounty:
-        body += f" (${job.bounty:.0f} bounty)"
+        body += f" ({job.auction.currency_symbol}{job.bounty:.0f} bounty)"
     return VOLUNTEER_PUSH_TITLE, body
 
 
@@ -1074,7 +1074,7 @@ class AuctionVolunteers(LoginRequiredMixin, AuctionViewMixin, TemplateView):
             job.auction = self.auction
             job.created_by = request.user
             job.save()
-            bounty_txt = f" (bounty ${job.bounty:.0f})" if job.bounty else ""
+            bounty_txt = f" (bounty {self.auction.currency_symbol}{job.bounty:.0f})" if job.bounty else ""
             self.auction.create_history(
                 applies_to="USERS",
                 action=f"Asked for {job.people_needed} people: {job.description}{bounty_txt}",

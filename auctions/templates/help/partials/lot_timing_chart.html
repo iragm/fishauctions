@@ -1,12 +1,10 @@
-{% load static %}
-{% comment %}Lots by how long before the end they were added, from help_stats.lot_timing: the share sold (bars) and the median price (line). Was the blog post "What's the best time to add lots to an auction?".{% endcomment %}
+{% comment %}Lots by how long before the end they were added, from help_stats.lot_timing: the share sold (bars) and the median price (line). Was the blog post "What's the best time to add lots to an auction?". Chart.js comes from the guide that includes this, once for all its charts.{% endcomment %}
 {% with chart=help.lot_timing %}{% if chart.rows %}
 <figure class="mb-3" style="max-width: 40em;">
   <figcaption class="small text-muted mb-1">Lots at {{ chart.auctions }} online auctions here that sold ${{ chart.min_gross|floatformat:"0g" }} or more, by when they were added.</figcaption>
   <div style="position: relative; height: 240px;"><canvas id="lot-timing-chart" role="img" aria-label="{% for row in chart.rows %}{{ row.label }}: {{ row.sold }}% sold, median ${{ row.median|floatformat:0 }}. {% endfor %}"></canvas></div>
 </figure>
 {{ chart.rows|json_script:"lot-timing-rows" }}
-<script src="{% static 'js/Chart.min.js' %}"></script>
 <script>
 (function () {
   var rows = JSON.parse(document.getElementById('lot-timing-rows').textContent);

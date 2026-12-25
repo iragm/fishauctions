@@ -173,6 +173,21 @@ def on_save_auction(sender, instance, **kwargs):
             )
 
 
+@receiver(pre_save, sender="post_office.Email")
+def add_one_click_unsubscribe(sender, instance, **kwargs):
+    """Give a new email with the footer's opt-out link its List-Unsubscribe headers (RFC 8058)."""
+    if instance.pk:
+        return
+    headers = instance.headers or {}
+    if any(str(key).lower() == "list-unsubscribe" for key in headers):
+        return
+    from .email_footer import one_click_unsubscribe_headers
+
+    extra = one_click_unsubscribe_headers(instance.message, instance.html_message)
+    if extra:
+        instance.headers = {**headers, **extra}
+
+
 @receiver(pre_save, sender="auctions.UserData")
 @receiver(pre_save, sender="auctions.PickupLocation")
 @receiver(pre_save, sender="auctions.Club")
@@ -909,12 +924,32 @@ def refresh_wallet_passes_on_club_change(sender, instance, created, **kwargs):
     transaction.on_commit(lambda: notify_apple_wallet_devices_for_club.delay(instance.pk))
 
 
+#: How far back an auction's history hears about a bounce: older auctions have stopped sending mail.
+BOUNCE_HISTORY_DAYS = 90
+
+
 @receiver(bounce_received)
 def bounce_handler(sender, mail_obj, bounce_obj, raw_message, *args, **kwargs):
     recipient_list = mail_obj["destination"]
     email = recipient_list[0]
-    from auctions.models import AuctionTOS, ClubMember
+    from auctions.models import AuctionHistory, AuctionTOS, ClubMember
 
+    # A line in each recent auction's history for a newly bad address, so the admins see why mail
+    # (an invoice email, say) never arrived. Nothing retries it.
+    recent = timezone.now() - datetime.timedelta(days=BOUNCE_HISTORY_DAYS)
+    newly_bad = (
+        AuctionTOS.objects.filter(email=email, auction__date_start__gte=recent)
+        .exclude(email_address_status="BAD")
+        .values_list("auction_id", "name")
+    )
+    AuctionHistory.objects.bulk_create(
+        AuctionHistory(
+            auction_id=auction_id,
+            action=f"Email to {name} bounced; their address is marked invalid",
+            applies_to="USERS",
+        )
+        for auction_id, name in newly_bad
+    )
     AuctionTOS.objects.filter(email=email).update(email_address_status="BAD")
     # No ClubHistory: the actor is the email provider.
     ClubMember.objects.filter(email=email, is_deleted=False).update(email_address_status="BAD")

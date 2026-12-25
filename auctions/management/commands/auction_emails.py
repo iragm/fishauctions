@@ -239,8 +239,11 @@ class Command(BaseCommand):
         for auction in pending:
             club = auction.club
             has_discord = club and club.discord_server_id and club.auction_channel_id
-            if not has_discord:
-                # Silently mark sent — no channel configured, nothing to send.
+            # Both posts are about what's coming, so once the auction starts (in person) or ends
+            # (online) they're stale; without this the row was reread every run, forever.
+            window_end = auction.date_end if auction.is_online else auction.date_start
+            if not has_discord or (window_end and window_end <= now):
+                # Silently mark sent: no channel configured, or nothing worth sending any more.
                 update_fields = []
                 if not auction.first_discord_sent:
                     auction.first_discord_sent = True

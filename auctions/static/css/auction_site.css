@@ -42,10 +42,6 @@ a.ad:hover {
      background-image: url("data:image/svg+xml;charset=utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' fill='%232fa4e7' viewBox='0 0 8 8'%3E%3Cpath d='M2.75 0l-1.5 1.5 2.5 2.5-2.5 2.5 1.5 1.5 4-4-4-4z'/%3E%3C/svg%3E") !important;
    }
 
-.carousel-indicators li {
-    background-color: rgb(131, 131, 131);
-  }
-
   .carousel-indicators .active {
     background-color: #2fa4e7;
   }
@@ -55,7 +51,6 @@ a.ad:hover {
   }
 
   .modal {
-    overflow-y:auto;
     overflow:auto;
     z-index: 1050;
   }

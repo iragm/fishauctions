@@ -524,16 +524,17 @@ class FormsUtilityTestCase(TestCase):
         # br tags should be preserved in the output
         self.assertIn("<br", result)
 
-    def test_clean_summernote_removes_other_tags_when_truncating(self):
-        """Test clean_summernote removes non-br tags when truncating"""
+    def test_clean_summernote_keeps_other_tags_when_truncating(self):
+        """Truncating keeps the formatting (it used to strip every tag but <br>) and closes open tags."""
         from auctions.forms import clean_summernote
 
-        # Create HTML with various tags
         html = "<div><p><span>Text</span></p></div>" + "x" * 20000
         result = clean_summernote(html, max_length=100)
-        # Should have removed tags but kept content
-        self.assertNotIn("<div>", result)
-        self.assertNotIn("<span>", result)
+        self.assertIn("<div><p><span>Text</span></p></div>", result)
+        self.assertLessEqual(len(result), 100)
+        cut_inside = clean_summernote("<p><b>" + "y" * 200 + "</b></p>", max_length=50)
+        self.assertTrue(cut_inside.endswith("</b></p>"))
+        self.assertLessEqual(len(cut_inside), 50)
 
     def test_clean_summernote_empty_string(self):
         """Test clean_summernote handles empty string"""

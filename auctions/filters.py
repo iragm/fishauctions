@@ -1588,9 +1588,14 @@ class ClubBapLotFilter(django_filters.FilterSet):
         fields = []
 
     def __init__(self, data=None, *args, **kwargs):
-        # Seed "pending" so the filterset is bound and actually filters.
+        # Seed "pending" so the filterset is bound and actually filters; a cleared box (``?query=``) too,
+        # which the CharFilter would otherwise skip, showing every lot. Exactly "": points_queue's "all"
+        # passes " " on purpose.
         if not data:
             data = {"query": "pending"}
+        elif "query" in data and data.get("query") == "":
+            data = data.copy()
+            data["query"] = "pending"
         super().__init__(data, *args, **kwargs)
         self.helper = FormHelper()
         self.helper.form_method = "get"

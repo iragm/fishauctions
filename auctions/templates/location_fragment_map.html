@@ -2,10 +2,9 @@
 Minimal, script-free pickup-location summary for the Google Maps info-window popup.
 
 This is interpolated into a JavaScript template literal in auction.html, so it must NOT
-contain a <script> block or anything that would break a backtick string. In particular the
-full location_fragment_short.html emits a <script> in the mobile app; its </script> would
+contain a <script> block or anything that would break a backtick string: a </script> would
 prematurely close the map's own <script> tag and dump the rest of initMap onto the page as
-visible text (the "runoff" seen in the app). The popup only needs the pickup time and a
+visible text (the "runoff" once seen in the app). The popup only needs the pickup time and a
 directions link — the add-to-calendar buttons live on the page body, not the map popup.
 {% endcomment %}
 {% if not location.pickup_by_mail %}

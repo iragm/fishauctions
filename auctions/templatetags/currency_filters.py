@@ -26,8 +26,8 @@ def format_price(price, currency_code):
         return ""
     symbol = currency_symbol(currency_code)
     try:
-        # JPY and CNY typically don't use decimal places
-        if currency_code in ["JPY", "CNY"]:
+        # The yen has no minor unit; the yuan has two decimals like the rest.
+        if currency_code == "JPY":
             return f"{symbol}{int(float(price))}"
         # CHF typically has space between symbol and amount
         elif currency_code == "CHF":

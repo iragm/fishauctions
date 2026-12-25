@@ -557,8 +557,29 @@ def clean_summernote(html, max_length=16383):
     if html is None:
         return ""
     if len(html) > max_length:
-        html = re.sub(r"(?!<br\s*/?>)<.*?>", "", html)[:max_length]
+        html = _truncate_html(html, max_length)
     return html
+
+
+def _truncate_html(html, max_length):
+    """Cut sanitised HTML to max_length, keeping its formatting: never inside a tag or an entity, and
+    re-sanitised so open tags are closed. Shrinks by the closing tags' length until it fits; if that
+    fails, the old fallback strips every tag but ``<br>``.
+    """
+    cut = max_length
+    for _ in range(5):
+        piece = html[:cut]
+        if piece.rfind("<") > piece.rfind(">"):
+            piece = piece[: piece.rfind("<")]
+        if piece.rfind("&") > piece.rfind(";"):
+            piece = piece[: piece.rfind("&")]
+        result = sanitize_summernote_html(piece) or ""
+        if len(result) <= max_length:
+            return result
+        cut = len(piece) - (len(result) - max_length)
+        if cut <= 0:
+            break
+    return re.sub(r"(?!<br\s*/?>)<.*?>", "", html)[:max_length]
 
 
 # The AuctionTOS fields quick-add edits; QuickAddTOS configures is_club_member, so it needs exactly
@@ -1539,11 +1560,11 @@ class CreateEditAuctionTOS(forms.ModelForm):
                 },
             )
             problem_button_html = f"<a href={problems_url} class='btn text-dark bg-warning d-none d-md-inline'><i class='bi bi-exclamation-circle'></i> Problems</a>"
-            post_url = f"/api/auctiontos/{self.auctiontos.pk}/"
+            post_url = reverse("auctiontosadmin", kwargs={"pk": self.auctiontos.pk})
             delete_url = reverse("auctiontosdelete", kwargs={"pk": self.auctiontos.pk})
             delete_button_html = f"<a href={delete_url} class='btn btn-danger d-none d-md-inline'><i class='bi bi-person-fill-x'></i> Delete</a>"
         else:
-            post_url = f"/api/auctiontos/{self.auction.slug}/"
+            post_url = reverse("auctiontos_create", kwargs={"slug": self.auction.slug})
         self.helper = FormHelper()
         self.helper.form_method = "post"
         self.helper.form_class = "form"

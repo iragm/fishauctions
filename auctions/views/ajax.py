@@ -872,8 +872,6 @@ class AuctionTOSValidation(AuctionViewMixin, APIPostView):
                 result["id_is_club_member"] = old_tos.is_club_member
                 result["id_phone_number"] = old_tos.phone_number
                 result["id_memo"] = old_tos.memo
-            else:
-                logger.info("no user found in older auctions with name %s", name)
         if name:
             existing_tos_in_this_auction = AuctionTOSFilter.generic(self, base_qs, name, match_names_only=True).first()
             if existing_tos_in_this_auction:
@@ -882,14 +880,10 @@ class AuctionTOSValidation(AuctionViewMixin, APIPostView):
                     f"There's already a user in this auction named {existing_tos_in_this_auction.name} "
                     f"(bidder number: {existing_bidder_number})"
                 )
-            else:
-                logger.info("no user found in older auctions with name %s", name)
         if email:
             existing_tos_in_this_auction = base_qs.filter(email=email).first()
             if existing_tos_in_this_auction:
                 result["email_tooltip"] = "Email is already in this auction"
-            else:
-                logger.info("no user found in this auction with email %s", email)
         if bidder_number:
             existing_tos_in_this_auction = base_qs.filter(bidder_number=bidder_number).first()
             if existing_tos_in_this_auction:
@@ -900,6 +894,4 @@ class AuctionTOSValidation(AuctionViewMixin, APIPostView):
                 ).first()
                 if clash:
                     result["bidder_number_tooltip"] = f"Bidder number in use by {clash.name}"
-            else:
-                logger.info("no user found in this auction with email %s", email)
         return JsonResponse(result)

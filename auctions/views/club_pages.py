@@ -337,6 +337,11 @@ class ClubDetailView(ClubViewMixin, TemplateView):
                 if form.is_valid():
                     form.save()
                     messages.success(request, "Your info has been updated.")
+                else:
+                    # The form isn't redrawn after the redirect, so say what was wrong or the edit just vanishes.
+                    field, errors = next(iter(form.errors.items()))
+                    label = form.fields[field].label if field in form.fields else ""
+                    messages.error(request, f"Not saved: {label + ': ' if label else ''}{errors[0]}")
             # ?tab= keeps a member here to see that, rather than sent on to the club's website.
             return redirect(reverse("club_detail", kwargs={"slug": self.club.slug}) + "?tab=auctions")
         # join logic

@@ -8,7 +8,7 @@
     {% if total %}<a href="?download=1" class="btn btn-sm btn-primary"><i class="bi bi-download"></i> Download</a>{% endif %}
   </div>
 </div>
-<p class="text-muted small">{{ total }} answer{{ total|pluralize }}{% if people is not None %} for {{ people }} {{ people|pluralize:"person,people" }}{% endif %}, each deleted {{ keep_days }} days after it arrives.</p>
+<p class="text-muted small">{% if total > rows|length %}{{ rows|length }} of {% endif %}{{ total }} answer{{ total|pluralize }}{% if people is not None %} for {{ people }} {{ people|pluralize:"person,people" }}{% endif %}, each deleted {{ keep_days }} days after it arrives.</p>
 {% for answer, paid in rows %}
 <div class="card mb-2"><div class="card-body">
   <div class="d-flex justify-content-between flex-wrap gap-2">

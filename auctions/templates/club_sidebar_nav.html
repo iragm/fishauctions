@@ -33,8 +33,8 @@ below stretches past the sidebar instead of being clipped by text-truncate.{% en
      hx-get="{% url 'clubmember_create' slug=sidebar_auction.club.slug %}{% if sidebar_auction.use_check_in_mode %}?auction={{ sidebar_auction.slug }}{% endif %}"
      hx-target="#modals-here" hx-trigger="click"><i class="bi bi-person-fill-add me-1"></i> Add user</a>
   {% else %}
-  <a class="nav-link" href="{% url 'auctiontosadmin' pk=sidebar_auction.slug %}"
-     hx-get="{% url 'auctiontosadmin' pk=sidebar_auction.slug %}"
+  <a class="nav-link" href="{% url 'auctiontos_create' slug=sidebar_auction.slug %}"
+     hx-get="{% url 'auctiontos_create' slug=sidebar_auction.slug %}"
      hx-target="#modals-here" hx-trigger="click"><i class="bi bi-person-fill-add me-1"></i> Add user</a>
   {% endif %}
   <a class="nav-link" href="{% url 'auction_main' slug=sidebar_auction.slug %}"><i class="bi bi-file-text me-1"></i> Rules</a>

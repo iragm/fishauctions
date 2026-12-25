@@ -4,6 +4,7 @@ from celery.exceptions import SoftTimeLimitExceeded
 from django.contrib.sites.models import Site
 from django.core.management.base import BaseCommand
 from django.db import transaction
+from django.db.models import Q
 from post_office import mail
 
 from auctions.models import Auction, Lot
@@ -165,8 +166,17 @@ class Command(BaseCommand):
 
     def handle(self, *args, **options):
         # select_related: every lot's ``ended`` reads its auction, once a minute, for every open lot on the site.
-        lots = Lot.objects.filter(active=True, is_deleted=False, banned=False, deactivated=False).select_related(
-            "auction"
+        # An unsold lot in an in-person auction never ends here and has no ending-soon message, so leave
+        # them out: a big in-person auction added thousands of rows to every tick.
+        lots = (
+            Lot.objects.filter(active=True, is_deleted=False, banned=False, deactivated=False)
+            .filter(
+                Q(auction__isnull=True)
+                | Q(auction__is_online=True)
+                | Q(winner__isnull=False)
+                | Q(auctiontos_winner__isnull=False)
+            )
+            .select_related("auction")
         )
         declare_winners_on_lots(lots)
         deactivate_pretty_much_over_lots()

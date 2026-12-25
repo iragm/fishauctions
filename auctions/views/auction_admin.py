@@ -1,7 +1,6 @@
 """Setting an auction up and running the room: pickup locations, users, check-in.
 
-The auction admin's pages, plus ``AuctionStats``; the JSON behind its charts is in
-:mod:`auctions.views.auction_stats`.
+The auction admin's pages, plus ``AuctionStats``, which draws every chart from the auction's cached stats.
 """
 
 import json
@@ -105,10 +104,7 @@ class PickupLocations(LoginRequiredMixin, AuctionViewMixin, ListView):
     ordering = ["name"]
 
     def get_queryset(self):
-        qs = PickupLocation.objects.filter(
-            auction=self.auction,
-        )
-        return qs
+        return PickupLocation.annotate_counts(PickupLocation.objects.filter(auction=self.auction))
 
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
@@ -120,16 +116,17 @@ class PickupLocationsDelete(LoginRequiredMixin, AuctionViewMixin, DeleteView):
     model = PickupLocation
 
     def dispatch(self, request, *args, **kwargs):
-        self.auction = self.get_object().auction
+        location = self.get_object()
+        self.auction = location.auction
         if not self.auction:
             # No auction, so no admin to check against.
             raise Http404
         self.success_url = reverse("auction_pickup_location", kwargs={"slug": self.auction.slug})
-        if self.get_object().auction.location_qs.count() < 2:
+        if self.auction.location_qs.count() < 2:
             self.success_url = reverse("auction_main", kwargs={"slug": self.auction.slug})
             messages.error(request, "You can't delete the only pickup location in this auction")
             return redirect(self.success_url)
-        if self.get_object().number_of_users:
+        if location.number_of_users:
             messages.error(
                 request,
                 "There are already users that have selected this location, it can't be deleted",
@@ -191,7 +188,7 @@ class PickupLocationForm:
             location.pickup_by_mail = False
         else:
             location.pickup_by_mail = True
-        location.save()
+        # super() saves it: form.save() writes this same instance.
         return super().form_valid(form)
 
 
@@ -201,11 +198,11 @@ class PickupLocationsUpdate(FormFrictionMixin, LoginRequiredMixin, AuctionViewMi
     def get_form_kwargs(self):
         kwargs = super().get_form_kwargs()
         kwargs["is_edit_form"] = True
-        kwargs["pickup_location"] = self.get_object()
+        kwargs["pickup_location"] = self.location
         return kwargs
 
     def get(self, *args, **kwargs):
-        users = AuctionTOS.objects.filter(pickup_location=self.get_object().pk).count()
+        users = AuctionTOS.objects.filter(pickup_location=self.location.pk).count()
         if users:
             messages.info(
                 self.request,
@@ -214,7 +211,9 @@ class PickupLocationsUpdate(FormFrictionMixin, LoginRequiredMixin, AuctionViewMi
         return super().get(*args, **kwargs)
 
     def dispatch(self, request, *args, **kwargs):
-        self.auction = self.get_object().auction
+        # The saved row, kept apart from the form's instance so the history line names it as it was.
+        self.location = self.get_object()
+        self.auction = self.location.auction
         if not self.auction:
             raise Http404
         self.require_auction_admin()
@@ -224,7 +223,7 @@ class PickupLocationsUpdate(FormFrictionMixin, LoginRequiredMixin, AuctionViewMi
         if form.has_changed():
             self.auction.create_history(
                 applies_to="RULES",
-                action=f"Edited location {self.get_object()}",
+                action=f"Edited location {self.location}",
                 user=self.request.user,
             )
         form = super().form_valid(form)
@@ -277,7 +276,7 @@ class AuctionUpdate(FormFrictionMixin, LoginRequiredMixin, AuctionViewMixin, Upd
         return kwargs
 
     def get_context_data(self, **kwargs):
-        existing_lots = Lot.objects.exclude(is_deleted=True).filter(auction=self.get_object()).count()
+        existing_lots = Lot.objects.exclude(is_deleted=True).filter(auction=self.auction).count()
         if existing_lots:
             messages.info(
                 self.request,
@@ -292,8 +291,8 @@ class AuctionUpdate(FormFrictionMixin, LoginRequiredMixin, AuctionViewMixin, Upd
         # Only clubs the user administers, or the club already saved.
         new_club = form.cleaned_data.get("club")
         if new_club:
-            auction = self.get_object()
-            current_club_id = auction.club_id
+            # self.auction is the saved row (AuctionViewMixin fetched it); self.object is the form's instance.
+            current_club_id = self.auction.club_id
             if new_club.pk != current_club_id:
                 # Changing the club needs permission in the new one.
                 has_permission = (
@@ -306,8 +305,8 @@ class AuctionUpdate(FormFrictionMixin, LoginRequiredMixin, AuctionViewMixin, Upd
                     form.add_error("club", "You don't have permission to associate this auction with that club.")
                     return self.form_invalid(form)
         if form.has_changed():
-            self.get_object().create_history(applies_to="RULES", user=self.request.user, form=form)
-        was_promoted = self.get_object().promote_this_auction
+            self.auction.create_history(applies_to="RULES", user=self.request.user, form=form)
+        was_promoted = self.auction.promote_this_auction
         let_waiting_in = form.cleaned_data.get("let_waiting_sellers_sell")
         waiting_seen = form.cleaned_data.get("waiting_sellers_seen")
         try:
@@ -326,42 +325,42 @@ class AuctionUpdate(FormFrictionMixin, LoginRequiredMixin, AuctionViewMixin, Upd
         if promoting_makes_it_the_clubs_current_auction(updated_auction, was_promoted):
             messages.info(self.request, f"This is now the current auction for {updated_auction.club.name}.")
         if (
-            not self.get_object().is_online
-            and self.get_object().online_bidding == "buy_now_only"
-            and self.get_object().buy_now == "disable"
+            not updated_auction.is_online
+            and updated_auction.online_bidding == "buy_now_only"
+            and updated_auction.buy_now == "disable"
         ):
             messages.info(
                 self.request,
                 "You've enabled online buy now with no bidding, but buy now isn't enabled.  Sellers won't be able to set a buy now price.",
             )
-        elif not self.get_object().is_online and self.get_object().online_bidding != "disable" and settings.ENABLE_HELP:
+        elif not updated_auction.is_online and updated_auction.online_bidding != "disable" and settings.ENABLE_HELP:
             messages.info(
                 self.request,
                 format_html(
                     "This auction allows online bidding -- make sure to <a href='{}'>watch the tutorial in the help</a> to see how this works",
-                    reverse("auction_help", kwargs={"slug": self.get_object().slug}),
+                    reverse("auction_help", kwargs={"slug": updated_auction.slug}),
                 ),
                 extra_tags="safe",
             )
         if (
-            self.get_object().buy_now == "allow" or self.get_object().buy_now == "required"
-        ) and "buy_now_label" not in self.get_object().label_print_fields:
+            updated_auction.buy_now == "allow" or updated_auction.buy_now == "required"
+        ) and "buy_now_label" not in updated_auction.label_print_fields:
             messages.info(
                 self.request,
                 format_html(
                     "Buy now is enabled, but labels are not set to print a buy now price. <a href='{}'>You should enable printing buy now on labels here.</a>",
-                    reverse("auction_label_config", kwargs={"slug": self.get_object().slug}),
+                    reverse("auction_label_config", kwargs={"slug": updated_auction.slug}),
                 ),
                 extra_tags="safe",
             )
         if (
-            self.get_object().reserve_price == "allow" or self.get_object().reserve_price == "required"
-        ) and "min_bid_label" not in self.get_object().label_print_fields:
+            updated_auction.reserve_price == "allow" or updated_auction.reserve_price == "required"
+        ) and "min_bid_label" not in updated_auction.label_print_fields:
             messages.info(
                 self.request,
                 format_html(
                     "Minimum bid is enabled, but labels are not set to print a minimum bid. <a href='{}'>You should enable printing minimum bids on labels here.</a>",
-                    reverse("auction_label_config", kwargs={"slug": self.get_object().slug}),
+                    reverse("auction_label_config", kwargs={"slug": updated_auction.slug}),
                 ),
                 extra_tags="safe",
             )
@@ -369,9 +368,9 @@ class AuctionUpdate(FormFrictionMixin, LoginRequiredMixin, AuctionViewMixin, Upd
             messages.info(self.request, warning)
 
         # A newly set club gets its admins added as auction admins.
-        new_club = self.get_object().club
+        new_club = updated_auction.club
         if new_club:
-            _add_club_admins_as_auction_tos(self.get_object(), self.request.user)
+            _add_club_admins_as_auction_tos(updated_auction, self.request.user)
 
         return form
 
@@ -714,6 +713,9 @@ class AuctionUsers(LoginRequiredMixin, AuctionViewMixin, HTMxTableView):
         context = super().get_context_data(**kwargs)
         context["auction"] = self.auction
         context["active_tab"] = "users"
+        # Club helpers who only add and edit people get this page too; Export, checkout and the bulk
+        # invoice buttons are admin-only views, so they don't see them.
+        context["is_auction_admin"] = self.is_auction_admin
         context["can_manage_check_in"] = bool(self.can_add_edit_people) and self.auction.use_check_in_mode
         context["can_scan_club_barcodes"] = bool(self.can_add_edit_people) and self.auction.scans_club_cards
         # With no rows, show a "Create user" button prefilled from the search, or a first-run
@@ -766,7 +768,7 @@ class AuctionUsers(LoginRequiredMixin, AuctionViewMixin, HTMxTableView):
             qs = f"?{urlencode(combined)}" if combined else ""
             create_url = reverse("clubmember_create", kwargs={"slug": auction.club.slug}) + qs
         else:
-            create_url = f"/api/auctiontos/{auction.slug}/{param_str}"
+            create_url = reverse("auctiontos_create", kwargs={"slug": auction.slug}) + param_str
         return format_html(
             '<div class="text-center py-3">'
             '<p class="text-muted mb-2">No users match <strong>{}</strong>.</p>'
@@ -1141,6 +1143,8 @@ class AuctionBarcodeScan(LoginRequiredMixin, AuctionViewMixin, View):
                     tos, adjustment_type, adjustment_amount, adjustment_label, request.user
                 )
                 if error_response:
+                    # The scanner shows a failure, so undo the check-in and bidder number made above.
+                    transaction.set_rollback(True)
                     return error_response
         verb = "Checked in" if self.auction.use_check_in_mode else "Added"
         history_action = f"{verb} {tos.name} via {'self check-in scan' if check_in_only else 'barcode'}"
@@ -1185,7 +1189,7 @@ class AuctionStats(LoginRequiredMixin, AuctionViewMixin, DetailView):
 
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
-        auction = self.get_object()
+        auction = self.object  # DetailView.get() already fetched it
 
         # Get list of auctions user is admin of for comparison
         if self.request.user.is_authenticated:

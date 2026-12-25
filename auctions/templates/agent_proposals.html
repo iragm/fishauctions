@@ -57,7 +57,11 @@
 
 {% if not history %}
 <a href="?history=1" class="small text-muted">History</a>
-{% elif decided %}
+{% else %}
+<a href="{% url 'agent_proposals' %}" class="small text-muted">Hide history</a>
+{% if not decided %}<p class="text-muted mt-2">Nothing decided yet.</p>{% endif %}
+{% endif %}
+{% if history and decided %}
 <h4 class="mt-4">Decided</h4>
 {% for proposal in decided %}
 <div class="border-top pt-2 mt-2">
