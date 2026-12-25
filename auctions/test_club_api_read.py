@@ -266,6 +266,17 @@ class ClubBapLotAPITests(TestCase):
     def test_requires_bap_permission(self):
         self.assertEqual(self.get().status_code, 403)
 
+    def test_unpaged_unless_asked(self):
+        """Callers written before paging get every lot; ``limit``/``offset`` page and count the total."""
+        self.enable_bap_permission()
+        for i in range(3):
+            self.make_lot(f"Paged lot {i}", days_ago=1)
+        everything = self.get().json()
+        self.assertEqual(len(everything["results"]), everything["count"])
+        page = self.get(limit=1).json()
+        self.assertEqual(len(page["results"]), 1)
+        self.assertEqual(page["count"], everything["count"])
+
     def test_requires_a_key(self):
         self.assertEqual(self.client.get(self.url).status_code, 401)
 

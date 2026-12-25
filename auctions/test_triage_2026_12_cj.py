@@ -94,6 +94,15 @@ class QuickCheckoutReusesPaymentLinksTests(StandardTestCase):
         self.assertContains(second, "https://squareup.com/pay/x")
         self.assertEqual(first.status_code, 200)
 
+    def test_a_new_payee_gets_a_new_link(self):
+        """Adversarial review: reconnecting another PayPal account mustn't reuse a link paying the old one."""
+        invoice = self.invoice
+        with patch.object(QuickCheckoutHTMX, "paypal_merchant_for", return_value="OLD"):
+            old = QuickCheckoutHTMX._checkout_link_cache_key("paypal", invoice)
+        with patch.object(QuickCheckoutHTMX, "paypal_merchant_for", return_value="NEW"):
+            new = QuickCheckoutHTMX._checkout_link_cache_key("paypal", invoice)
+        self.assertNotEqual(old, new)
+
     def test_the_page_has_no_github_feedback_link(self):
         """r101: a dead end for organizers with no GitHub account."""
         self.client.force_login(self.admin_user)

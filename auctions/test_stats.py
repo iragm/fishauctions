@@ -1086,6 +1086,37 @@ class StatsCompareSlugGuardReviewTests(StandardTestCase):
         self.assertIsNone(response.context.get("compare_auction"), "a bad compare slug must not set compare_auction")
 
 
+class StatsPagePermissionTests(StandardTestCase):
+    """What the retired chart endpoints' tests guarded, now on the page that draws the charts."""
+
+    def test_compare_with_someone_elses_auction_is_ignored(self):
+        stranger = User.objects.create_user(username="stats_stranger", password="x")
+        theirs = Auction.objects.create(
+            created_by=stranger,
+            title="Not yours",
+            is_online=True,
+            date_start=timezone.now() - datetime.timedelta(days=3),
+            date_end=timezone.now() - datetime.timedelta(days=2),
+        )
+        self.client.force_login(self.user)
+        response = self.client.get(f"/auctions/{self.online_auction.slug}/stats/?compare={theirs.slug}")
+        self.assertEqual(response.status_code, 200)
+        self.assertIsNone(response.context.get("compare_auction"))
+        self.assertNotContains(response, "Not yours")
+
+    def test_compare_with_an_auction_you_run_is_used(self):
+        self.client.force_login(self.user)
+        response = self.client.get(
+            f"/auctions/{self.online_auction.slug}/stats/?compare={self.in_person_auction.slug}"
+        )
+        self.assertEqual(response.context["compare_auction"], self.in_person_auction)
+
+    def test_a_participant_who_is_not_an_admin_is_refused(self):
+        self.client.force_login(self.userB)
+        response = self.client.get(f"/auctions/{self.online_auction.slug}/stats/")
+        self.assertNotEqual(response.status_code, 200)
+
+
 class LotsAddedAndLabelsPrintedByTests(StandardTestCase):
     """Seller or admin: an admin's own lots are theirs as a seller."""
 

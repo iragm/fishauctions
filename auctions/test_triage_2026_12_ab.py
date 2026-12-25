@@ -10,7 +10,7 @@ from django.urls import reverse
 from django.utils import timezone
 from post_office.models import EmailTemplate
 
-from auctions.models import Auction, AuctionTOS, Club, ClubMember, Lot
+from auctions.models import Auction, AuctionTOS, Club, ClubHistory, ClubMember, Lot
 from auctions.tests import StandardTestCase, WritableMediaRoot
 
 
@@ -458,3 +458,38 @@ class CloudflareOrphanCleanupTests(WritableMediaRoot, StandardTestCase):
         ):
             call_command("migrate_to_cloudflare_images")
         self.assertTrue(any("orphan-id" in str(call.args[0]) for call in mock_delete.call_args_list))
+
+
+class AddEveryoneSkipsPeopleWhoLeftTests(StandardTestCase):
+    """Adversarial review: someone who pressed Leave club isn't put back by "add everyone"."""
+
+    def setUp(self):
+        super().setUp()
+        self.club = Club.objects.create(name="Left Club")
+        Auction.objects.filter(pk=self.in_person_auction.pk).update(club=self.club)
+        ClubMember.objects.create(club=self.club, user=self.user, name="Runner", permission_manage_auctions=True)
+        self.tos = AuctionTOS.objects.create(
+            auction=self.in_person_auction,
+            pickup_location=self.in_person_location,
+            name="Walked Away",
+            email="walked.away@example.com",
+            bidder_number="809",
+        )
+        self.left = ClubMember.objects.create(
+            club=self.club, name="Walked Away", email="walked.away@example.com", is_deleted=True
+        )
+        ClubHistory.objects.create(
+            club=self.club, action="Walked Away left the club", applies_to="MEMBERS", member=self.left
+        )
+        self.client.force_login(self.user)
+
+    def test_bulk_add_leaves_them_out(self):
+        self.client.post(reverse("auction_add_users_to_club", kwargs={"slug": self.in_person_auction.slug}))
+        self.left.refresh_from_db()
+        self.assertTrue(self.left.is_deleted)
+        self.assertEqual(ClubMember.objects.filter(club=self.club, email__iexact="walked.away@example.com").count(), 1)
+
+    def test_single_add_leaves_them_out(self):
+        self.client.post(reverse("add_single_auctiontos_to_club", kwargs={"pk": self.tos.pk}))
+        self.left.refresh_from_db()
+        self.assertTrue(self.left.is_deleted)

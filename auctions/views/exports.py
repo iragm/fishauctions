@@ -413,6 +413,8 @@ class AddAuctionUsersToClub(LoginRequiredMixin, AuctionViewMixin, View):
         members_by_user = {}
         removed_by_email = {}
         removed_by_user = {}
+        # Someone who pressed Leave club stays out: only members an organizer removed come back.
+        left_on_their_own = left_the_club_themselves(club)
         for member in ClubMember.objects.filter(club=club).only("pk", "email", "user_id", "is_deleted"):
             by_email, by_user = (
                 (removed_by_email, removed_by_user) if member.is_deleted else (members_by_email, members_by_user)
@@ -431,6 +433,9 @@ class AddAuctionUsersToClub(LoginRequiredMixin, AuctionViewMixin, View):
             removed = (tos.email and removed_by_email.get(tos.email.lower())) or (
                 tos.user_id and removed_by_user.get(tos.user_id)
             )
+            if removed and removed.pk in left_on_their_own:
+                skipped_count += 1
+                continue
             if removed:
                 removed.is_deleted = False
                 removed.save(update_fields=["is_deleted"])
@@ -484,6 +489,17 @@ class AddAuctionUsersToClub(LoginRequiredMixin, AuctionViewMixin, View):
         return redirect(reverse("auction_tos_list", kwargs={"slug": auction.slug}))
 
 
+def left_the_club_themselves(club, member_ids=None):
+    """Deactivated members of ``club`` who pressed Leave club (``services.leave_club`` writes that
+    history), as opposed to ones an organizer removed. Adding people from an auction leaves them out."""
+    left = ClubMember.objects.filter(
+        club=club, is_deleted=True, history__club=club, history__action__endswith=" left the club"
+    )
+    if member_ids is not None:
+        left = left.filter(pk__in=member_ids)
+    return set(left.order_by().values_list("pk", flat=True).distinct())
+
+
 class AddSingleAuctionTOSToClub(LoginRequiredMixin, View):
     """Add a single AuctionTOS participant to the auction's associated club."""
 
@@ -513,7 +529,9 @@ class AddSingleAuctionTOSToClub(LoginRequiredMixin, View):
             if tos.user_id:
                 match |= Q(user_id=tos.user_id)
             removed = ClubMember.objects.filter(match, club=club, is_deleted=True).first()
-        if removed:
+        if removed and removed.pk in left_the_club_themselves(club, [removed.pk]):
+            messages.info(request, f"{tos.name} left {club.name}.")
+        elif removed:
             removed.is_deleted = False
             removed.save(update_fields=["is_deleted"])
             messages.success(request, f"Added {tos.name} back to {club.name}.")

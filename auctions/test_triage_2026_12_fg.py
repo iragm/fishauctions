@@ -97,7 +97,7 @@ class UnsubscribeOnButtonTests(StandardTestCase):
         token = self.userdata.unsubscribe_link
         email = Email.objects.create(
             from_email="site@example.com",
-            to=["member@example.com"],
+            to=[self.user.email],
             subject="New lots",
             message=f"Unsubscribe: https://club.example.org/a/unsubscribe/{token}/",
             html_message="",
@@ -106,6 +106,13 @@ class UnsubscribeOnButtonTests(StandardTestCase):
         domain = Site.objects.get_current().domain
         self.assertEqual(email.headers["List-Unsubscribe"], f"<https://{domain}/unsubscribe/{token}/>")
         self.assertEqual(email.headers["List-Unsubscribe-Post"], "List-Unsubscribe=One-Click")
+
+    def test_someone_elses_link_gets_no_headers(self):
+        """Only the recipient's own link: a quoted link must not let one click opt out somebody else."""
+        token = self.userdata.unsubscribe_link
+        body = f"https://example.com/unsubscribe/{token}/"
+        self.assertEqual(email_footer.one_click_unsubscribe_headers(body, recipients=["other@example.org"]), {})
+        self.assertEqual(email_footer.one_click_unsubscribe_headers("/unsubscribe/not-a-real-token/"), {})
 
     def test_a_donation_vendor_link_is_not_the_site_opt_out(self):
         self.assertEqual(

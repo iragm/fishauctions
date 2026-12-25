@@ -989,10 +989,16 @@ class QuickCheckoutHTMX(AuctionViewMixin, PayPalAPIMixin, SquareAPIMixin, Templa
                 return member.bidder_number
         return term
 
-    @staticmethod
-    def _checkout_link_cache_key(provider, invoice):
-        """One payment link per invoice and amount: every search keystroke re-renders this partial."""
-        return f"quick_checkout_{provider}_link:{invoice.pk}:{invoice.rounded_net_after_payments}"
+    @classmethod
+    def _checkout_link_cache_key(cls, provider, invoice):
+        """One payment link per invoice, amount and payee: every search keystroke re-renders this
+        partial. A payment changes the amount, and reconnecting another account changes the payee."""
+        if provider == "paypal":
+            payee = cls.paypal_merchant_for(invoice)
+        else:
+            seller = invoice.auction.effective_square_seller if invoice.auction else None
+            payee = getattr(seller, "square_merchant_id", None) or getattr(seller, "pk", None)
+        return f"quick_checkout_{provider}_link:{invoice.pk}:{invoice.rounded_net_after_payments}:{payee}"
 
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)

@@ -495,8 +495,8 @@ class ClubBapLotListAPIView(ClubAPIViewMixin, APIView):
 
     GET /api/v1/clubs/<slug>/bap-lots/?days=30  (or ?start=YYYY-MM-DD&end=YYYY-MM-DD, inclusive)
 
-    Paged by ``?limit=`` (default and ceiling ``BAP_LOT_PAGE_SIZE``) and ``?offset=``; ``count`` is the
-    total in the range, so a caller knows when to ask for the next page.
+    Paged only when ``?limit=`` (ceiling ``BAP_LOT_PAGE_SIZE``) or ``?offset=`` is given, and then
+    ``count`` is the total in the range; without either, every lot in the range, as before paging.
     """
 
     serializer_class = ClubBapLotSerializer
@@ -543,8 +543,14 @@ class ClubBapLotListAPIView(ClubAPIViewMixin, APIView):
             )
             .order_by("-date_end", "-pk")
         )
-        total = lots.count()
-        serializer = self.serializer_class(lots[offset : offset + limit], many=True)
+        paged = "limit" in request.query_params or "offset" in request.query_params
+        if paged:
+            total = lots.count()
+            lots = lots[offset : offset + limit]
+        # Unpaged (as callers written before paging expect): everything, and count is what came back.
+        serializer = self.serializer_class(lots, many=True)
+        if not paged:
+            total = len(serializer.data)
         return Response(
             {
                 # UTC, to match the timestamp on each lot

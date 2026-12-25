@@ -5315,11 +5315,14 @@ class Auction(CachedPropertiesMixin, models.Model):
         self.date_online_bidding_starts = self.fix_year(self.date_online_bidding_starts)
         self.date_online_bidding_ends = self.fix_year(self.date_online_bidding_ends)
         self.summernote_description = sanitize_summernote_html(self.summernote_description)
-        super().save(*args, **kwargs)
         if previous_club_id and self.club_id and previous_club_id != self.club_id:
-            # Moved to another club: its booked invoices go with it.
-            self.move_club_money(previous_club_id, self.club_id)
-        elif previous_club_id is None and self.club_id:
+            # Moved to another club: its booked invoices go with it, in one transaction with the move.
+            with transaction.atomic():
+                super().save(*args, **kwargs)
+                self.move_club_money(previous_club_id, self.club_id)
+            return
+        super().save(*args, **kwargs)
+        if previous_club_id is None and self.club_id:
             self.backfill_club_money()
 
     @property
@@ -5346,7 +5349,12 @@ class Auction(CachedPropertiesMixin, models.Model):
         the date it was booked. ``save`` calls it when the auction moves to another club. Moved as booked,
         not recomputed, since re-syncing a paid invoice would rewrite it from current settings.
         """
-        invoice_ids = Invoice.objects.filter(Q(auction=self) | Q(auctiontos_user__auction=self)).values("pk")
+        # Locked as Invoice.sync_club_money locks them, so a payment can't book into the old club meanwhile.
+        invoice_ids = list(
+            Invoice.objects.select_for_update()
+            .filter(Q(auction=self) | Q(auctiontos_user__auction=self))
+            .values_list("pk", flat=True)
+        )
         rows = (
             ClubMoney.objects.filter(club_id=from_club_id, invoice_id__in=invoice_ids)
             .values("invoice_id", "category")
@@ -13821,7 +13829,13 @@ class UserData(CachedPropertiesMixin, models.Model):
                     if target_value in (None, "") and source_value not in (None, ""):
                         setattr(target_record, field, source_value)
                         payment_updates.add(field)
-                if source_record.club_id and not target_record.club_id:
+                merchant_field = next((f for f in field_names if f.endswith("merchant_id")), None)
+                same_merchant = merchant_field is None or getattr(target_record, merchant_field, None) == getattr(
+                    source_record, merchant_field, None
+                )
+                # Only when the kept record now holds the club's own merchant: otherwise the club's
+                # payments would go to someone else's account.
+                if source_record.club_id and not target_record.club_id and same_merchant:
                     # Move the club link first: deleting a club-linked record turns off the club's payments.
                     club_id = source_record.club_id
                     model.objects.filter(pk=source_record.pk).update(club=None)

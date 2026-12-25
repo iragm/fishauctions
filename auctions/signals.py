@@ -183,7 +183,10 @@ def add_one_click_unsubscribe(sender, instance, **kwargs):
         return
     from .email_footer import one_click_unsubscribe_headers
 
-    extra = one_click_unsubscribe_headers(instance.message, instance.html_message)
+    to = instance.to or []
+    if isinstance(to, str):
+        to = to.split(",")
+    extra = one_click_unsubscribe_headers(instance.message, instance.html_message, recipients=to)
     if extra:
         instance.headers = {**headers, **extra}
 

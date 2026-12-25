@@ -293,3 +293,29 @@ class CreatorJoinedChecklistTests(StandardTestCase):
         Auction.objects.filter(pk=auction.pk).update(created_by=creator)
         AuctionTOS.objects.create(auction=auction, user=creator, bidder_number="902", pickup_location=location)
         self.assertTrue(Auction.objects.get(pk=auction.pk).admin_checklist_joined)
+
+
+class MergeLeavesAnotherMerchantsClubAloneTests(StandardTestCase):
+    """Adversarial review: the club link moves only when the kept record pays into the club's merchant."""
+
+    def test_a_different_merchant_does_not_take_the_club(self):
+        club = Club.objects.create(name="Two merchant club")
+        PayPalSeller.objects.create(user=self.userB, club=club, paypal_merchant_id="CLUBMERCHANT")
+        PayPalSeller.objects.create(user=self.user_with_no_lots, paypal_merchant_id="SOMEONEELSE")
+        UserData.objects.get_or_create(user=self.userB)[0].merge_into(self.user_with_no_lots)
+        self.assertIsNone(PayPalSeller.objects.get(user=self.user_with_no_lots).club_id)
+
+
+class AuctionMoveIsAtomicTests(StandardTestCase):
+    """Adversarial review: a failed ledger move rolls back the club change with it."""
+
+    def test_a_failed_move_keeps_the_old_club(self):
+        club_a = Club.objects.create(name="Atomic club A")
+        club_b = Club.objects.create(name="Atomic club B")
+        Auction.objects.filter(pk=self.online_auction.pk).update(club=club_a)
+        auction = Auction.objects.get(pk=self.online_auction.pk)
+        auction.club = club_b
+        with patch.object(Auction, "move_club_money", side_effect=RuntimeError("boom")):
+            with self.assertRaises(RuntimeError):
+                auction.save()
+        self.assertEqual(Auction.objects.get(pk=auction.pk).club_id, club_a.pk)
