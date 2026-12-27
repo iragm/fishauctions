@@ -494,14 +494,15 @@ class ClubCalendarTests(NoPageTestCase):
             date_start=timezone.now() + datetime.timedelta(days=5),
             source=ClubEvent.SOURCE_AUCTION,
         )
-        original = event.date_start
         result = self._run(
             "update_club_event",
-            {"club": self.club.slug, "event": "Auto event", "starts": "2031-01-01T10:00"},
+            {"club": self.club.slug, "event": "Auto event", "starts": "2027-01-01T10:00"},
         )
         self.assertIn("belongs to the auction", result["error"])
+        before = event.date_start
         event.refresh_from_db()
-        self.assertEqual(event.date_start, original)
+        # Not "the year isn't 2027": five days from late December is.
+        self.assertEqual(event.date_start, before)
 
     def test_a_generated_events_wording_is_still_the_clubs(self):
         ClubEvent.objects.create(

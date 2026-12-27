@@ -349,13 +349,19 @@ class WatchdogTests(TestCase):
         self.read_at(timezone.now() - datetime.timedelta(hours=1))
         self.assertFalse(agent_checks.watchdog())
 
+    def test_a_days_silence_is_no_email(self):
+        # Usage running out stops the agent for hours at a time.
+        self.read_at(timezone.now() - datetime.timedelta(hours=30))
+        self.assertFalse(agent_checks.watchdog())
+
     def test_one_email_per_silence(self):
-        self.read_at(timezone.now() - datetime.timedelta(hours=4))
+        self.read_at(timezone.now() - datetime.timedelta(hours=49))
         self.assertTrue(agent_checks.watchdog())
         self.assertFalse(agent_checks.watchdog())
         self.assertEqual(Email.objects.filter(to="owner@example.com").count(), 1)
+        self.assertIn("49 hours ago", Email.objects.get(to="owner@example.com").message)
         # It came back, then went quiet again: a new silence.
-        self.read_at(timezone.now() - datetime.timedelta(hours=3, minutes=30))
+        self.read_at(timezone.now() - datetime.timedelta(hours=48, minutes=30))
         self.assertTrue(agent_checks.watchdog())
 
     def test_a_look_with_all_is_not_the_hourly_agent(self):
