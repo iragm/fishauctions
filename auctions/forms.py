@@ -4576,6 +4576,10 @@ class ClubMemberSelfServiceForm(forms.ModelForm):
         fields = ["name", "phone_number", "address"]
 
 
+#: Where a Facebook event's own address can be.
+FACEBOOK_HOSTS = frozenset({"facebook.com", "www.facebook.com", "m.facebook.com", "web.facebook.com"})
+
+
 class ClubEventForm(forms.ModelForm):
     """Add or edit a club calendar event. Only title and start are required.
 
@@ -4673,8 +4677,12 @@ class ClubEventForm(forms.ModelForm):
             return ""
         parts = urlsplit(url)
         host = (parts.hostname or "").lower()
-        on_facebook = host in ("facebook.com", "fb.me", "fb.com") or host.endswith((".facebook.com", ".fb.com"))
-        if parts.scheme not in ("http", "https") or not on_facebook or parts.username or parts.password:
+        path = parts.path or ""
+        # An event's own address only: l.facebook.com and the like send people anywhere.
+        on_facebook = (host in FACEBOOK_HOSTS and path.startswith(("/events/", "/share/"))) or (
+            host == "fb.me" and path.startswith("/e/")
+        )
+        if parts.scheme not in ("http", "https") or not on_facebook or parts.username or parts.password or parts.port:
             message = "That isn't a Facebook address."
             raise forms.ValidationError(message)
         return parts._replace(scheme="https").geturl()

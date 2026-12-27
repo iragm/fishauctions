@@ -3107,6 +3107,13 @@ class DonationEmail(models.Model):
         return self.direction == self.DIRECTION_INCOMING
 
 
+def event_slug_base(title: str) -> str:
+    """The slug an event's title gives, before it is made unique: lowercase letters, digits and hyphens
+    only, never all digits (those are the old numbered addresses)."""
+    base = re.sub(r"[-_]+", "-", slugify(title or ""))[:70].strip("-") or "event"
+    return f"event-{base}" if base.isdigit() else base
+
+
 class ClubEvent(models.Model):
     """Something on a club's calendar: meeting, swap, talk, or auction.
 
@@ -3266,16 +3273,32 @@ class ClubEvent(models.Model):
 
     def unique_slug(self) -> str:
         """A slug from the title that no other event of the club has, deleted ones included, so an old
-        link never lands on a different event. Never all digits: those are the old numbered addresses."""
-        base = slugify(self.title)[:70].strip("-") or "event"
-        if base.isdigit():
-            base = f"event-{base}"
+        link never lands on a different event. Never all digits: those are the old numbered addresses. Nor
+        the address of a page, or a page's old address, under one of the website's events pages, which
+        would be found first."""
+        base = event_slug_base(self.title)
         taken = set(
             ClubEvent.objects.filter(club_id=self.club_id, slug__startswith=base)
             .exclude(pk=self.pk)
             .values_list("slug", flat=True)
             .order_by()
         )
+        events_paths = list(
+            SitePage.objects.filter(site__club_id=self.club_id, kind="events").values_list("path", flat=True)
+        )
+        for events_path in events_paths:
+            prefix = f"{events_path}/" if events_path else ""
+            for path in [
+                *SitePage.objects.filter(site__club_id=self.club_id, path__startswith=prefix + base).values_list(
+                    "path", flat=True
+                ),
+                *SitePageRedirect.objects.filter(
+                    site__club_id=self.club_id, old_path__startswith=prefix + base
+                ).values_list("old_path", flat=True),
+            ]:
+                rest = path[len(prefix) :]
+                if "/" not in rest:
+                    taken.add(rest)
         candidate, n = base, 2
         while candidate in taken:
             candidate = f"{base}-{n}"

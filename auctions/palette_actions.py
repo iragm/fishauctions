@@ -9945,9 +9945,11 @@ def update_club_event(request, params: dict[str, Any]) -> dict[str, Any]:
         if _str(params, key):
             data[key] = _str(params, key)
             told.append(key)
-    if "facebook_event" in params and params.get("facebook_event") is not None:
-        # Blank takes the link off.
+    if _str(params, "facebook_event"):
         data["facebook_event_url"] = _str(params, "facebook_event")
+        told.append("Facebook event")
+    elif _flag(params, "remove_facebook_event") and event.facebook_event_url:
+        data["facebook_event_url"] = ""
         told.append("Facebook event")
     picture, problem = _picture_from_params(params)
     if problem:
@@ -15153,7 +15155,8 @@ register(
                 "keep anything from list_club_events that should stay."
             ),
             "cancel": "boolean, optional. True to call it off, false to put it back on.",
-            "facebook_event": "string, optional. The event's Facebook address; blank takes it off.",
+            "facebook_event": "string, optional. The event's Facebook address.",
+            "remove_facebook_event": "boolean, optional. True to take the Facebook event off.",
             "image_url": "string, optional. A public web address of a flyer or photo for the event.",
             "image_data": "string, optional. The picture itself as base64, under 8 MB, instead of image_url.",
             "remove_image": "boolean, optional. True to take the event's picture off.",

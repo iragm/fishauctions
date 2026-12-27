@@ -435,9 +435,12 @@ def set_image(event, data: bytes | None) -> str:
         shrunk = club_sites.shrink_picture(data)
         if shrunk is None:
             return "That isn't a picture this site can use. Try a JPEG or PNG."
+        import secrets
+
         body, extension = shrunk
         old = event.image.name if event.image else ""
-        event.image.save(f"{event.uuid.hex[:16]}{extension}", ContentFile(body), save=False)
+        # A new name every time: media is cached for a month on the promise that a name never changes hands.
+        event.image.save(f"{event.uuid.hex[:12]}-{secrets.token_hex(6)}{extension}", ContentFile(body), save=False)
         if old and old != event.image.name:
             event.image.storage.delete(old)
     event.needs_discord_sync = True
@@ -450,10 +453,17 @@ def set_image(event, data: bytes | None) -> str:
     return ""
 
 
+#: Discord shows an event's cover at about 800 x 320; a bigger one only makes the request slower.
+DISCORD_COVER_SIDE = 1000
+DISCORD_COVER_MAX_BYTES = 1024 * 1024
+
+
 def image_data_uri(event) -> str:
-    """The event's picture as the data URI Discord takes for an event's cover, or blank."""
+    """The event's picture as the data URI Discord takes for an event's cover, shrunk to a JPEG of Discord's
+    size, or blank."""
     import base64
-    import mimetypes
+
+    from auctions import club_sites
 
     if not event or not event.image:
         return ""
@@ -462,8 +472,10 @@ def image_data_uri(event) -> str:
             body = handle.read()
     except (OSError, ValueError):
         return ""
-    kind = mimetypes.guess_type(event.image.name)[0] or "image/jpeg"
-    return f"data:{kind};base64,{base64.b64encode(body).decode()}"
+    shrunk = club_sites.shrink_picture(body, max_side=DISCORD_COVER_SIDE, keep=".jpg")
+    if shrunk is None or len(shrunk[0]) > DISCORD_COVER_MAX_BYTES:
+        return ""
+    return f"data:image/jpeg;base64,{base64.b64encode(shrunk[0]).decode()}"
 
 
 def record_website_view(club):

@@ -104,6 +104,9 @@ def _event_payload(name, start_time, end_time, location, description="", *, crea
         payload["description"] = description[:1000]
     if image:
         payload["image"] = image
+    elif not creating:
+        # No picture now: take off any cover an earlier one left.
+        payload["image"] = None
     return payload
 
 
@@ -222,6 +225,17 @@ def _push_member_event(club, event):
             event.description,
             image=image,
         )
+        if status == 400 and image:
+            # A cover Discord won't take mustn't keep the event itself from moving.
+            status = _patch_scheduled_event(
+                club.discord_server_id,
+                event_id,
+                event.title,
+                event.date_start,
+                event.effective_end,
+                location,
+                event.description,
+            )
         if status == 200:
             event.needs_discord_sync = False
             event.save(update_fields=["needs_discord_sync"])
@@ -243,6 +257,15 @@ def _push_member_event(club, event):
         description=event.description,
         image=image,
     )
+    if not new_id and image:
+        new_id = create_scheduled_event(
+            guild_id=club.discord_server_id,
+            name=event.title,
+            start_time=event.date_start,
+            end_time=event.effective_end,
+            location=location,
+            description=event.description,
+        )
     event.discord_event_id = new_id or ""
     event.needs_discord_sync = False
     event.save(update_fields=["discord_event_id", "needs_discord_sync"])
@@ -313,6 +336,10 @@ def _sync_one_auction_event(club, auction):
     status = _patch_scheduled_event(
         club.discord_server_id, auction.discord_event_id, auction.title, start, end, location, image=image
     )
+    if status == 400 and image:
+        status = _patch_scheduled_event(
+            club.discord_server_id, auction.discord_event_id, auction.title, start, end, location
+        )
     changed = status == 200
     if status in GONE_STATUSES:
         # Deleted in Discord; auction_emails only ever makes one, so remake it here.

@@ -4654,6 +4654,11 @@ class ClubEventDetailsTests(ClubSiteCase):
         self.assertEqual(second.slug, "monthly-meeting-2")
         self.assertEqual(self._event(title="2027").slug, "event-2027")
         self.assertEqual(self._event(title="!!!").slug, "event")
+        self.assertEqual(self._event(title="Fry_Swap").slug, "fry-swap")
+        # Never the address of a page under the events page, which would be found first.
+        club_sites.save_page(self.site, self.admin, title="Meetings", path="meetings", body="", kind="events")
+        club_sites.save_page(self.site, self.admin, title="Photos", path="meetings/photos", body="")
+        self.assertEqual(self._event(title="Photos").slug, "photos-2")
         other = self._event(club=Club.objects.create(name=_label()))
         self.assertEqual(other.slug, "monthly-meeting")
 
@@ -4666,7 +4671,13 @@ class ClubEventDetailsTests(ClubSiteCase):
             "location": "",
             "description": "",
         }
-        for bad in ("https://evil.example/events/1", "javascript:alert(1)", "https://facebook.com.evil.example/x"):
+        for bad in (
+            "https://evil.example/events/1",
+            "javascript:alert(1)",
+            "https://facebook.com.evil.example/events/1",
+            "https://l.facebook.com/l.php?u=https://evil.example/",
+            "https://www.facebook.com/somebody",
+        ):
             form = ClubEventForm({**data, "facebook_event_url": bad})
             self.assertFalse(form.is_valid(), bad)
         form = ClubEventForm({**data, "facebook_event_url": "http://www.facebook.com/events/9/"})
@@ -4700,7 +4711,8 @@ class ClubEventDetailsTests(ClubSiteCase):
             self.assertEqual(event.facebook_event_url, "https://www.facebook.com/events/42/")
             self.assertTrue(event.image)
             palette_actions.update_club_event(
-                request, {"club": self.club.name, "event": "Monthly", "facebook_event": "", "remove_image": True}
+                request,
+                {"club": self.club.name, "event": "Monthly", "remove_facebook_event": True, "remove_image": True},
             )
             event.refresh_from_db()
             self.assertEqual(event.facebook_event_url, "")
@@ -4722,7 +4734,11 @@ class ClubEventDetailsTests(ClubSiteCase):
                 "x", event.date_start, event.effective_end, "here", image=club_events.image_data_uri(event)
             )
             self.assertTrue(payload["image"].startswith("data:image/"))
-        self.assertNotIn("image", discord_events._event_payload("x", event.date_start, event.effective_end, "here"))
+        self.assertNotIn(
+            "image", discord_events._event_payload("x", event.date_start, event.effective_end, "here", creating=True)
+        )
+        # A patch without one takes the old cover off.
+        self.assertIsNone(discord_events._event_payload("x", event.date_start, event.effective_end, "here")["image"])
 
     def test_the_events_embed_shows_pictures_when_asked(self):
         import tempfile
