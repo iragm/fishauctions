@@ -2989,7 +2989,15 @@ class AuctionEditForm(forms.ModelForm):
         """Recreate AuctionTOS rows from club members. ``bidding_allowed_override=False`` disables bidding
         (check-in mode); None uses each member's setting.
         """
-        AuctionTOS.objects.filter(auction=auction).delete()
+        old_rows = AuctionTOS.objects.filter(auction=auction)
+        # Who joined stays joined: that's what keeps an unpromoted auction in their lists (auction_listing).
+        joined_users = {
+            user_id: (confirm, second_confirm)
+            for user_id, confirm, second_confirm in old_rows.filter(user__isnull=False)
+            .exclude(manually_added=True)
+            .values_list("user_id", "confirm_email_sent", "second_confirm_email_sent")
+        }
+        old_rows.delete()
         default_location = PickupLocation.objects.filter(auction=auction).order_by("-is_default", "pk").first()
         if default_location and auction.club_id:
             club_members = ClubMember.objects.filter(club_id=auction.club_id, is_deleted=False).order_by(
@@ -3012,7 +3020,10 @@ class AuctionEditForm(forms.ModelForm):
                     email=club_member.email or "",
                     phone_number=club_member.phone_number or "",
                     address=club_member.address or "",
-                    manually_added=True,
+                    manually_added=club_member.user_id not in joined_users,
+                    # A joined row's emails aren't sent twice.
+                    confirm_email_sent=joined_users.get(club_member.user_id, (False, False))[0],
+                    second_confirm_email_sent=joined_users.get(club_member.user_id, (False, False))[1],
                     # At the first location: someone in an auction with several picks theirs on joining.
                     pickup_location_confirmed=not auction.multi_location,
                 )

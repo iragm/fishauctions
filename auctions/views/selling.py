@@ -971,7 +971,7 @@ def volunteer_eligible_tos(auction):
     qs = AuctionTOS.objects.filter(auction=auction, user__isnull=False)
     if auction.use_check_in_mode:
         qs = qs.filter(checked_in__isnull=False)
-    if not auction.promote_this_auction:
+    elif not auction.promote_this_auction:
         # An unpromoted (perhaps test) auction doesn't push to the whole club roster.
         from auctions.auction_listing import roster_only_q
 

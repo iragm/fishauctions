@@ -572,11 +572,14 @@ class BuyingRedirect(RedirectView):
 
 def _recent_auctions(user, limit=10):
     """The auctions ``user`` joined most recently, newest first. A club roster row alone counts once the
-    auction is promoted (``auction_listing``)."""
+    auction is promoted (``auction_listing``), or once they've bid or won there: it's their record."""
+    bought = Exists(Lot.objects.filter(auctiontos_winner=OuterRef("pk"), is_deleted=False)) | Exists(
+        Bid.objects.filter(user=user, lot_number__auction=OuterRef("auction"), is_deleted=False)
+    )
     auctions = []
     for tos in (
-        listed_rows(user)
-        .filter(auction__is_deleted=False)
+        AuctionTOS.objects.filter(user=user, auction__is_deleted=False)
+        .filter(Q(pk__in=listed_rows(user).values("pk")) | bought)
         .select_related("auction")
         .order_by("-createdon")[: limit * 2]
     ):

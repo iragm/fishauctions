@@ -13,7 +13,7 @@ from auctions import command_palette, palette_actions
 from auctions.auction_listing import listed_rows, roster_only_q
 from auctions.filters import LotFilter
 from auctions.forms import CreateLotForm
-from auctions.models import Auction, AuctionTOS, Bid, Club, ClubMember, Lot, PickupLocation
+from auctions.models import Auction, AuctionTOS, Bid, Club, ClubMember, Invoice, Lot, PickupLocation
 from auctions.views.browse import _recent_auctions
 
 
@@ -73,15 +73,16 @@ class RosterOnlyListingTests(TestCase):
         self.assertTrue(self.listed(self.officer))
 
     def test_only_joining_lists_it(self):
-        """Joined, specifically: what an admin does to a member's row (check-in, lots, bids) doesn't
-        list a test auction for them."""
+        """Joined, checked in or invoiced: lots or bids an admin enters for a member don't list a test
+        auction for them."""
         counts = {
             "joined": lambda: AuctionTOS.objects.filter(pk=self.row.pk).update(manually_added=False),
             "null flag": lambda: AuctionTOS.objects.filter(pk=self.row.pk).update(manually_added=None),
             "admin": lambda: AuctionTOS.objects.filter(pk=self.row.pk).update(is_admin=True),
+            "checked in": lambda: AuctionTOS.objects.filter(pk=self.row.pk).update(checked_in=timezone.now()),
+            "invoice": lambda: Invoice.objects.create(auction=self.auction, auctiontos_user=self.row),
         }
         doesnt = {
-            "checked in": lambda: AuctionTOS.objects.filter(pk=self.row.pk).update(checked_in=timezone.now()),
             "selling": lambda: Lot.objects.create(
                 lot_name="Guppy", auction=self.auction, auctiontos_seller=self.row, quantity=1
             ),
@@ -165,3 +166,46 @@ class RosterOnlyListingTests(TestCase):
         self.row.merge_duplicate(joined)
         self.row.refresh_from_db()
         self.assertFalse(self.row.manually_added)
+
+    def test_page_offers_join_and_joining_lists_it(self):
+        self.client.force_login(self.member)
+        response = self.client.get(self.auction.get_absolute_url())
+        self.assertContains(response, "Join auction")
+        self.assertFalse(response.context.get("joined"))
+
+    def test_assistant_still_finds_the_only_meeting(self):
+        auction, problem = palette_actions.resolve_auction(self.member, "")
+        self.assertEqual(auction, self.auction)
+        self.assertFalse(problem)
+
+    def test_a_win_puts_it_on_buying(self):
+        Lot.objects.create(lot_name="Pleco", auction=self.auction, auctiontos_winner=self.row, quantity=1)
+        Invoice.objects.filter(auctiontos_user=self.row).delete()
+        self.assertIn(self.auction, _recent_auctions(self.member))
+        self.assertFalse(listed_rows(self.member).exists())
+
+    def test_rebuilding_from_the_club_keeps_joins(self):
+        from auctions.forms import AuctionEditForm
+
+        AuctionTOS.objects.filter(pk=self.row.pk).update(manually_added=False, confirm_email_sent=True)
+        AuctionEditForm._rebuild_auctiontos_from_club(self.auction)
+        row = AuctionTOS.objects.get(auction=self.auction, user=self.member)
+        self.assertFalse(row.manually_added)
+        self.assertTrue(row.confirm_email_sent)
+        self.assertTrue(AuctionTOS.objects.get(auction=self.auction, user=self.officer).manually_added)
+
+    def test_palette_search_finds_the_exact_title(self):
+        from django.test import RequestFactory
+
+        def found(q):
+            request = RequestFactory().get("/")
+            request.user = self.member
+            return [
+                item["title"]
+                for group in command_palette.search(request, q)
+                if group["label"] == "Auctions"
+                for item in group["items"]
+            ]
+
+        self.assertIn("January meeting", found("january meeting"))
+        self.assertNotIn("January meeting", found("January"))

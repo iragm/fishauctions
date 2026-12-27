@@ -8778,6 +8778,11 @@ class AuctionTOS(InvalidatesRelatedCache, CachedPropertiesMixin, models.Model):
         if self.manually_added and duplicate.manually_added is False:
             # Either row's Join was this person joining, which keeps the auction in their lists.
             updates["manually_added"] = self.manually_added = False
+            for sent in ("confirm_email_sent", "second_confirm_email_sent"):
+                # Joined rows get the welcome emails; the joined row already had them.
+                if getattr(duplicate, sent) and not getattr(self, sent):
+                    updates[sent] = True
+                    setattr(self, sent, True)
         if updates:
             AuctionTOS.objects.filter(pk=self.pk).update(**updates)
         if duplicate.user_id and self.user_id and duplicate.user_id != self.user_id:
