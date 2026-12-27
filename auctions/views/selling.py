@@ -971,6 +971,11 @@ def volunteer_eligible_tos(auction):
     qs = AuctionTOS.objects.filter(auction=auction, user__isnull=False)
     if auction.use_check_in_mode:
         qs = qs.filter(checked_in__isnull=False)
+    if not auction.promote_this_auction:
+        # An unpromoted (perhaps test) auction doesn't push to the whole club roster.
+        from auctions.auction_listing import roster_only_q
+
+        qs = qs.exclude(roster_only_q())
     # Exists(), not a join: a join would drop anyone who owns any tokenless device.
     live_device = MobileDevice.objects.filter(user=OuterRef("user"), push_enabled=True).exclude(fcm_token="")
     return qs.filter(Exists(live_device))
