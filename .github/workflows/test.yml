@@ -127,6 +127,10 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+    env:
+      # Something on the hosted runner holds 443 since 2026-12-27, and nginx failed to start. The
+      # tests reach nginx inside the compose network, so the host port only has to be free.
+      SSL_PORT: "8443"
     steps:
       - uses: actions/checkout@v4
       - run: ./.github/scripts/prepare-ci.sh --force
