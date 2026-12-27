@@ -414,6 +414,58 @@ def next_member_facing_event(club):
     )
 
 
+#: The largest picture an event takes before it is shrunk.
+MAX_IMAGE_UPLOAD = 15 * 1024 * 1024
+
+
+def set_image(event, data: bytes | None) -> str:
+    """Give an event a picture (shrunk the way a website's pictures are), or take it away with ``None``.
+    Returns a problem to show, or blank. Discord gets the change on the next sync."""
+    from django.core.files.base import ContentFile
+
+    from auctions import club_sites
+
+    if data is None:
+        if event.image:
+            event.image.delete(save=False)
+        event.image = None
+    else:
+        if len(data) > MAX_IMAGE_UPLOAD:
+            return "That picture is too big. Try one under 15 MB."
+        shrunk = club_sites.shrink_picture(data)
+        if shrunk is None:
+            return "That isn't a picture this site can use. Try a JPEG or PNG."
+        body, extension = shrunk
+        old = event.image.name if event.image else ""
+        event.image.save(f"{event.uuid.hex[:16]}{extension}", ContentFile(body), save=False)
+        if old and old != event.image.name:
+            event.image.storage.delete(old)
+    event.needs_discord_sync = True
+    event.save(update_fields=["image", "needs_discord_sync", "updated_at"])
+    if event.auction_id:
+        # The auction's own Discord event carries the picture too.
+        from auctions.models import Auction
+
+        Auction.objects.filter(pk=event.auction_id).exclude(discord_event_id="").update(discord_event_needs_update=True)
+    return ""
+
+
+def image_data_uri(event) -> str:
+    """The event's picture as the data URI Discord takes for an event's cover, or blank."""
+    import base64
+    import mimetypes
+
+    if not event or not event.image:
+        return ""
+    try:
+        with event.image.open("rb") as handle:
+            body = handle.read()
+    except (OSError, ValueError):
+        return ""
+    kind = mimetypes.guess_type(event.image.name)[0] or "image/jpeg"
+    return f"data:{kind};base64,{base64.b64encode(body).decode()}"
+
+
 def record_website_view(club):
     """Count one impression of a club's events embed and stamp when it happened.
 
@@ -433,7 +485,7 @@ def past_events(club, *, limit=5, exclude_pickups=False):
     from auctions.models import ClubEvent
 
     now = timezone.now()
-    rows = ClubEvent.objects.filter(club=club, is_deleted=False).select_related("auction")
+    rows = ClubEvent.objects.filter(club=club, is_deleted=False).select_related("auction", "club")
     if exclude_pickups:
         rows = rows.exclude(source=ClubEvent.SOURCE_PICKUP)
     rows = rows.filter(Q(date_end__lt=now) | Q(date_end__isnull=True, date_start__lt=now)).order_by("-date_start")
@@ -450,7 +502,7 @@ def upcoming_events(club, *, limit=None, include_past=False, past_limit=5, exclu
     from auctions.models import ClubEvent
 
     now = timezone.now()
-    base = ClubEvent.objects.filter(club=club, is_deleted=False).select_related("auction")
+    base = ClubEvent.objects.filter(club=club, is_deleted=False).select_related("auction", "club")
     if exclude_pickups:
         base = base.exclude(source=ClubEvent.SOURCE_PICKUP)
     upcoming = base.filter(Q(date_end__gte=now) | Q(date_end__isnull=True, date_start__gte=now)).order_by("date_start")

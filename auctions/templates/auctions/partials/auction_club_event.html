@@ -1,0 +1,13 @@
+{% comment %}What the club wrote for an auction's calendar event, above the auction's rules: the auction's page is the event's page.{% endcomment %}
+<div class="card mb-4">
+  <div class="card-body">
+    {% if event.image %}<a href="{{ event.image.url }}"><img src="{{ event.image.url }}" alt="{{ event.title }}" class="img-fluid rounded mb-3" style="max-height: 24rem;"></a>{% endif %}
+    {% if event.own_details %}<div>{{ event.own_details|urlize|linebreaks }}</div>{% endif %}
+    {% if event.facebook_event_url or event.discord_url %}
+    <div class="d-flex flex-wrap gap-2">
+      {% if event.facebook_event_url %}<a class="btn btn-sm btn-primary" href="{{ event.facebook_event_url }}" target="_blank" rel="noopener noreferrer"><i class="bi bi-facebook"></i> Facebook event</a>{% endif %}
+      {% if event.discord_url %}<a class="btn btn-sm btn-primary" href="{{ event.discord_url }}" target="_blank" rel="noopener noreferrer"><i class="bi bi-discord"></i> Discord event</a>{% endif %}
+    </div>
+    {% endif %}
+  </div>
+</div>

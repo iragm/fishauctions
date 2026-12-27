@@ -423,9 +423,6 @@ def site_for_club(club, *, create: bool = True):
     return site
 
 
-#: Pages of this site that stay as they are on a club's host, without the club website's header and footer.
-NO_CLUB_CHROME = frozenset({"club_member_by_uuid"})
-
 #: The pages a new site starts with: the club's auctions and events, kept up to date for it.
 DEFAULT_PAGES = (("events", "Auctions and Events", "events"),)
 
@@ -937,8 +934,8 @@ def section(page, user=None) -> dict:
         )
         base = page_url(page.path)
         return {
-            "events": [(event, f"{base}{event.pk}/") for event in (upcoming if site.events_upcoming else [])],
-            "past_events": [(event, f"{base}{event.pk}/") for event in past],
+            "events": [(event, event_link(base, event)) for event in (upcoming if site.events_upcoming else [])],
+            "past_events": [(event, event_link(base, event)) for event in past],
         }
     if page.kind == "board":
         # Someone taken off the club's member list comes off its public board too.
@@ -1085,7 +1082,7 @@ def home_extras(site, user=None) -> dict:
     events_page = site.pages.filter(kind="events", published=True, members_only=False).first()
     base = page_url(events_page.path) if events_page else ""
     return {
-        "coming_up": [(event, f"{base}{event.pk}/" if base else "") for event in upcoming],
+        "coming_up": [(event, event_link(base, event)) for event in upcoming],
         "current_auction": current_auction(club) if site.home_buttons else None,
         "join_url": join_address(site, user) if site.home_buttons else "",
     }
@@ -1110,7 +1107,21 @@ def event_address(club, event) -> str:
     events_page = site.pages.filter(kind="events", published=True, members_only=False).first()
     if events_page is None:
         return ""
-    return site_url(site).rstrip("/") + page_url(events_page.path) + f"{event.pk}/"
+    return site_url(site).rstrip("/") + event_path(events_page, event)
+
+
+def event_path(events_page, event) -> str:
+    """An event's own address on the club's site, under the events page that lists it."""
+    return f"{page_url(events_page.path)}{event.slug or event.pk}/"
+
+
+def event_link(base: str, event) -> str:
+    """Where a list on the club's site sends someone for one event: an auction's event to the auction,
+    which says everything the event would; any other to its page under ``base`` (blank without one)."""
+    auction = event.related_auction
+    if auction is not None:
+        return auction.get_absolute_url()
+    return f"{base}{event.slug or event.pk}/" if base else ""
 
 
 def current_auction(club):
@@ -1130,19 +1141,21 @@ def current_auction(club):
 
 
 def event_at(site, path: str):
-    """``(event, events_page)`` for ``<an events page>/<event number>``, or ``(None, None)``.
+    """``(event, events_page)`` for ``<an events page>/<event slug>``, or ``(None, None)``. The number
+    the address used to end in still finds it.
 
     An event's own page stays on the club's site, under the events page that lists it.
     """
     from .models import ClubEvent, SitePage
 
-    parent, _, number = (path or "").rpartition("/")
-    if not number.isdigit() or len(number) > 12:
+    parent, _, key = (path or "").rpartition("/")
+    if not key or len(key) > 80 or not re.fullmatch(r"[a-z0-9-]+", key):
         return None, None
     page = SitePage.objects.filter(site=site, path=parent, kind="events").first()
     if page is None:
         return None, None
-    event = ClubEvent.objects.filter(club=site.club, pk=int(number), is_deleted=False).first()
+    events = ClubEvent.objects.filter(club=site.club, is_deleted=False)
+    event = events.filter(pk=int(key)).first() if key.isdigit() else events.filter(slug=key).first()
     return (event, page) if event else (None, None)
 
 
@@ -1520,18 +1533,20 @@ def social_links(site) -> list[dict]:
     return found
 
 
-def calendar_links(site) -> dict:
-    """Subscribe links for the club's calendar, as the club's page on this site has them."""
+def calendar_links(site, *, footer=True) -> dict:
+    """Subscribe links for the club's calendar, as the club's page on this site has them: Google is the
+    club's own calendar when it's shared. ``footer`` leaves them out when the site turned them off there."""
     from urllib.parse import quote_plus
 
     from django.urls import reverse
 
-    if not site.footer_calendar:
+    if footer and not site.footer_calendar:
         return {}
     ical = main_site_url(reverse("club_events_ical", kwargs={"slug": site.club.url_key}, urlconf=settings.ROOT_URLCONF))
     return {
         "subscribe": re.sub(r"^https?://", "webcal://", ical),
-        "google": "https://calendar.google.com/calendar/r?cid=" + quote_plus(ical),
+        "google": site.club.google_calendar_public_url
+        or "https://calendar.google.com/calendar/r?cid=" + quote_plus(ical),
     }
 
 
@@ -1917,9 +1932,13 @@ def sitemap_entries(site) -> list[tuple[str, object]]:
             past_limit=site.events_past,
             exclude_pickups=True,
         )
-        base = page_url(events_page.path)
         shown = list(upcoming) if site.events_upcoming else []
-        entries.extend((f"{base}{event.pk}/", event.updated_at) for event in [*shown, *past])
+        # An auction's event is the auction's page, which isn't the club's to list.
+        entries.extend(
+            (event_path(events_page, event), event.updated_at)
+            for event in [*shown, *past]
+            if event.related_auction is None
+        )
     return entries
 
 

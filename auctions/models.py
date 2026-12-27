@@ -62,6 +62,7 @@ from django.utils.crypto import constant_time_compare
 from django.utils.functional import cached_property
 from django.utils.html import format_html
 from django.utils.safestring import mark_safe
+from django.utils.text import slugify
 from easy_thumbnails.fields import ThumbnailerImageField
 from easy_thumbnails.files import get_thumbnailer
 from encrypted_model_fields.fields import EncryptedCharField
@@ -3213,6 +3214,27 @@ class ClubEvent(models.Model):
             "it's off rather than watching it vanish."
         ),
     )
+    image = models.ImageField(
+        upload_to="club_events/",
+        blank=True,
+        null=True,
+        verbose_name="Picture",
+        help_text="Optional. A flyer or photo, shown on the event's page and its Discord event.",
+    )
+    facebook_event_url = models.URLField(
+        "Facebook event",
+        max_length=500,
+        blank=True,
+        default="",
+        help_text="Optional. The event's address on Facebook, where people say they're interested.",
+    )
+    slug = models.SlugField(
+        max_length=80,
+        blank=True,
+        default="",
+        db_index=False,
+        help_text="The event's address on the club's website. Made from the title once, and kept.",
+    )
     is_deleted = models.BooleanField(default=False)
     uuid = models.UUIDField(default=uuid_module.uuid4, unique=True, editable=False, db_index=True)
     created_by = models.ForeignKey(User, null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
@@ -3223,6 +3245,7 @@ class ClubEvent(models.Model):
         ordering = ["date_start"]
         indexes = [
             models.Index(fields=["club", "is_deleted", "date_start"]),
+            models.Index(fields=["club", "slug"]),
         ]
         constraints = [
             # One mirrored event per auction and per pickup slot. NULLs are exempt in MariaDB unique
@@ -3233,6 +3256,63 @@ class ClubEvent(models.Model):
 
     def __str__(self):
         return self.title
+
+    def save(self, *args, **kwargs):
+        if not self.slug and self.club_id:
+            self.slug = self.unique_slug()
+            if kwargs.get("update_fields") is not None:
+                kwargs["update_fields"] = {*kwargs["update_fields"], "slug"}
+        super().save(*args, **kwargs)
+
+    def unique_slug(self) -> str:
+        """A slug from the title that no other event of the club has, deleted ones included, so an old
+        link never lands on a different event. Never all digits: those are the old numbered addresses."""
+        base = slugify(self.title)[:70].strip("-") or "event"
+        if base.isdigit():
+            base = f"event-{base}"
+        taken = set(
+            ClubEvent.objects.filter(club_id=self.club_id, slug__startswith=base)
+            .exclude(pk=self.pk)
+            .values_list("slug", flat=True)
+            .order_by()
+        )
+        candidate, n = base, 2
+        while candidate in taken:
+            candidate = f"{base}-{n}"
+            n += 1
+        return candidate
+
+    @property
+    def own_details(self) -> str:
+        """The words a club wrote for this event: blank for an auction or pickup event still carrying the
+        site's generated description."""
+        if self.is_automatic and not self.description_is_custom:
+            return ""
+        return self.description
+
+    @property
+    def discord_url(self) -> str:
+        """The event in the club's Discord server, once the bot has made it; else blank."""
+        server = self.club.discord_server_id if self.club_id else ""
+        event_id = self.discord_event_id
+        if not event_id and self.auction_id:
+            event_id = self.auction.discord_event_id
+        if not server or not event_id:
+            return ""
+        return f"https://discord.com/events/{server}/{event_id}"
+
+    @property
+    def map_embed_url(self) -> str:
+        """A Google map with a pin on the location, for an iframe; blank without a location."""
+        if not self.location:
+            return ""
+        return "https://maps.google.com/maps?output=embed&q=" + quote_plus(self.location)
+
+    @property
+    def directions_url(self) -> str:
+        if not self.location:
+            return ""
+        return "https://www.google.com/maps/dir/?api=1&destination=" + quote_plus(self.location)
 
     def get_absolute_url(self):
         """Auction and pickup events link to the auction; others to their page on the club's own website,

@@ -434,6 +434,8 @@ class ClubMemberByUUIDView(ClubViewMixin, TemplateView):
     """Public, UUID-keyed page showing a member's name and wallet-add buttons; the UUID is the token."""
 
     private_page = True
+    # On the club's own website its header and footer are the menu; the card has its own links.
+    club_sidebar_on_club_site = False
 
     template_name = "auctions/club_member_by_uuid.html"
     allow_non_admins = True

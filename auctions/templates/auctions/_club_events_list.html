@@ -95,7 +95,13 @@ members' event list was an admin control on a page most of its readers can do no
         </div>
         {% endif %}
         {% if event.description %}
-        <div class="small mt-1">{{ event.description|linebreaksbr }}</div>
+        <div class="small mt-1">{{ event.description|urlize|linebreaksbr }}</div>
+        {% endif %}
+        {% if event.facebook_event_url or event.discord_url %}
+        <div class="small mt-1 d-flex flex-wrap gap-3">
+          {% if event.facebook_event_url %}<a href="{{ event.facebook_event_url }}" target="_blank" rel="noopener noreferrer"><i class="bi bi-facebook"></i> Facebook event</a>{% endif %}
+          {% if event.discord_url %}<a href="{{ event.discord_url }}" target="_blank" rel="noopener noreferrer"><i class="bi bi-discord"></i> Discord event</a>{% endif %}
+        </div>
         {% endif %}
       </div>
       <div class="d-flex align-items-center gap-2">

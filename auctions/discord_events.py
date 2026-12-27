@@ -88,8 +88,9 @@ def delete_channel_message(channel_id, message_id):
     return status in (200, 204, 404)
 
 
-def _event_payload(name, start_time, end_time, location, description="", *, creating=False):
-    """The body Discord wants; only a create may set the privacy level and entity type."""
+def _event_payload(name, start_time, end_time, location, description="", *, creating=False, image=""):
+    """The body Discord wants; only a create may set the privacy level and entity type. ``image`` is a
+    data URI for the event's cover."""
     payload = {
         "name": name[:100],
         "scheduled_start_time": start_time.isoformat(),
@@ -101,10 +102,12 @@ def _event_payload(name, start_time, end_time, location, description="", *, crea
         payload["entity_type"] = ENTITY_TYPE_EXTERNAL
     if description:
         payload["description"] = description[:1000]
+    if image:
+        payload["image"] = image
     return payload
 
 
-def create_scheduled_event(guild_id, name, start_time, end_time, location, description=""):
+def create_scheduled_event(guild_id, name, start_time, end_time, location, description="", image=""):
     """Create an external Guild Scheduled Event, returning its id or None.
 
     Discord requires a location string and a start time in the future.
@@ -114,21 +117,21 @@ def create_scheduled_event(guild_id, name, start_time, end_time, location, descr
     status, body = _send(
         "POST",
         f"/guilds/{guild_id}/scheduled-events",
-        _event_payload(name, start_time, end_time, location, description, creating=True),
+        _event_payload(name, start_time, end_time, location, description, creating=True, image=image),
     )
     if status not in (200, 201):
         return None
     return body.get("id")
 
 
-def _patch_scheduled_event(guild_id, event_id, name, start_time, end_time, location, description=""):
+def _patch_scheduled_event(guild_id, event_id, name, start_time, end_time, location, description="", image=""):
     """Patch an event and report the status, so a caller can tell "gone" from "failed"."""
     if not _bot_token() or not guild_id or not event_id:
         return 0
     status, _body = _send(
         "PATCH",
         f"/guilds/{guild_id}/scheduled-events/{event_id}",
-        _event_payload(name, start_time, end_time, location, description),
+        _event_payload(name, start_time, end_time, location, description, image=image),
     )
     return status
 
@@ -203,7 +206,10 @@ def sync_one_event(club, event):
 
 def _push_member_event(club, event):
     """Create or update one club event in Discord. Returns True when Discord took it."""
+    from auctions.club_events import image_data_uri
+
     location = event.location or _club_event_fallback_location(event)
+    image = image_data_uri(event)
     event_id = event.discord_event_id
     if event_id:
         status = _patch_scheduled_event(
@@ -214,6 +220,7 @@ def _push_member_event(club, event):
             event.effective_end,
             location,
             event.description,
+            image=image,
         )
         if status == 200:
             event.needs_discord_sync = False
@@ -234,6 +241,7 @@ def _push_member_event(club, event):
         end_time=event.effective_end,
         location=location,
         description=event.description,
+        image=image,
     )
     event.discord_event_id = new_id or ""
     event.needs_discord_sync = False
@@ -301,8 +309,9 @@ def _sync_one_auction_event(club, auction):
         return False
 
     location = auction_location(auction)
+    image = auction_image(auction)
     status = _patch_scheduled_event(
-        club.discord_server_id, auction.discord_event_id, auction.title, start, end, location
+        club.discord_server_id, auction.discord_event_id, auction.title, start, end, location, image=image
     )
     changed = status == 200
     if status in GONE_STATUSES:
@@ -313,11 +322,20 @@ def _sync_one_auction_event(club, auction):
             start_time=start,
             end_time=end,
             location=location,
+            image=image,
         )
         auction.discord_event_id = new_id or ""
         changed = bool(new_id)
     _store_auction_event_state(auction)
     return changed
+
+
+def auction_image(auction) -> str:
+    """The picture the club gave the auction's calendar event, as Discord's data URI, or blank."""
+    from auctions.club_events import image_data_uri
+    from auctions.models import ClubEvent
+
+    return image_data_uri(ClubEvent.objects.filter(auction=auction, is_deleted=False).exclude(image="").first())
 
 
 def _store_auction_event_state(auction):

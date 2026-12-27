@@ -33,7 +33,7 @@ def _send_discord_channel_message(channel_id, content):
     return bool(discord_events.send_channel_message(channel_id, content))
 
 
-def _create_discord_scheduled_event(guild_id, name, start_time, end_time, location_url):
+def _create_discord_scheduled_event(guild_id, name, start_time, end_time, location_url, image=""):
     """Create a Discord Guild Scheduled Event (external type). Returns its id, or None."""
     return discord_events.create_scheduled_event(
         guild_id=guild_id,
@@ -41,6 +41,7 @@ def _create_discord_scheduled_event(guild_id, name, start_time, end_time, locati
         start_time=start_time,
         end_time=end_time,
         location=location_url,
+        image=image,
     )
 
 
@@ -403,6 +404,7 @@ class Command(BaseCommand):
                 start_time=start_time,
                 end_time=end_time,
                 location_url=auction_url,
+                image=discord_events.auction_image(auction),
             )
             auction.discord_event_created = True
             # Keeping the id is what lets the event be moved or called off later, instead of

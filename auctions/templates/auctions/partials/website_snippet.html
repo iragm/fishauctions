@@ -48,7 +48,7 @@ spread one over two lines and it renders straight onto the page.
     <pre class="small border rounded p-2 mb-2" style="white-space:pre-wrap;word-break:break-all;">&lt;script src="{{ snippet.url }}?format=js{% if snippet.counts %}&amp;count={{ snippet.default_count }}{% endif %}"&gt;&lt;/script&gt;</pre>
     <p class="small text-muted mb-2">
       It shows up in your site's own fonts and colours.{% if snippet.counts %} Any <code>count</code>
-      from 1 to {{ snippet.max_count }} works.{% endif %}
+      from 1 to {{ snippet.max_count }} works.{% endif %}{% if snippet.images %} Add <code>&amp;images=1</code> for event pictures.{% endif %}
     </p>
 
     <label class="form-label small fw-bold mb-1">Unstyled &mdash; style it yourself</label>
