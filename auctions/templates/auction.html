@@ -289,6 +289,8 @@ function initMap() {
                 </div>
             </div>
 
+            {% if club_event %}{% include "auctions/partials/auction_club_event.html" with event=club_event %}{% endif %}
+
             {# Auction Description #}
             {% if auction.summernote_description %}
             <div class="card mb-4">

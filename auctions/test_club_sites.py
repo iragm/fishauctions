@@ -820,18 +820,98 @@ class EditingOnTheSiteTests(ClubSiteCase):
         elsewhere = ClubEvent.objects.create(club=Club.objects.create(name=_label()), title="Theirs", date_start=soon)
         club_sites.save_page(self.site, self.admin, title="Events", path="events", body="", kind="events")
         listing = self.get("/events/")
-        self.assertContains(listing, f'href="/events/{event.pk}/"')
+        self.assertContains(listing, 'href="/events/spring-swap/"')
+        self.assertContains(listing, "Bring fish")
         self.assertNotContains(listing, "Old swap")
         ClubSite.objects.filter(pk=self.site.pk).update(events_past=5)
         self.assertContains(self.get("/events/"), "Old swap")
-        detail = self.get(f"/events/{event.pk}/")
+        detail = self.get("/events/spring-swap/")
         self.assertContains(detail, "Bring fish")
         self.assertContains(detail, f'class="theme-{self.site.theme}"')
-        self.assertEqual(self.get(f"/events/{past.pk}/").status_code, 200)
+        # The number the address used to end in still finds it.
+        self.assertRedirects(self.get(f"/events/{event.pk}/"), "/events/spring-swap/", fetch_redirect_response=False)
+        self.assertEqual(self.get(f"/events/{past.slug}/").status_code, 200)
+        self.assertEqual(self.get(f"/events/{elsewhere.slug}/").status_code, 404)
         self.assertEqual(self.get(f"/events/{elsewhere.pk}/").status_code, 404)
-        self.assertEqual(self.get(f"/about/{event.pk}/").status_code, 404)
+        self.assertEqual(self.get("/about/spring-swap/").status_code, 404)
         SitePage.objects.filter(site=self.site, path="events").update(published=False)
-        self.assertEqual(self.get(f"/events/{event.pk}/").status_code, 404)
+        self.assertEqual(self.get("/events/spring-swap/").status_code, 404)
+
+    def test_an_event_page_has_its_links_picture_map_and_calendar(self):
+        import datetime
+
+        from auctions.models import ClubEvent
+
+        soon = timezone.now() + datetime.timedelta(days=3)
+        event = ClubEvent.objects.create(
+            club=self.club,
+            title="Fish expo",
+            date_start=soon,
+            location="1 Main St, Springfield",
+            description="Flyer: https://example.com/flyer.jpg",
+            facebook_event_url="https://www.facebook.com/events/123/",
+            discord_event_id="555",
+        )
+        Club.objects.filter(pk=self.club.pk).update(discord_server_id="777")
+        club_sites.save_page(self.site, self.admin, title="Events", path="events", body="", kind="events")
+        page = self.get("/events/fish-expo/")
+        self.assertContains(page, '<a href="https://example.com/flyer.jpg"')
+        self.assertContains(page, 'href="https://www.facebook.com/events/123/"')
+        self.assertContains(page, 'href="https://discord.com/events/777/555"')
+        self.assertContains(page, "facebook.com/sharer/sharer.php?u=")
+        self.assertContains(page, "maps.google.com/maps?output=embed&amp;q=1+Main+St")
+        self.assertContains(page, "google.com/maps/dir/?api=1&amp;destination=")
+        self.assertContains(page, "webcal://")
+        self.assertNotContains(page, "site-event-image")
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as media, override_settings(MEDIA_ROOT=media):
+            from auctions import club_events
+
+            self.assertEqual(club_events.set_image(event, _png()), "")
+            event.refresh_from_db()
+            self.assertTrue(event.image.name.startswith("club_events/"))
+            page = self.get("/events/fish-expo/")
+            self.assertContains(page, "site-event-image")
+            self.assertContains(page, f'property="og:image" content="http://{self.host}{event.image.url}"')
+            self.assertTrue(club_events.set_image(event, b"not a picture"))
+            self.assertEqual(club_events.set_image(event, None), "")
+            event.refresh_from_db()
+            self.assertFalse(event.image)
+
+    def test_an_auctions_event_goes_to_the_auction(self):
+        import datetime
+
+        from auctions.models import Auction, ClubEvent
+
+        Club.objects.filter(pk=self.club.pk).update(add_auctions_to_calendar=True)
+        self.club.refresh_from_db()
+        auction = Auction.objects.create(
+            created_by=self.admin,
+            title="January auction",
+            date_start=timezone.now() + datetime.timedelta(days=5),
+            club=self.club,
+            is_online=False,
+            promote_this_auction=True,
+            summernote_description="<p>No sick fish</p>",
+        )
+        event = ClubEvent.objects.get(auction=auction)
+        club_sites.save_page(self.site, self.admin, title="Meetings", path="meetings", body="", kind="events")
+        listing = self.get("/meetings/")
+        on_site = f"/a/auctions/{auction.slug}/"
+        self.assertContains(listing, f'href="{on_site}"')
+        self.assertNotContains(listing, "site-event-details")
+        # The old numbered address goes to the auction too.
+        self.assertRedirects(self.get(f"/meetings/{event.pk}/"), on_site, fetch_redirect_response=False)
+        self.assertNotIn(f"/meetings/{event.slug}/", club_sites.sitemap_xml(self.site))
+        # What the club wrote for it shows in the list and above the auction's rules.
+        event.description = "Doors at 6:30, see https://example.com/map"
+        event.description_is_custom = True
+        event.save()
+        self.assertContains(self.get("/meetings/"), "Doors at 6:30")
+        page = self.client.get(reverse("auction_main", kwargs={"slug": auction.slug})).content.decode()
+        self.assertIn('<a href="https://example.com/map"', page)
+        self.assertLess(page.rindex("Doors at 6:30"), page.rindex("<p>No sick fish</p>"))
 
     def test_the_home_page_shows_the_latest_announcements(self):
         from auctions.models import ClubAnnouncement
@@ -3406,14 +3486,14 @@ class SearchEngineTests(ClubSiteCase):
             date_end=start + datetime.timedelta(hours=3),
             location="Example Hall, 1 Main St",
         )
-        response = self.get(f"/events/{event.pk}/")
+        response = self.get(f"/events/{event.slug}/")
         self.assertNotContains(response, "</script><b>x")
         data = self._ld(response)
         self.assertEqual(len(data), 1)
         event_data = data[0]
         self.assertEqual(event_data["@type"], "Event")
         self.assertEqual(event_data["name"], "Swap </script><b>x</b> & more")
-        self.assertEqual(event_data["url"], f"https://{self.host}/events/{event.pk}/")
+        self.assertEqual(event_data["url"], f"https://{self.host}/events/{event.slug}/")
         self.assertEqual(event_data["location"]["name"], "Example Hall, 1 Main St")
         self.assertEqual(event_data["organizer"]["name"], self.club.name)
         self.assertEqual(event_data["eventStatus"], "https://schema.org/EventScheduled")
@@ -3423,7 +3503,7 @@ class SearchEngineTests(ClubSiteCase):
         self.assertIsNotNone(datetime.datetime.fromisoformat(event_data["endDate"]).tzinfo)
         ClubEvent.objects.filter(pk=event.pk).update(cancelled=True)
         self.assertEqual(
-            self._ld(self.get(f"/events/{event.pk}/"))[0]["eventStatus"], "https://schema.org/EventCancelled"
+            self._ld(self.get(f"/events/{event.slug}/"))[0]["eventStatus"], "https://schema.org/EventCancelled"
         )
 
     def test_the_sitemap_lists_what_visitors_may_read(self):
@@ -3441,15 +3521,13 @@ class SearchEngineTests(ClubSiteCase):
         club_sites.save_post(
             self.site, title="Hidden", body="<p>Hi</p>", published_on=datetime.date(2025, 3, 4), members_only=True
         )
-        event = ClubEvent.objects.create(
-            club=self.club, title="Swap", date_start=timezone.now() + datetime.timedelta(days=2)
-        )
+        ClubEvent.objects.create(club=self.club, title="Swap", date_start=timezone.now() + datetime.timedelta(days=2))
         response = self.get("/sitemap.xml")
         self.assertEqual(response.status_code, 200)
         self.assertIn("xml", response["Content-Type"])
         text = response.content.decode()
         base = f"https://{self.host}"
-        for path in ("/", "/about/", "/events/", f"/events/{event.pk}/", club_sites.post_url(post)):
+        for path in ("/", "/about/", "/events/", "/events/swap/", club_sites.post_url(post)):
             self.assertIn(f"<loc>{base}{path}</loc>", text)
         self.assertNotIn("/members/", text)
         self.assertNotIn("/draft/", text)
@@ -3824,7 +3902,7 @@ class RoundFiveSiteTests(ClubSiteCase):
         self.assertNotContains(self.get("/contact/"), note)
         self.assertContains(self.get("/a/login/"), note)
 
-    def test_the_member_card_has_no_club_website_header_and_a_barcode_on_the_main_site(self):
+    def test_the_member_card_is_in_the_club_websites_look_with_a_barcode_on_the_main_site(self):
         from django.urls import set_urlconf
 
         club = Club.objects.get(pk=self.club.pk)
@@ -3836,7 +3914,9 @@ class RoundFiveSiteTests(ClubSiteCase):
         client.force_login(self.member)
         card = self.get(f"/a/clubs/{club.slug}/member/{member.uuid}/", client=client)
         self.assertEqual(card.status_code, 200)
-        self.assertNotContains(card, 'class="site-header"')
+        self.assertContains(card, 'class="site-header"')
+        # The website's menu is the menu: no club sidebar beside the card.
+        self.assertNotContains(card, "clubSidebar")
         self.assertContains(card, f"/clubs/{club.url_key}/barcode/4242/")
         self.assertNotContains(card, f"/a/clubs/{club.url_key}/barcode")
         set_urlconf("auctions.club_site_urls")
@@ -4550,3 +4630,125 @@ class ClubToolsTests(ClubSiteCase):
         self.club.refresh_from_db()
         urls = [url for group in club_sites.club_tools(self.admin, self.club) for _label, url in group["links"]]
         self.assertTrue(any("pending" in url for url in urls))
+
+
+class ClubEventDetailsTests(ClubSiteCase):
+    """An event's address, picture, Facebook and Discord links, wherever they are set and shown."""
+
+    def _event(self, **fields):
+        from auctions.models import ClubEvent
+
+        defaults = {
+            "club": self.club,
+            "title": "Monthly meeting",
+            "date_start": timezone.now() + datetime.timedelta(days=2),
+        }
+        return ClubEvent.objects.create(**{**defaults, **fields})
+
+    def test_slugs_are_kept_unique_and_never_a_number(self):
+        first = self._event()
+        second = self._event()
+        self.assertEqual((first.slug, second.slug), ("monthly-meeting", "monthly-meeting-2"))
+        second.title = "Renamed"
+        second.save()
+        self.assertEqual(second.slug, "monthly-meeting-2")
+        self.assertEqual(self._event(title="2027").slug, "event-2027")
+        self.assertEqual(self._event(title="!!!").slug, "event")
+        self.assertEqual(self._event(title="Fry_Swap").slug, "fry-swap")
+        # Never the address of a page under the events page, which would be found first.
+        club_sites.save_page(self.site, self.admin, title="Meetings", path="meetings", body="", kind="events")
+        club_sites.save_page(self.site, self.admin, title="Photos", path="meetings/photos", body="")
+        self.assertEqual(self._event(title="Photos").slug, "photos-2")
+        other = self._event(club=Club.objects.create(name=_label()))
+        self.assertEqual(other.slug, "monthly-meeting")
+
+    def test_the_form_takes_only_a_facebook_address(self):
+        from auctions.forms import ClubEventForm
+
+        data = {
+            "title": "Swap",
+            "date_start": timezone.now() + datetime.timedelta(days=2),
+            "location": "",
+            "description": "",
+        }
+        for bad in (
+            "https://evil.example/events/1",
+            "javascript:alert(1)",
+            "https://facebook.com.evil.example/events/1",
+            "https://l.facebook.com/l.php?u=https://evil.example/",
+            "https://www.facebook.com/somebody",
+        ):
+            form = ClubEventForm({**data, "facebook_event_url": bad})
+            self.assertFalse(form.is_valid(), bad)
+        form = ClubEventForm({**data, "facebook_event_url": "http://www.facebook.com/events/9/"})
+        self.assertTrue(form.is_valid(), form.errors)
+        self.assertEqual(form.cleaned_data["facebook_event_url"], "https://www.facebook.com/events/9/")
+
+    def test_the_skill_sets_and_clears_the_facebook_event_and_picture(self):
+        import base64
+        import tempfile
+
+        event = self._event()
+        request = RequestFactory().post("/mcp/")
+        request.user = self.admin
+        with tempfile.TemporaryDirectory() as media, override_settings(MEDIA_ROOT=media):
+            answer = palette_actions.update_club_event(
+                request,
+                {
+                    "club": self.club.name,
+                    "event": "Monthly",
+                    "facebook_event": "https://www.facebook.com/events/42/",
+                    "image_data": base64.b64encode(_png()).decode(),
+                },
+            )
+            self.assertNotIn("error", answer, answer)
+            event.refresh_from_db()
+            self.assertEqual(event.facebook_event_url, "https://www.facebook.com/events/42/")
+            self.assertTrue(event.image)
+            # Changing something else leaves both alone.
+            palette_actions.update_club_event(request, {"club": self.club.name, "event": "Monthly", "location": "Hall"})
+            event.refresh_from_db()
+            self.assertEqual(event.facebook_event_url, "https://www.facebook.com/events/42/")
+            self.assertTrue(event.image)
+            palette_actions.update_club_event(
+                request,
+                {"club": self.club.name, "event": "Monthly", "remove_facebook_event": True, "remove_image": True},
+            )
+            event.refresh_from_db()
+            self.assertEqual(event.facebook_event_url, "")
+            self.assertFalse(event.image)
+        listed = palette_actions.list_club_events(request, {"club": self.club.name})
+        self.assertTrue(listed["events"][0]["url"].startswith("http"))
+
+    def test_discord_gets_the_picture(self):
+        import tempfile
+
+        from auctions import club_events, discord_events
+
+        event = self._event()
+        with tempfile.TemporaryDirectory() as media, override_settings(MEDIA_ROOT=media):
+            club_events.set_image(event, _png())
+            event.refresh_from_db()
+            self.assertTrue(event.needs_discord_sync)
+            payload = discord_events._event_payload(
+                "x", event.date_start, event.effective_end, "here", image=club_events.image_data_uri(event)
+            )
+            self.assertTrue(payload["image"].startswith("data:image/"))
+        self.assertNotIn(
+            "image", discord_events._event_payload("x", event.date_start, event.effective_end, "here", creating=True)
+        )
+        # A patch without one takes the old cover off.
+        self.assertIsNone(discord_events._event_payload("x", event.date_start, event.effective_end, "here")["image"])
+
+    def test_the_events_embed_shows_pictures_when_asked(self):
+        import tempfile
+
+        from auctions import club_events
+
+        event = self._event()
+        url = reverse("club_events_embed", kwargs={"slug": self.club.url_key})
+        with tempfile.TemporaryDirectory() as media, override_settings(MEDIA_ROOT=media):
+            club_events.set_image(event, _png())
+            self.assertNotContains(self.client.get(url + "?format=unstyledhtml"), "club-event-image")
+            self.assertContains(self.client.get(url + "?format=unstyledhtml&images=1"), "club-event-image")
+            self.assertTrue(self.client.get(url).json()["events"][0]["image"])

@@ -586,7 +586,8 @@ class ClubEventViewTests(TestCase):
         response = self.client.get(reverse("club_event_edit", kwargs={"slug": self.club.slug, "pk": event.pk}))
         self.assertEqual(response.status_code, 200)
         form = response.context["form"]
-        self.assertEqual(sorted(form.fields), ["description", "title"])
+        # The picture and Facebook event are the club's too.
+        self.assertEqual(sorted(form.fields), ["description", "facebook_event_url", "picture", "title"])
         self.assertContains(response, "Edit event details")
         self.assertNotContains(response, "Delete event")
 

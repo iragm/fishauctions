@@ -5,6 +5,17 @@
 <h1>{{ event.title }}</h1>
 {% if event.cancelled %}<p><strong>Cancelled</strong></p>{% endif %}
 <p>{{ event.when_display }}{% if event.location %}<br>{{ event.location }}{% endif %}</p>
-{% if event.description %}<div class="site-body">{{ event.description|linebreaks }}</div>{% endif %}
-{% if auction_url %}<p><a class="site-button" href="{{ auction_url }}">See the auction</a></p>{% endif %}
+{% if event.image %}<p><a href="{{ event.image.url }}"><img src="{{ event.image.url }}" alt="{{ event.title }}" class="site-event-image"></a></p>{% endif %}
+{% if event.description %}<div class="site-body">{{ event.description|urlize|linebreaks }}</div>{% endif %}
+<p class="site-actions site-event-actions">
+  {% if event.facebook_event_url %}<a class="site-button" href="{{ event.facebook_event_url }}" target="_blank" rel="noopener noreferrer">Facebook event</a>{% endif %}
+  {% if event.discord_url %}<a class="site-button" href="{{ event.discord_url }}" target="_blank" rel="noopener noreferrer">Discord event</a>{% endif %}
+  {% if not event.cancelled %}<a class="site-button site-button-plain" href="{{ calendar.google }}" target="_blank" rel="noopener">Google Calendar</a>
+  <a class="site-button site-button-plain" href="{{ calendar.subscribe }}">Apple Calendar or Outlook</a>{% endif %}
+  <a class="site-button site-button-plain" href="https://www.facebook.com/sharer/sharer.php?u={{ share_url|urlencode:'' }}" target="_blank" rel="noopener noreferrer">Share</a>
+</p>
+{% if event.location %}
+<iframe class="site-event-map" title="Map of {{ event.location }}" src="{{ event.map_embed_url }}" loading="lazy" referrerpolicy="no-referrer-when-downgrade"></iframe>
+<p><a href="{{ event.directions_url }}" target="_blank" rel="noopener">Get directions</a></p>
+{% endif %}
 {% endblock %}

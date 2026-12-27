@@ -579,7 +579,7 @@ class ClubEventCreateView(LoginRequiredMixin, ClubViewMixin, View):
         return render(request, "auctions/club_event_form.html", self._context(form))
 
     def post(self, request, slug):
-        form = ClubEventForm(request.POST, user_timezone=_browser_timezone(request))
+        form = ClubEventForm(request.POST, request.FILES, user_timezone=_browser_timezone(request))
         if not form.is_valid():
             return render(request, "auctions/club_event_form.html", self._context(form))
         event = form.save(commit=False)
@@ -587,6 +587,9 @@ class ClubEventCreateView(LoginRequiredMixin, ClubViewMixin, View):
         event.created_by = request.user
         event.source = ClubEvent.SOURCE_MANUAL
         event.save()
+        problem = form.save_picture(event)
+        if problem:
+            messages.error(request, problem)
         _push_event_to_integrations(request, event)
         messages.success(request, f"Added {event.title}.")
         # ?tab= keeps them on the club page to see it, rather than sent on to the club's website.
@@ -641,7 +644,7 @@ class ClubEventUpdateView(LoginRequiredMixin, ClubViewMixin, View):
             return redirect(club_url)
         was_cancelled = self.event.cancelled
         previous_start = self.event.date_start
-        form = ClubEventForm(request.POST, instance=self.event, user_timezone=_browser_timezone(request))
+        form = ClubEventForm(request.POST, request.FILES, instance=self.event, user_timezone=_browser_timezone(request))
         if not form.is_valid():
             return render(request, "auctions/club_event_form.html", self._context(form))
         event = form.save(commit=False)
@@ -651,6 +654,9 @@ class ClubEventUpdateView(LoginRequiredMixin, ClubViewMixin, View):
         event.needs_google_sync = True
         event.needs_discord_sync = True
         event.save()
+        problem = form.save_picture(event)
+        if problem:
+            messages.error(request, problem)
         _push_event_to_integrations(request, event)
         if event.cancelled and not was_cancelled:
             messages.success(request, f"{event.title} is marked cancelled. Everyone subscribed has been told.")

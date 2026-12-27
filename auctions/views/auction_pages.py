@@ -996,6 +996,16 @@ class AuctionInfo(FormFrictionMixin, FormMixin, DetailView, AuctionViewMixin):
         auction_path = reverse("auction_main", kwargs={"slug": self.auction.slug}, urlconf=settings.ROOT_URLCONF)
         context["share_url"] = club_sites.share_origin(self.auction.club) + auction_path
         context["google_maps_api_key"] = settings.LOCATION_FIELD["provider.google.api_key"]
+        # What the club wrote for the auction's calendar event (the speaker, doors at 6:30), above the rules.
+        from auctions.models import ClubEvent
+
+        club_event = (
+            ClubEvent.objects.filter(auction=self.auction, is_deleted=False).select_related("club", "auction").first()
+        )
+        if club_event and (
+            club_event.own_details or club_event.image or club_event.facebook_event_url or club_event.discord_url
+        ):
+            context["club_event"] = club_event
         # Posts to the club page's own "make current", so the same club permission as there.
         context["can_make_current_auction"] = bool(
             self.auction.club_id

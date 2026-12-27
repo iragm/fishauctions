@@ -396,24 +396,30 @@ def _event(request, site, event, events_page):
     """One of the club's events, on its own site and in its own look, under the events page that lists it."""
     if not _may_see(request, site, events_page):
         raise Http404
-    canonical = f"{club_sites.page_url(events_page.path)}{event.pk}/"
+    auction = event.related_auction
+    if auction is not None:
+        # The auction's own page says everything this one would, the club's words for it included.
+        return HttpResponseRedirect(auction.get_absolute_url())
+    canonical = club_sites.event_path(events_page, event)
     if request.path != canonical:
         return HttpResponseRedirect(canonical)
-    auction = event.related_auction
+    image = request.build_absolute_uri(event.image.url) if event.image else ""
     context = {
         **_chrome(request, site, club_sites.can_edit(request.user, site.club)),
         "event": event,
         "events_page": events_page,
         "back_url": club_sites.page_url(events_page.path),
-        "auction_url": auction.get_absolute_url() if auction else "",
+        "calendar": club_sites.calendar_links(site, footer=False),
+        "share_url": club_sites.absolute_url(site, canonical),
         "seo": club_sites.seo(
             site,
             request,
             title=event.title,
             html_body=event.description,
             path=canonical,
+            image=image or None,
             noindex=events_page.members_only or not events_page.published,
-            structured=[club_sites.event_ld(site, event, canonical, club_sites.logo_url(site))],
+            structured=[club_sites.event_ld(site, event, canonical, image or club_sites.logo_url(site))],
         ),
     }
     return _counted(request, site, canonical, render(request, "auctions/club_site/event.html", context))

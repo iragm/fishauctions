@@ -8882,7 +8882,7 @@ def list_club_events(request, params: dict[str, Any]) -> dict[str, Any]:
     from .models import ClubEvent
 
     limit, offset = _slice(params)
-    events = ClubEvent.objects.filter(club=club, is_deleted=False)
+    events = ClubEvent.objects.filter(club=club, is_deleted=False).select_related("club", "auction")
     if params.get("past"):
         events = events.filter(date_start__lt=timezone.now()).order_by("-date_start")
     else:
@@ -8897,6 +8897,9 @@ def list_club_events(request, params: dict[str, Any]) -> dict[str, Any]:
             "details": untrusted(plain_text(event.description, limit=DESCRIPTION_LIMIT)) or None,
             "cancelled": bool(event.cancelled),
             "from_an_auction": event.source in (event.SOURCE_AUCTION, event.SOURCE_PICKUP),
+            "url": request.build_absolute_uri(event.get_absolute_url()),
+            "facebook_event": event.facebook_event_url or None,
+            "has_picture": bool(event.image),
         }
         for event in events[offset : offset + limit]
     ]
@@ -8940,6 +8943,9 @@ def add_club_event(request, params: dict[str, Any]) -> dict[str, Any]:
     ends, when_error = _parse_when(user, _str(params, "ends") or _str(params, "date_end"))
     if when_error:
         return _error(when_error)
+    picture, problem = _picture_from_params(params)
+    if problem:
+        return problem
     form = ClubEventForm(
         {
             "title": title,
@@ -8947,6 +8953,7 @@ def add_club_event(request, params: dict[str, Any]) -> dict[str, Any]:
             "date_end": ends,
             "location": _str(params, "location") or _str(params, "where"),
             "description": _str(params, "description"),
+            "facebook_event_url": _str(params, "facebook_event"),
             "cancelled": False,
         }
     )
@@ -8957,6 +8964,12 @@ def add_club_event(request, params: dict[str, Any]) -> dict[str, Any]:
     event.created_by = user
     event.source = ClubEvent.SOURCE_MANUAL
     event.save()
+    if picture is not None:
+        from . import club_events
+
+        problem = club_events.set_image(event, picture)
+        if problem:
+            return _error(f"Added {event.title}, but not its picture: {problem}")
     _push_event_to_integrations(request, event)
     return _ok(
         f"Added {event.title} to {club.name}'s calendar for {user_time(user, event.date_start)}.",
@@ -9512,38 +9525,53 @@ def import_club_site(request, params: dict[str, Any]) -> dict[str, Any]:
 SITE_PICTURE_MAX_BYTES = 8 * 1024 * 1024
 
 
-def add_site_picture(request, params: dict[str, Any]) -> dict[str, Any]:
-    """Keep a picture as the website's own file (``club_sites.save_picture``) and return its address."""
+def _picture_from_params(params: dict[str, Any]):
+    """``(bytes, problem)`` for the picture in ``image_url`` or ``image_data``; ``(None, None)`` when neither
+    is given. ``problem`` is an answer to return as it is."""
     import base64
     import binascii
 
-    from django.core.files.uploadedfile import SimpleUploadedFile
+    from . import site_import
 
-    from . import club_sites, site_import
-
-    club, site, problem = _club_site_or_problem(request, params)
-    if problem:
-        return problem
     image_url = _str(params, "image_url")
     image_data = _str(params, "image_data")
-    if bool(image_url) == bool(image_data):
-        return _need("Which picture? Give me either image_url or image_data.")
+    if not image_url and not image_data:
+        return None, None
+    if image_url and image_data:
+        return None, _need("Which picture? Give me either image_url or image_data, not both.")
     if image_url:
         try:
             body, _type, _final = site_import.fetch(image_url, max_bytes=SITE_PICTURE_MAX_BYTES)
         except site_import.ImportProblem as error:
-            return _error(f"Couldn't get that picture: {error}")
-    else:
-        # A data: URL's header is allowed, since that is what a browser or a model tends to have.
-        encoded = image_data.split(",", 1)[1] if image_data.startswith("data:") and "," in image_data else image_data
-        if len(encoded) > SITE_PICTURE_MAX_BYTES * 4 // 3 + 16:
-            return _error("That picture is too big. Try one under 8 MB.")
-        try:
-            body = base64.b64decode(encoded, validate=False)
-        except (binascii.Error, ValueError):
-            return _error("image_data isn't valid base64.")
-        if len(body) > SITE_PICTURE_MAX_BYTES:
-            return _error("That picture is too big. Try one under 8 MB.")
+            return None, _error(f"Couldn't get that picture: {error}")
+        return body, None
+    # A data: URL's header is allowed, since that is what a browser or a model tends to have.
+    encoded = image_data.split(",", 1)[1] if image_data.startswith("data:") and "," in image_data else image_data
+    if len(encoded) > SITE_PICTURE_MAX_BYTES * 4 // 3 + 16:
+        return None, _error("That picture is too big. Try one under 8 MB.")
+    try:
+        body = base64.b64decode(encoded, validate=False)
+    except (binascii.Error, ValueError):
+        return None, _error("image_data isn't valid base64.")
+    if len(body) > SITE_PICTURE_MAX_BYTES:
+        return None, _error("That picture is too big. Try one under 8 MB.")
+    return body, None
+
+
+def add_site_picture(request, params: dict[str, Any]) -> dict[str, Any]:
+    """Keep a picture as the website's own file (``club_sites.save_picture``) and return its address."""
+    from django.core.files.uploadedfile import SimpleUploadedFile
+
+    from . import club_sites
+
+    club, site, problem = _club_site_or_problem(request, params)
+    if problem:
+        return problem
+    body, problem = _picture_from_params(params)
+    if problem:
+        return problem
+    if body is None:
+        return _need("Which picture? Give me either image_url or image_data.")
     url, problem = club_sites.save_picture(site, SimpleUploadedFile("picture", body))
     if problem:
         return _error(problem)
@@ -9898,6 +9926,7 @@ def update_club_event(request, params: dict[str, Any]) -> dict[str, Any]:
         "date_end": event.date_end,
         "location": event.location,
         "description": event.description,
+        "facebook_event_url": event.facebook_event_url,
         "cancelled": event.cancelled,
     }
     told = []
@@ -9916,6 +9945,18 @@ def update_club_event(request, params: dict[str, Any]) -> dict[str, Any]:
         if _str(params, key):
             data[key] = _str(params, key)
             told.append(key)
+    if _str(params, "facebook_event"):
+        data["facebook_event_url"] = _str(params, "facebook_event")
+        told.append("Facebook event")
+    elif _flag(params, "remove_facebook_event") and event.facebook_event_url:
+        data["facebook_event_url"] = ""
+        told.append("Facebook event")
+    picture, problem = _picture_from_params(params)
+    if problem:
+        return problem
+    remove_picture = bool(_flag(params, "remove_image"))
+    if picture is not None or (remove_picture and event.image):
+        told.append("picture")
     if params.get("cancel") not in (None, ""):
         cancelled = _flag(params, "cancel")
         if cancelled is None:
@@ -9938,6 +9979,12 @@ def update_club_event(request, params: dict[str, Any]) -> dict[str, Any]:
     if not form.is_valid():
         return _form_problem(form)
     event = form.save()
+    if picture is not None or remove_picture:
+        from . import club_events
+
+        problem = club_events.set_image(event, picture) if picture is not None or event.image else ""
+        if problem:
+            return _error(f"Couldn't change {event.title}'s picture: {problem}")
     _push_event_to_integrations(request, event)
     return _ok(
         f"Updated {event.title} ({', '.join(told)}) at {club.name}.",
@@ -15072,6 +15119,9 @@ register(
             "ends": "string, optional. When it finishes. Left out, it's assumed to run two hours.",
             "location": "string, optional. Where, e.g. '123 Main St, Springfield'.",
             "description": "string, optional. Details members see on their calendar.",
+            "facebook_event": "string, optional. The event's Facebook address, for an Interested button.",
+            "image_url": "string, optional. A public web address of a flyer or photo for the event.",
+            "image_data": "string, optional. The picture itself as base64, under 8 MB, instead of image_url.",
             "club": "string, optional. Club name. See my_context.",
         },
         danger=DANGER_CONFIRM,
@@ -15088,7 +15138,8 @@ register(
         name="update_club_event",
         open_world=True,
         description=(
-            "Move, rename or call off something on a club's calendar, or say who is speaking. Club "
+            "Move, rename or call off something on a club's calendar, say who is speaking, or give it a "
+            "picture or its Facebook event. Club "
             "admins only. Every promoted auction has an event, found by the auction's name: it takes "
             "a new title and description, which the club's website embeds show instead of the "
             "auction's own; its dates belong to the auction."
@@ -15104,6 +15155,11 @@ register(
                 "keep anything from list_club_events that should stay."
             ),
             "cancel": "boolean, optional. True to call it off, false to put it back on.",
+            "facebook_event": "string, optional. The event's Facebook address.",
+            "remove_facebook_event": "boolean, optional. True to take the Facebook event off.",
+            "image_url": "string, optional. A public web address of a flyer or photo for the event.",
+            "image_data": "string, optional. The picture itself as base64, under 8 MB, instead of image_url.",
+            "remove_image": "boolean, optional. True to take the event's picture off.",
             "club": "string, optional. Club name. See my_context.",
         },
         danger=DANGER_CONFIRM,

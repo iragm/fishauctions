@@ -93,6 +93,7 @@ SCRIPT_EMBED_CSS = (
     ".club-embed .club-sponsors{list-style:none;margin:0;padding:0;display:flex;flex-wrap:wrap;gap:1em;align-items:center}"
     ".club-embed .club-sponsor{list-style:none;margin:0;padding:0}"
     ".club-embed .club-sponsor-logo{max-height:64px;max-width:200px;display:block}"
+    ".club-embed .club-event-image{display:block;max-width:100%;max-height:12rem;margin-bottom:.25em}"
     ".club-embed .bap-leaderboard{width:100%;border-collapse:collapse}"
     ".club-embed .bap-leaderboard th,.club-embed .bap-leaderboard td{text-align:left;padding:.3em .5em;"
     "border-bottom:1px solid rgba(128,128,128,.3)}"
@@ -218,7 +219,8 @@ def _embed_details(event):
 def _club_events_embed_rows(request, club, count, *, past=False):
     """The club's next events for the embed, without pickup events. Public data only.
 
-    ``past=True`` returns the most recent past events instead, formatted identically.
+    ``past=True`` returns the most recent past events instead, formatted identically. Each row's
+    ``image`` is the event's picture (always in JSON; the HTML shows it with ``?images=1``).
     """
     if past:
         events = club_events.past_events(club, limit=count, exclude_pickups=True)
@@ -239,6 +241,7 @@ def _club_events_embed_rows(request, club, count, *, past=False):
                 "cancelled": event.cancelled,
                 "repeats": event.recurrence_summary,
                 "url": _from_embed(request, event.get_absolute_url()),
+                "image": request.build_absolute_uri(event.image.url) if event.image else "",
             }
         )
     return rows
@@ -303,6 +306,7 @@ class ClubEventsEmbedView(View):
                 "embed_mode": embed_mode,
                 "club_name": club.name,
                 "events": rows,
+                "images": request.GET.get("images") in ("1", "true", "yes"),
                 "past": self.past,
                 "empty_message": self.empty_message,
             },
@@ -672,6 +676,7 @@ class ClubWebsiteIntegrationView(LoginRequiredMixin, ClubViewMixin, TemplateView
                 "counts": True,
                 "max_count": CLUB_EVENTS_EMBED_MAX,
                 "default_count": 5,
+                "images": True,
                 "available": True,
             },
             {
@@ -686,6 +691,7 @@ class ClubWebsiteIntegrationView(LoginRequiredMixin, ClubViewMixin, TemplateView
                 "counts": True,
                 "max_count": CLUB_EVENTS_EMBED_MAX,
                 "default_count": 5,
+                "images": True,
                 "available": True,
             },
             {

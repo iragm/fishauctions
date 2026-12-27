@@ -20,6 +20,9 @@ def club_sidebar_shown(context):
         # An auction page's sidebar holds that auction's own links (Add user, Rules, Paddles...), for its
         # admins, who may hold no club permission at all: it stays.
         return True
+    if chrome and not getattr(view, "club_sidebar_on_club_site", True):
+        # A page with its own links (a member's card), in the club website's header and footer.
+        return False
     if chrome and chrome.get("tools") and not getattr(request, "is_mobile_app", False):
         return getattr(club, "pk", None) != chrome["club"].pk
     return True

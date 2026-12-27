@@ -4576,6 +4576,10 @@ class ClubMemberSelfServiceForm(forms.ModelForm):
         fields = ["name", "phone_number", "address"]
 
 
+#: Where a Facebook event's own address can be.
+FACEBOOK_HOSTS = frozenset({"facebook.com", "www.facebook.com", "m.facebook.com", "web.facebook.com"})
+
+
 class ClubEventForm(forms.ModelForm):
     """Add or edit a club calendar event. Only title and start are required.
 
@@ -4585,7 +4589,7 @@ class ClubEventForm(forms.ModelForm):
 
     class Meta:
         model = ClubEvent
-        fields = ["title", "date_start", "date_end", "location", "description", "cancelled"]
+        fields = ["title", "date_start", "date_end", "location", "description", "facebook_event_url", "cancelled"]
         widgets = {
             "date_start": DateTimePickerInput(),
             "date_end": DateTimePickerInput(),
@@ -4596,7 +4600,14 @@ class ClubEventForm(forms.ModelForm):
             "title": "For example: Monthly meeting, or Spring swap meet.",
             "date_end": "Optional. Left blank, the event is assumed to run two hours.",
             "description": "Optional. Shown on your club page, in Google Calendar, and in Discord.",
+            "facebook_event_url": "Optional. For example: https://www.facebook.com/events/123456789/",
         }
+
+    picture = forms.ImageField(
+        required=False,
+        help_text="Optional. A flyer or photo, shown on the event's page and its Discord event.",
+    )
+    remove_picture = forms.BooleanField(required=False, label="Remove the picture")
 
     def __init__(self, *args, **kwargs):
         user_timezone = kwargs.pop("user_timezone", None)
@@ -4628,12 +4639,18 @@ class ClubEventForm(forms.ModelForm):
                 ),
                 "location",
                 "description",
+                "picture",
+                "facebook_event_url",
             ]
             if is_edit:
                 # Cancelling only makes sense for an existing event.
                 layout_fields.append("cancelled")
             else:
                 del self.fields["cancelled"]
+        if is_edit and self.instance.image:
+            layout_fields.insert(layout_fields.index("picture") + 1, "remove_picture")
+        else:
+            del self.fields["remove_picture"]
         self.helper.layout = Layout(*layout_fields)
         self.helper.add_input(Submit("submit", "Save event", css_class="btn-primary"))
 
@@ -4650,7 +4667,45 @@ class ClubEventForm(forms.ModelForm):
         desc_field.help_text = (
             f'Information about the speaker and other details about the event. Replaces "{self.generated_description}".'
         )
-        return ["title", "description"]
+        return ["title", "description", "picture", "facebook_event_url"]
+
+    def clean_facebook_event_url(self):
+        from urllib.parse import urlsplit
+
+        url = (self.cleaned_data.get("facebook_event_url") or "").strip()
+        if not url:
+            return ""
+        parts = urlsplit(url)
+        host = (parts.hostname or "").lower()
+        path = parts.path or ""
+        # An event's own address only: l.facebook.com and the like send people anywhere.
+        on_facebook = (host in FACEBOOK_HOSTS and path.startswith(("/events/", "/share/"))) or (
+            host == "fb.me" and path.startswith("/e/")
+        )
+        if parts.scheme not in ("http", "https") or not on_facebook or parts.username or parts.password or parts.port:
+            message = "That isn't a Facebook address."
+            raise forms.ValidationError(message)
+        return parts._replace(scheme="https").geturl()
+
+    def clean_picture(self):
+        from auctions import club_events
+
+        picture = self.cleaned_data.get("picture")
+        if picture and picture.size > club_events.MAX_IMAGE_UPLOAD:
+            message = "That picture is too big. Try one under 15 MB."
+            raise forms.ValidationError(message)
+        return picture
+
+    def save_picture(self, event) -> str:
+        """Put the uploaded picture on the saved event, or take it off; a problem to show, or blank."""
+        from auctions import club_events
+
+        picture = self.cleaned_data.get("picture")
+        if picture:
+            return club_events.set_image(event, picture.read())
+        if self.cleaned_data.get("remove_picture") and event.image:
+            return club_events.set_image(event, None)
+        return ""
 
     def clean(self):
         cleaned_data = super().clean()

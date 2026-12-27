@@ -8,7 +8,7 @@
 <p class="site-actions">{% if new_auction_url %}<span>{{ club.name }} has no upcoming auction.</span> <a class="site-button" href="{{ new_auction_url }}">Create a new club auction</a> {% endif %}{% if new_event_url %}<a class="site-button site-button-plain" href="{{ new_event_url }}">New event</a>{% endif %}</p>
 {% endif %}
 <ul class="site-list">
-  {% for event, url in events %}<li><a href="{{ url }}">{{ event.title }}</a> <span class="site-muted">{{ event.date_start|date:"l, F j, g:i A" }}{% if event.location %} &middot; {{ event.location }}{% endif %}</span>{% if event.cancelled %} <strong>Cancelled</strong>{% endif %}</li>{% endfor %}
+  {% for event, url in events %}<li><a href="{{ url }}">{{ event.title }}</a> <span class="site-muted">{{ event.date_start|date:"l, F j, g:i A" }}{% if event.location %} &middot; {{ event.location }}{% endif %}</span>{% if event.cancelled %} <strong>Cancelled</strong>{% endif %}{% if event.own_details %}<div class="site-event-details">{{ event.own_details|urlize|linebreaksbr }}</div>{% endif %}</li>{% endfor %}
 </ul>
 {% if past_events %}
 <h2>Past events</h2>
