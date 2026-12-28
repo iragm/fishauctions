@@ -27,7 +27,7 @@ $(document).ready(function() {
       // A typed search will swap #result and tear down the camera preview; release the device first.
       if (window.checkoutCamera) { window.checkoutCamera.stopForSearch(); }
       const searchTerm = encodeURIComponent(value);
-      htmx.ajax('get', '/api/auctions/{{ auction.slug }}/checkout/' + searchTerm, { target: '#result' });
+      htmx.ajax('get', '/api/auctions/{{ auction.slug }}/checkout/' + searchTerm + '/', { target: '#result' });
     }
 
     $tos.on('blur', function() {
@@ -46,7 +46,7 @@ $(document).ready(function() {
     document.body.addEventListener('renewalToggled', function() {
       const value = ($('#tos').val() || '').trim();
       if (value) {
-        htmx.ajax('get', '/api/auctions/{{ auction.slug }}/checkout/' + encodeURIComponent(value), { target: '#result' });
+        htmx.ajax('get', '/api/auctions/{{ auction.slug }}/checkout/' + encodeURIComponent(value) + '/', { target: '#result' });
       }
     });
   })();
@@ -66,7 +66,7 @@ $(document).ready(function() {
         auctionSocketReconnecting = false;
         const value = ($('#tos').val() || '').trim();
         if (value) {
-          htmx.ajax('get', '/api/auctions/{{ auction.slug }}/checkout/' + encodeURIComponent(value), { target: '#result' });
+          htmx.ajax('get', '/api/auctions/{{ auction.slug }}/checkout/' + encodeURIComponent(value) + '/', { target: '#result' });
         }
       }
     };
@@ -208,7 +208,7 @@ $(document).ready(function() {
       setStatus('Looking up ' + value + '...', 'secondary');
       expectingScanResult = true;
       await scanner.stop();
-      htmx.ajax('get', '/api/auctions/{{ auction.slug }}/checkout/' + encodeURIComponent(value) + '?barcode=1', { target: '#result' });
+      htmx.ajax('get', '/api/auctions/{{ auction.slug }}/checkout/' + encodeURIComponent(value) + '/?barcode=1', { target: '#result' });
     }
 
     async function showIdleCamera() {
@@ -335,7 +335,7 @@ $(document).ready(function() {
 {% endblock %}
 {% block content %}
 {% include 'auction_ribbon.html' %}
-<div class="help-note"><i class="bi bi-lightbulb-fill"></i><div>Use this page quickly mark invoices paid at the end of your auction.  <a href='https://github.com/iragm/fishauctions/issues/292'>Leave feedback about this page here.</a></div></div>
+<div class="help-note"><i class="bi bi-lightbulb-fill"></i><div>Use this page to quickly mark invoices paid at the end of your auction.</div></div>
 <div class="container">
   <div class="d-flex gap-2 align-items-center">
     <input type="text" class="form-control" id="tos" placeholder="Bidder number or name" autocomplete="off">

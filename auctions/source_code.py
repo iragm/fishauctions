@@ -173,19 +173,30 @@ def _archive() -> bytes:
         return cached
     url = f"https://codeload.github.com/{owner_repo[0]}/{owner_repo[1]}/tar.gz/{branch()}"
     try:
-        response = requests.get(url, headers={"User-Agent": "auction-site-read-source"}, timeout=TIMEOUT)
+        response = requests.get(url, headers={"User-Agent": "auction-site-read-source"}, timeout=TIMEOUT, stream=True)
     except requests.RequestException as exc:
         logger.warning("Could not download the source archive: %s", exc)
         raise SourceUnavailable(UNREACHABLE) from exc
-    if response.status_code != 200:
-        logger.warning("Source archive request returned %s", response.status_code)
-        raise SourceUnavailable(UNREADABLE)
-    blob = response.content
+    try:
+        if response.status_code != 200:
+            logger.warning("Source archive request returned %s", response.status_code)
+            raise SourceUnavailable(UNREADABLE)
+        # Streamed against the cap, so an oversized archive is refused before it is all in memory.
+        chunks, total = [], 0
+        for chunk in response.iter_content(chunk_size=1 << 16):
+            total += len(chunk)
+            if total > MAX_ARCHIVE_BYTES:
+                message = "The source code repository is too big to read here."
+                raise SourceUnavailable(message)
+            chunks.append(chunk)
+    except requests.RequestException as exc:
+        logger.warning("Could not download the source archive: %s", exc)
+        raise SourceUnavailable(UNREACHABLE) from exc
+    finally:
+        response.close()
+    blob = b"".join(chunks)
     if not blob:
         raise SourceUnavailable(UNREADABLE)
-    if len(blob) > MAX_ARCHIVE_BYTES:
-        message = "The source code repository is too big to read here."
-        raise SourceUnavailable(message)
     cache.set(key, blob, timeout=ARCHIVE_CACHE_SECONDS)
     return blob
 

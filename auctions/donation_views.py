@@ -177,7 +177,8 @@ class DonationVendorPanelView(LoginRequiredMixin, DonationPermissionMixin, View)
             "vendor": vendor,
             "form": form,
             "editing": editing or vendor is None,
-            "emails": vendor.emails.all() if vendor else [],
+            # The panel lists date, subject and summary; a body can be 20,000 characters.
+            "emails": vendor.emails.only("pk", "date", "subject", "summary", "direction", "bounced") if vendor else [],
             "modal_title": vendor.name if vendor else "Add vendor",
         }
 

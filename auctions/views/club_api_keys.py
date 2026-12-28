@@ -42,6 +42,7 @@ from auctions.species_matching import (
 from .base import ClubViewMixin, _compute_member_renewal_expiration
 from .club_api import (
     BAP_LOT_DEFAULT_DAYS,
+    BAP_LOT_PAGE_SIZE,
     LOT_ORDERING,
     LOT_PAGE_SIZE,
     MAX_LOT_PAGE_SIZE,
@@ -182,6 +183,7 @@ def club_api_documentation_context(club, api_key):
         ),
         # The real default window, formatted the way the API returns it.
         "bap_lot_default_days": BAP_LOT_DEFAULT_DAYS,
+        "bap_lot_page_size": BAP_LOT_PAGE_SIZE,
         "example_bap_range_end": _as_api_timestamp(now),
         "example_bap_range_start": _as_api_timestamp(now - timedelta(days=BAP_LOT_DEFAULT_DAYS)),
         "example_bap_lot_timestamp": _as_api_timestamp(now - timedelta(days=2)),

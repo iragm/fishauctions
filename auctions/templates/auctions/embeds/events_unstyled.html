@@ -1,6 +1,6 @@
 {% autoescape on %}<ul class="club-events">
 {% for event in events %}  <li class="club-event{% if event.cancelled %} club-event-cancelled{% endif %}">
-    <a class="club-event-title" href="{{ event.url }}">{{ event.title }}</a>{% if event.cancelled %} <span class="club-event-badge">Cancelled</span>{% endif %}{% if event.repeats %} <span class="club-event-repeats">{{ event.repeats }}</span>{% endif %}
+    {% if images and event.image %}<img class="club-event-image" src="{{ event.image }}" alt="" loading="lazy">{% endif %}<a class="club-event-title" href="{{ event.url }}">{{ event.title }}</a>{% if event.cancelled %} <span class="club-event-badge">Cancelled</span>{% endif %}{% if event.repeats %} <span class="club-event-repeats">{{ event.repeats }}</span>{% endif %}
     <span class="club-event-when">{{ event.when }}</span>{% if event.location %}
     <span class="club-event-where">{{ event.location }}</span>{% endif %}{% if event.details %}
     <span class="club-event-details">{{ event.details }}</span>{% endif %}

@@ -15,6 +15,8 @@ from django.contrib.auth.mixins import LoginRequiredMixin
 from django.core.exceptions import PermissionDenied
 from django.db.models import (
     Count,
+    Exists,
+    OuterRef,
     Sum,
     Value,
 )
@@ -41,6 +43,7 @@ from auctions.forms import (
 from auctions.helper_functions import get_currency_symbol
 from auctions.models import (
     Auction,
+    AuctionTOS,
     ClubHistory,
     ClubMember,
     ClubMoney,
@@ -175,6 +178,13 @@ class ClubStatsView(LoginRequiredMixin, ClubViewMixin, TemplateView):
     def get_membership_growth_chart_data(self):
         end_date = timezone.localdate()
         start_date = end_date - timedelta(days=self.membership_window_days)
+        members_qs = ClubMember.objects.filter(club=self.club, is_deleted=False)
+        # Start at the first member, not always ten years back: a young club's chart is mostly flat zeros.
+        first_join = (
+            members_qs.filter(createdon__isnull=False).order_by("createdon").values_list("createdon", flat=True).first()
+        )
+        first_day = timezone.localtime(first_join).date() if first_join else end_date
+        start_date = min(max(start_date, first_day), end_date)
         total_days = (end_date - start_date).days
         start_dt = timezone.make_aware(
             datetime.combine(start_date, datetime.min.time()),
@@ -185,7 +195,6 @@ class ClubStatsView(LoginRequiredMixin, ClubViewMixin, TemplateView):
             timezone.get_current_timezone(),
         )
         paid_filter = self._paid_member_filter()
-        members_qs = ClubMember.objects.filter(club=self.club, is_deleted=False)
         window_qs = members_qs.filter(createdon__gte=start_dt, createdon__lt=end_dt)
         initial_total = members_qs.filter(createdon__lt=start_dt).count()
         initial_paid = members_qs.filter(createdon__lt=start_dt).filter(paid_filter).count()
@@ -441,6 +450,10 @@ class ClubMoneyCreateView(LoginRequiredMixin, ClubViewMixin, View):
             raise PermissionDenied()
         return super().dispatch(request, *args, **kwargs)
 
+    def get(self, request, *args, **kwargs):
+        # The help and the palette link here; the button that posts is on this page.
+        return redirect("club_treasurer_report", slug=self.club.slug)
+
     def post(self, request, *args, **kwargs):
         # A hand-entered auto category would be undone the next time its invoice is reconciled.
         blocked = set(ClubMoney.AUTO_CATEGORIES) | {ClubMoney.CATEGORY_ADJUSTMENT}
@@ -486,6 +499,10 @@ class ClubMoneyBalanceView(LoginRequiredMixin, ClubViewMixin, View):
         ):
             raise PermissionDenied()
         return super().dispatch(request, *args, **kwargs)
+
+    def get(self, request, *args, **kwargs):
+        # The help and the palette link here; the button that posts is on this page.
+        return redirect("club_treasurer_report", slug=self.club.slug)
 
     def post(self, request, *args, **kwargs):
         form = ClubMoneyBalanceForm(request.POST)
@@ -558,7 +575,9 @@ class ClubMemberCSVImportView(LoginRequiredMixin, CSVContactImportMixin, ClubVie
         preview_token = request.GET.get("preview")
         if preview_token:
             return self.render_preview(preview_token)
-        return redirect(self.import_cancel_url())
+        # Every link here (club setup, the palette, the help guide, an empty member list) wants the upload
+        # form, which lives on the members page; ?import opens it there.
+        return redirect(self.import_cancel_url() + "?import=1")
 
     def post(self, request, *args, **kwargs):
         import_response = self.handle_import_post(request)
@@ -810,9 +829,14 @@ class ClubMemberCSVExportView(LoginRequiredMixin, ClubViewMixin, View):
         if include_membership_number:
             header.append("Membership Number")
         writer.writerow(header)
-        base_qs = ClubMember.objects.filter(club=self.club, is_deleted=False)
+        # Every row reads member.club (renewal link, distance, tags): one join, not a query per member.
+        base_qs = ClubMember.objects.filter(club=self.club, is_deleted=False).select_related("club")
         filterset = ClubMemberFilter(request.GET, queryset=base_qs)
-        qs = filterset.qs
+        # Fills ClubMember.has_auction_checkin (a cached_property) for the tags column: one subquery,
+        # not an EXISTS per member.
+        qs = filterset.qs.annotate(
+            has_auction_checkin=Exists(AuctionTOS.objects.filter(clubmember=OuterRef("pk"), checked_in__isnull=False))
+        )
         for member in qs:
             if member.less_than_10_miles:
                 distance = "nearby"

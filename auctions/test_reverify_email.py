@@ -183,7 +183,7 @@ class ReverifyEmailTests(StandardTestCase):
         new_address = EmailAddress.objects.create(user=self.joiner, email="working@example.com", verified=False)
         from allauth.account.models import EmailConfirmationHMAC
 
-        self.client.get(reverse("account_confirm_email", args=[EmailConfirmationHMAC(new_address).key]))
+        self.client.post(reverse("account_confirm_email", args=[EmailConfirmationHMAC(new_address).key]))
         joiner = User.objects.get(pk=self.joiner.pk)
         self.assertEqual(joiner.email, "working@example.com")
         self.assertFalse(needs_email_reverification(joiner))

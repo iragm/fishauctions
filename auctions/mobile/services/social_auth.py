@@ -20,7 +20,7 @@ Facebook (Droid)  ``debug_token`` says it's our app      Never trusted — allau
 * **Apple's name/email hints** arrive outside the token and are unauthenticated: a hint email is
   used only when the token has none, and never as verified.
 
-Unlike the legacy ``/auth/google/``, a match on an unconfirmed local address isn't auto-verified:
+Unlike the retired ``/auth/google/``, a match on an unconfirmed local address isn't auto-verified:
 allauth wipes that account's password and requires confirmation, locking out a squatter.
 """
 
@@ -100,7 +100,7 @@ def _get_provider(request, provider_id: str):
 
 
 def _verify_google(request, data: dict):
-    """Verify a Google ID token like ``/auth/google/``: audience-bound, unverified email rejected, no nonce."""
+    """Verify a Google ID token: audience-bound, unverified email rejected, no nonce."""
     id_token = data.get("id_token")
     if not id_token:
         msg = "id_token is required for Google."

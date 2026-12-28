@@ -71,7 +71,7 @@
         <td class="small text-muted">{{ species.club|default:"&mdash;" }}</td>
         <td class="text-end">{{ species.lots }}</td>
         <td class="text-end">
-          <a class="btn btn-sm btn-primary" href="/admin/auctions/species/{{ species.pk }}/change/">Check it</a>
+          <a class="btn btn-sm btn-primary" href="{% url 'admin:auctions_species_change' species.pk %}">Check it</a>
           <form method="post" action="{% url 'species_approve' species.pk %}" class="d-inline">
             {% csrf_token %}
             <button type="submit" class="btn btn-sm btn-success">Approve</button>

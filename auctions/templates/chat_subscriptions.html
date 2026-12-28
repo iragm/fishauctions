@@ -6,7 +6,8 @@
 var $ = window.jQuery;
 document.querySelectorAll('.chat_subscribe_checkbox').forEach(function(element) {
   element.addEventListener('change', function(event) {
-  chat_subscribe(event.target, event.target.checked);
+  {# Ticked means notifications on, so the server is told the opposite: unsubscribed. #}
+  chat_subscribe(event.target, !event.target.checked);
   })});
         function chat_subscribe(checkbox, val) {
           $.ajax({
@@ -48,6 +49,7 @@ document.querySelectorAll('.chat_subscribe_checkbox').forEach(function(element) 
 <div class="form-check">
   <input type="checkbox" class="form-check-input chat_subscribe_checkbox" id="chat_subscribe_checkbox__{{ sub.lot.pk }}" {% if not sub.unsubscribed %}checked=""{% endif %}>
   <label class="form-check-label" for="chat_subscribe_checkbox__{{ sub.lot.pk }}">Email notifications</label>
+</div>
                 </td>
                 <td>{{ sub.lot.lot_number_display }}
                 </td>
@@ -64,8 +66,6 @@ document.querySelectorAll('.chat_subscribe_checkbox').forEach(function(element) 
   </div>
 
   <br>
-</div>
-
 </div>
 
 {% endblock %}

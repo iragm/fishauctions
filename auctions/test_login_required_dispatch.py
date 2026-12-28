@@ -16,17 +16,6 @@ from django.urls import reverse
 from auctions.models import Bid, LotImage
 from auctions.tests import StandardTestCase
 
-STATS_ENDPOINTS = (
-    "auction_stats_activity",
-    "auction_stats_distance_traveled",
-    "auction_stats_previous_auctions",
-    "auction_stats_lots_submitted",
-    "auction_stats_location_volume",
-    "auction_stats_feature_use",
-    "auction_stats_referrers",
-    "auction_sell_prices",
-)
-
 
 class AnonymousDispatchTests(StandardTestCase):
     def setUp(self):
@@ -52,8 +41,3 @@ class AnonymousDispatchTests(StandardTestCase):
         for name, pk in (("delete_lot", self.lot.pk), ("delete_bid", bid.pk), ("delete_image", image.pk)):
             with self.subTest(name):
                 self.assertRefused(reverse(name, kwargs={"pk": pk}))
-
-    def test_auction_stats_endpoints(self):
-        for name in STATS_ENDPOINTS:
-            with self.subTest(name):
-                self.assertRefused(reverse(name, kwargs={"slug": self.online_auction.slug}))

@@ -70,7 +70,7 @@
                   {% if not job.canceled and not job.is_full %}
                     <form method="post" class="d-inline"
                           data-confirm="Anyone signed up for this job will no longer be expected."
-                          data-confirm-title="Cancel {{ job.job_title }}?"
+                          data-confirm-title="Cancel {{ job.description }}?"
                           data-confirm-ok="Cancel job"
                           data-confirm-variant="danger">
                       {% csrf_token %}

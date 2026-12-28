@@ -446,7 +446,10 @@ ACCOUNT_LOGIN_BY_CODE_SUPPORTS_RESEND = True
 ACCOUNT_USERNAME_VALIDATORS = "auctions.validators.USERNAME_VALIDATORS"
 # ACCOUNT_AUTHENTICATION_METHOD = "username_email"
 ACCOUNT_LOGIN_METHODS = {"username", "email"}
-ACCOUNT_CONFIRM_EMAIL_ON_GET = True
+# False: the link opens a one-button page (account/email_confirm.html) and only the press confirms.
+# A mail gateway that pre-fetches links would otherwise confirm a sign-up made with someone else's
+# address, and the hook below then hands that account their ClubMember rows.
+ACCOUNT_CONFIRM_EMAIL_ON_GET = False
 ACCOUNT_SIGNUP_FIELDS = ["email*", "first_name*", "last_name*", "username*", "password1*", "password2*"]
 # Load-bearing, not a preference. On sign-in, auctions/signals.py claims every unlinked AuctionTOS
 # and ClubMember row matching user.email -- and a ClubMember carries permission_admin. That is only

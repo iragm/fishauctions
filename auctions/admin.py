@@ -938,6 +938,9 @@ class AuctionAdmin(admin.ModelAdmin):
         writer = safe_csv_writer(response)
         writer.writerow(["Auction", "Name", "Email"])
         for obj in queryset:
+            # created_by is SET_NULL: an auction whose creator deleted their account has nobody to list.
+            if obj.created_by is None:
+                continue
             writer.writerow([obj.title, obj.created_by.first_name, obj.created_by.email])
         return response
 
@@ -1069,7 +1072,7 @@ class LotAutoCategoryAdmin(admin.ModelAdmin):
     search_fields = (
         "lot_number",
         "lot_name",
-        "description",
+        "summernote_description",
         "species_category__name",
         "user__first_name",
         "user__last_name",

@@ -139,8 +139,11 @@
     }
     var suffix = assignedBidderNumber ? " and assigned bidder number " + assignedBidderNumber : "";
     var adjSuffix = payload.adjustment_desc ? " | " + payload.adjustment_desc + " applied" : "";
+    if (payload.adjustment_error) {
+      adjSuffix = " | " + payload.adjustment_error;
+    }
     var verb = payload.verb || "Checked in";
-    showToast(verb + " " + payload.name + suffix + adjSuffix, "success");
+    showToast(verb + " " + payload.name + suffix + adjSuffix, payload.adjustment_error ? "warning" : "success");
     announce({ ok: true, payload: payload });
     return true;
   }

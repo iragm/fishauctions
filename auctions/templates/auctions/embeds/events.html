@@ -6,6 +6,7 @@
     <ul class="ew-list">
       {% for event in events %}
       <li{% if event.cancelled %} class="ew-struck"{% endif %}>
+        {% if images and event.image %}<img class="ew-image" src="{{ event.image }}" alt="" loading="lazy" style="display:block;max-width:100%;max-height:12rem;margin-bottom:.25rem;border-radius:.25rem">{% endif %}
         <a class="ew-title" href="{{ event.url }}" target="_blank" rel="noopener">{{ event.title }}</a>
         {% if event.cancelled %}<span class="ew-badge ew-badge-alert">Cancelled</span>{% endif %}
         {% if event.repeats %}<span class="ew-badge">{{ event.repeats }}</span>{% endif %}

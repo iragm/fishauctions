@@ -32,12 +32,6 @@ class MobileLoginSerializer(serializers.Serializer):
     password = serializers.CharField(write_only=True)
 
 
-class MobileGoogleAuthSerializer(serializers.Serializer):
-    """Request body for POST /api/mobile/auth/google/."""
-
-    id_token = serializers.CharField(write_only=True, help_text="Google ID token from the client-side sign-in flow")
-
-
 class MobileSocialAuthSerializer(serializers.Serializer):
     """POST /api/mobile/auth/social/ — one shape for all three providers.
 

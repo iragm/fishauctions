@@ -1,12 +1,10 @@
-{% load static %}
-{% comment %}Each category's share of lots, views, bids and money at online auctions, from help_stats.categories. Was the blog post "Category popularity". Click a legend label to hide it.{% endcomment %}
+{% comment %}Each category's share of lots, views, bids and money at online auctions, from help_stats.categories. Was the blog post "Category popularity". Click a legend label to hide it. Chart.js comes from the guide that includes this, once for all its charts.{% endcomment %}
 {% with chart=help.categories %}{% if chart.rows %}
 <figure class="mb-3" style="max-width: 40em;">
   <figcaption class="small text-muted mb-1">Each category's share of {{ chart.lots|floatformat:"0g" }} lots at online auctions here, and of the views, bids and money they got.</figcaption>
   <div style="position: relative; height: {% widthratio chart.rows|length 1 44 %}px; min-height: 240px;"><canvas id="categories-chart" role="img" aria-label="{% for row in chart.rows %}{{ row.name }}: {{ row.lots }}% of lots, {{ row.bids }}% of bids, {{ row.money }}% of money. {% endfor %}"></canvas></div>
 </figure>
 {{ chart.rows|json_script:"categories-rows" }}
-<script src="{% static 'js/Chart.min.js' %}"></script>
 <script>
 (function () {
   var rows = JSON.parse(document.getElementById('categories-rows').textContent);

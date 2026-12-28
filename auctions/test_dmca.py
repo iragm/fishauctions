@@ -154,6 +154,12 @@ class DmcaPageTests(StandardTestCase):
         response = self.client.get(reverse("allLots"))
         self.assertContains(response, reverse("dmca"))
 
+    def test_the_report_page_has_no_dead_copyright_link(self):
+        """With no copyright agent configured, /dmca/ is a 404, so the report page doesn't point there."""
+        self.client.logout()
+        response = self.client.get(reverse("report_lot", kwargs={"pk": self.lot.pk}))
+        self.assertNotContains(response, reverse("dmca"))
+
     @override_settings(
         DMCA_SERVICE_PROVIDER_NAME="",
         DMCA_AGENT_NAME="",
@@ -267,6 +273,7 @@ class ReportContentTests(StandardTestCase):
         self.assertEqual(report.reason, "SPAM")
         self.assertIsNone(report.reported_by)
 
+    @override_settings(**AGENT)
     def test_the_report_page_renders_for_somebody_with_no_account(self):
         self.client.logout()
         response = self.client.get(reverse("report_lot", kwargs={"pk": self.lot.pk}))

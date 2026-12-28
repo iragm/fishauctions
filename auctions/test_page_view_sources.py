@@ -227,6 +227,8 @@ class DiscordLinkTests(StandardTestCase):
             club=club,
             promote_this_auction=True,
             date_start=timezone.now() - timedelta(minutes=5),
+            # Still running: a post about an auction that has ended is skipped.
+            date_end=timezone.now() + timedelta(days=2),
             first_discord_sent=False,
             second_discord_sent=True,
         )

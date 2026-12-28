@@ -484,7 +484,7 @@ def duplicate_pairs(limit=100):
     ordered by pk, each half with its lot count."""
     flagged = list(
         Species.objects.filter(possible_duplicate__isnull=False)
-        .select_related("possible_duplicate", "category", "added_by", "club")
+        .select_related("possible_duplicate__added_by", "category", "added_by", "club")
         .annotate(lots=Count("lot"))
         .order_by("pk")[:limit]
     )

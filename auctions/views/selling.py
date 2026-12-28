@@ -109,7 +109,7 @@ class DynamicSetLotWinner(LoginRequiredMixin, AuctionViewMixin, TemplateView):
             else:
                 try:
                     lot = int(lot)
-                except ValueError:
+                except (ValueError, TypeError):
                     error = "Lot number must be a number"
                 if not error and lot:
                     result_lot_qs = self.auction.lots_qs.filter(lot_number_int=lot)
@@ -971,6 +971,11 @@ def volunteer_eligible_tos(auction):
     qs = AuctionTOS.objects.filter(auction=auction, user__isnull=False)
     if auction.use_check_in_mode:
         qs = qs.filter(checked_in__isnull=False)
+    elif not auction.promote_this_auction:
+        # An unpromoted (perhaps test) auction doesn't push to the whole club roster.
+        from auctions.auction_listing import roster_only_q
+
+        qs = qs.exclude(roster_only_q())
     # Exists(), not a join: a join would drop anyone who owns any tokenless device.
     live_device = MobileDevice.objects.filter(user=OuterRef("user"), push_enabled=True).exclude(fcm_token="")
     return qs.filter(Exists(live_device))
@@ -996,7 +1001,7 @@ VOLUNTEER_PUSH_TITLE = "Auction help needed"
 def _volunteer_notification_text(job):
     body = job.description
     if job.bounty:
-        body += f" (${job.bounty:.0f} bounty)"
+        body += f" ({job.auction.currency_symbol}{job.bounty:.0f} bounty)"
     return VOLUNTEER_PUSH_TITLE, body
 
 
@@ -1074,7 +1079,7 @@ class AuctionVolunteers(LoginRequiredMixin, AuctionViewMixin, TemplateView):
             job.auction = self.auction
             job.created_by = request.user
             job.save()
-            bounty_txt = f" (bounty ${job.bounty:.0f})" if job.bounty else ""
+            bounty_txt = f" (bounty {self.auction.currency_symbol}{job.bounty:.0f})" if job.bounty else ""
             self.auction.create_history(
                 applies_to="USERS",
                 action=f"Asked for {job.people_needed} people: {job.description}{bounty_txt}",

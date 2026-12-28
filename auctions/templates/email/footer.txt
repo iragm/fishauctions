@@ -1,5 +1,5 @@
-{% comment %}Plain-text twin of footer.html.{% endcomment %}
+{% comment %}Plain-text twin of footer.html. Never escaped: it is text, so a brand with an & prints as one.{% endcomment %}{% autoescape off %}
 --
 {{ site_name }}{% if mailing_address %}
 {{ mailing_address }}{% endif %}{% if unsubscribe_url %}
-Stop promotional emails: {{ unsubscribe_url }}{% endif %}
+Stop promotional emails: {{ unsubscribe_url }}{% endif %}{% endautoescape %}

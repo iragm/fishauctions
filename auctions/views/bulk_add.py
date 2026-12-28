@@ -206,7 +206,7 @@ class CSVContactImportMixin:
             csv_reader = csv.DictReader(TextIOWrapper(csv_file.file, encoding="utf-8-sig", newline=""))
             filename = getattr(csv_file, "name", None)
             return self.process_csv_data(csv_reader, filename=filename)
-        except (UnicodeDecodeError, ValueError) as e:
+        except (UnicodeDecodeError, ValueError, csv.Error) as e:
             messages.error(
                 self.request, f"Unable to read file. Make sure this is a valid UTF-8 CSV file. Error was: {e}"
             )

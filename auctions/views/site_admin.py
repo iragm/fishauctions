@@ -8,6 +8,7 @@ Charts and maps over the whole site rather than over one auction. ``AdminMobileA
 import logging
 from datetime import datetime, timedelta
 from pathlib import Path
+from urllib.parse import urlencode
 
 from chartjs.views.lines import BaseLineChartView
 from django.conf import settings
@@ -15,6 +16,7 @@ from django.contrib import messages
 from django.contrib.auth.models import User
 from django.contrib.sites.models import Site
 from django.core.exceptions import ImproperlyConfigured
+from django.core.paginator import Paginator
 from django.db.models import (
     Count,
     Q,
@@ -418,6 +420,9 @@ class AdminAuctionUsage(AdminOnlyViewMixin, TemplateView):
         return context
 
 
+USER_MAP_PAGE_SIZE = 2000
+
+
 class UserMap(TemplateView):
     template_name = "user_map.html"
 
@@ -442,21 +447,25 @@ class UserMap(TemplateView):
             User.objects.filter(userdata__isnull=False, is_active=True)
             .exclude(userdata__latitude=0, userdata__longitude=0)
             .select_related("userdata")
-            .annotate(lots_sold=Count("lot", distinct=True), lots_bought=Count("winner", distinct=True))
+            .order_by("-userdata__last_activity", "pk")
         )
         if view == "club" and filter1:
             # Users from a club
             qs = qs.filter(userdata__club__name=filter1)
         elif view == "buyers_and_sellers" and numeric_filter is not None:
-            # Users who sold and bought
+            # Users who sold and bought. Counted only here: two joins across every lot.
+            qs = qs.annotate(lots_sold=Count("lot", distinct=True), lots_bought=Count("winner", distinct=True))
             qs = qs.filter(lots_sold__gte=numeric_filter, lots_bought__gte=numeric_filter)
         elif view == "volume" and numeric_filter is not None:
             # users by top volume_percentile
             qs = qs.filter(userdata__volume_percentile__lte=numeric_filter)
         elif view == "recent" and numeric_filter is not None:
             qs = qs.filter(userdata__last_activity__gte=timezone.now() - timedelta(hours=numeric_filter))
-        context["users"] = qs
-        # context["pageviews"] = view_qs
+        # A page of markers at a time, most recently active first: every one is drawn in the browser.
+        page = Paginator(qs, USER_MAP_PAGE_SIZE).get_page(data.get("page"))
+        context["users"] = page.object_list
+        context["page_obj"] = page
+        context["page_query"] = urlencode({key: value for key, value in data.items() if key != "page"})
         return context
 
 

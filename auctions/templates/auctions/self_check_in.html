@@ -80,12 +80,13 @@
     $('#fullscreen-btn').on('click', function() {
       let elem = document.documentElement;
       if (!document.fullscreenElement && !document.webkitFullscreenElement) {
-        (elem.requestFullscreen ? elem.requestFullscreen() : elem.webkitRequestFullscreen())
+        // Promise.resolve: Safari's prefixed calls return nothing, and .catch on that threw.
+        Promise.resolve(elem.requestFullscreen ? elem.requestFullscreen() : elem.webkitRequestFullscreen())
           .catch(err => {
             console.error(`Error attempting to enable full-screen mode: ${err.message}`);
           });
       } else {
-        (document.exitFullscreen ? document.exitFullscreen() : document.webkitExitFullscreen())
+        Promise.resolve(document.exitFullscreen ? document.exitFullscreen() : document.webkitExitFullscreen())
           .catch(err => {
             console.error(`Error attempting to exit full-screen mode: ${err.message}`);
           });

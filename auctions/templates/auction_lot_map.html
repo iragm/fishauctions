@@ -67,8 +67,10 @@
   let lots = [];
   let unit = 1;          // world units per viewBox span, for sizing marks
   const dotByLot = {};
+  let shownLot = null;   // the lot whose popover is open, so the 10s poll doesn't close it
 
-  function escapeHtml(s){ const d=document.createElement('div'); d.textContent = s==null?'':s; return d.innerHTML; }
+  // Quotes too: the datalist puts lot names in a value="" attribute, and a name like 3" cut it short.
+  function escapeHtml(s){ const d=document.createElement('div'); d.textContent = s==null?'':s; return d.innerHTML.replace(/"/g, '&quot;'); }
 
   function render(data){
     lots = data.lots || [];
@@ -88,8 +90,8 @@
 
     content.innerHTML = '';
     Object.keys(dotByLot).forEach(k => delete dotByLot[k]);
-    hidePopover();
     const pts = data.positions || [];
+    if(!pts.some(p => p.lot === shownLot)){ hidePopover(); }
     if(!pts.length){ emptyMsg.style.display='block'; svg.style.display='none'; return; }
     emptyMsg.style.display='none'; svg.style.display='block';
 
@@ -156,6 +158,7 @@
     popover.style.left = Math.min(x, wrap.width-240) + 'px';
     popover.style.top = y + 'px';
     popover.style.display='block';
+    shownLot = p.lot;
     const locBtn = document.getElementById('ar-pop-locate');
     if(locBtn){ locBtn.addEventListener('click', ()=>{ hidePopover(); focusLot(p.lot); }); }
     const arBtn = document.getElementById('ar-pop-ar');
@@ -165,7 +168,7 @@
       });
     }
   }
-  function hidePopover(){ popover.style.display='none'; }
+  function hidePopover(){ popover.style.display='none'; shownLot = null; }
 
   // Pulse + scroll a lot's dot into the centre of the map. Shared by the locate search and the
   // per-lot "Locate" button in the popover.

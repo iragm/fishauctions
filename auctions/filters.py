@@ -32,6 +32,7 @@ from django.utils import timezone
 
 from auctions.helper_functions import cookie_coordinates
 
+from .auction_listing import listed_rows
 from .models import (
     Auction,
     AuctionHistory,
@@ -723,7 +724,7 @@ class LotFilter(django_filters.FilterSet):
         self.possibleAuctions = Auction.objects.exclude(is_deleted=True).order_by("title")
         if self.user.is_authenticated:
             self.possibleAuctions = self.possibleAuctions.filter(
-                Q(auctiontos__user=self.user) | specialAuctions
+                Q(pk__in=listed_rows(self.user).values("auction_id")) | specialAuctions
             ).distinct()
         else:
             self.possibleAuctions = self.possibleAuctions.filter(specialAuctions)
@@ -1588,9 +1589,14 @@ class ClubBapLotFilter(django_filters.FilterSet):
         fields = []
 
     def __init__(self, data=None, *args, **kwargs):
-        # Seed "pending" so the filterset is bound and actually filters.
+        # Seed "pending" so the filterset is bound and actually filters; a cleared box (``?query=``) too,
+        # which the CharFilter would otherwise skip, showing every lot. Exactly "": points_queue's "all"
+        # passes " " on purpose.
         if not data:
             data = {"query": "pending"}
+        elif "query" in data and data.get("query") == "":
+            data = data.copy()
+            data["query"] = "pending"
         super().__init__(data, *args, **kwargs)
         self.helper = FormHelper()
         self.helper.form_method = "get"
@@ -1923,9 +1929,10 @@ class ClubFilter(django_filters.FilterSet):
         return self.latitude is not None and self.longitude is not None
 
     def filter_by_interest(self, queryset, name, value):
-        if not value:
+        # A public ?interest=; anything but a number raised ValueError in the lookup, a 500.
+        if not value or not value.isdecimal():
             return queryset
-        return queryset.filter(interests__pk=value)
+        return queryset.filter(interests__pk=int(value))
 
     def filter_by_distance(self, queryset, name, value):
         """Clubs within `value` miles; those with no coordinates drop out (the map footer counts them)."""
@@ -2113,15 +2120,16 @@ class DocumentFilter(django_filters.FilterSet):
         return queryset.filter(topics__contains=[value]) if value in TOPIC_LABELS else queryset
 
     def filter_by_species(self, queryset, name, value):
-        return queryset.filter(species__pk=int(value)) if (value or "").isdigit() else queryset
+        # isdecimal, not isdigit: "²" is a digit and int() raises on it.
+        return queryset.filter(species__pk=int(value)) if (value or "").isdecimal() else queryset
 
     def filter_by_year(self, queryset, name, value):
-        return queryset.filter(year=int(value)) if (value or "").isdigit() else queryset
+        return queryset.filter(year=int(value)) if (value or "").isdecimal() else queryset
 
     def document_search(self, queryset, name, value):
         for word in (value or "").split()[:8]:
             match = Q(title__icontains=word) | Q(author__icontains=word) | Q(original_name__icontains=word)
-            if word.isdigit():
+            if word.isdecimal():
                 match |= Q(year=int(word))
             queryset = queryset.filter(match)
         return queryset

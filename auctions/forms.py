@@ -86,7 +86,6 @@ from .models import (
     Species,
     SpeciesCommonName,
     SquareSeller,
-    UserBan,
     UserData,
     UserLabelPrefs,
     VolunteerJob,
@@ -558,8 +557,29 @@ def clean_summernote(html, max_length=16383):
     if html is None:
         return ""
     if len(html) > max_length:
-        html = re.sub(r"(?!<br\s*/?>)<.*?>", "", html)[:max_length]
+        html = _truncate_html(html, max_length)
     return html
+
+
+def _truncate_html(html, max_length):
+    """Cut sanitised HTML to max_length, keeping its formatting: never inside a tag or an entity, and
+    re-sanitised so open tags are closed. Shrinks by the closing tags' length until it fits; if that
+    fails, the old fallback strips every tag but ``<br>``.
+    """
+    cut = max_length
+    for _ in range(5):
+        piece = html[:cut]
+        if piece.rfind("<") > piece.rfind(">"):
+            piece = piece[: piece.rfind("<")]
+        if piece.rfind("&") > piece.rfind(";"):
+            piece = piece[: piece.rfind("&")]
+        result = sanitize_summernote_html(piece) or ""
+        if len(result) <= max_length:
+            return result
+        cut = len(piece) - (len(result) - max_length)
+        if cut <= 0:
+            break
+    return re.sub(r"(?!<br\s*/?>)<.*?>", "", html)[:max_length]
 
 
 # The AuctionTOS fields quick-add edits; QuickAddTOS configures is_club_member, so it needs exactly
@@ -1224,7 +1244,7 @@ class AuctionTOSMergeTargetForm(forms.Form):
         target_pk = self.cleaned_data["target"]
         try:
             target = AuctionTOS.objects.get(pk=target_pk, auction=self.auction)
-        except AuctionTOS.DoesNotExist as exc:
+        except (AuctionTOS.DoesNotExist, ValueError) as exc:
             msg = "Select a user from this auction to keep"
             raise forms.ValidationError(msg) from exc
         if target == self.auctiontos:
@@ -1540,11 +1560,11 @@ class CreateEditAuctionTOS(forms.ModelForm):
                 },
             )
             problem_button_html = f"<a href={problems_url} class='btn text-dark bg-warning d-none d-md-inline'><i class='bi bi-exclamation-circle'></i> Problems</a>"
-            post_url = f"/api/auctiontos/{self.auctiontos.pk}/"
+            post_url = reverse("auctiontosadmin", kwargs={"pk": self.auctiontos.pk})
             delete_url = reverse("auctiontosdelete", kwargs={"pk": self.auctiontos.pk})
             delete_button_html = f"<a href={delete_url} class='btn btn-danger d-none d-md-inline'><i class='bi bi-person-fill-x'></i> Delete</a>"
         else:
-            post_url = f"/api/auctiontos/{self.auction.slug}/"
+            post_url = reverse("auctiontos_create", kwargs={"slug": self.auction.slug})
         self.helper = FormHelper()
         self.helper.form_method = "post"
         self.helper.form_class = "form"
@@ -2969,7 +2989,15 @@ class AuctionEditForm(forms.ModelForm):
         """Recreate AuctionTOS rows from club members. ``bidding_allowed_override=False`` disables bidding
         (check-in mode); None uses each member's setting.
         """
-        AuctionTOS.objects.filter(auction=auction).delete()
+        old_rows = AuctionTOS.objects.filter(auction=auction)
+        # Who joined stays joined: that's what keeps an unpromoted auction in their lists (auction_listing).
+        joined_users = {
+            user_id: (confirm, second_confirm)
+            for user_id, confirm, second_confirm in old_rows.filter(user__isnull=False)
+            .exclude(manually_added=True)
+            .values_list("user_id", "confirm_email_sent", "second_confirm_email_sent")
+        }
+        old_rows.delete()
         default_location = PickupLocation.objects.filter(auction=auction).order_by("-is_default", "pk").first()
         if default_location and auction.club_id:
             club_members = ClubMember.objects.filter(club_id=auction.club_id, is_deleted=False).order_by(
@@ -2992,7 +3020,10 @@ class AuctionEditForm(forms.ModelForm):
                     email=club_member.email or "",
                     phone_number=club_member.phone_number or "",
                     address=club_member.address or "",
-                    manually_added=True,
+                    manually_added=club_member.user_id not in joined_users,
+                    # A joined row's emails aren't sent twice.
+                    confirm_email_sent=joined_users.get(club_member.user_id, (False, False))[0],
+                    second_confirm_email_sent=joined_users.get(club_member.user_id, (False, False))[1],
                     # At the first location: someone in an auction with several picks theirs on joining.
                     pickup_location_confirmed=not auction.multi_location,
                 )
@@ -3319,6 +3350,15 @@ class CreateLotForm(forms.ModelForm):
         if self.auction:
             if self.fields["auction"].queryset.filter(pk=self.auction.pk).exists():
                 self.fields["auction"].queryset = Auction.objects.exclude(is_deleted=True).filter(pk=self.auction.pk)
+        elif not self.is_bound:
+            # The dropdown offers only listed auctions (auction_listing); what a POST may name stays the
+            # whole set, so a lot from an unpromoted auction's own page still saves.
+            from .auction_listing import listed_q
+
+            offered = listed_q(self.user) | Q(promote_this_auction=True)
+            if self.instance.auction_id:
+                offered |= Q(pk=self.instance.auction_id)
+            self.fields["auction"].queryset = self.fields["auction"].queryset.filter(offered)
         if self.instance.pk:
             # Existing lot; run_duration is recalculated on validation.
             self.fields["run_duration"].initial = 21
@@ -3372,7 +3412,7 @@ class CreateLotForm(forms.ModelForm):
                     lastUserAuction = self.user.userdata.last_auction_used
                     if lastUserAuction and lastUserAuction.lot_submission_end_date > timezone.now():
                         self.fields["auction"].initial = lastUserAuction
-                except (AttributeError, Auction.DoesNotExist):
+                except (AttributeError, TypeError, Auction.DoesNotExist):
                     pass
         selected_auction = self.instance.auction or self.auction
         part_of_auction_selected = str(self.data.get("part_of_auction", "")).lower() in {"true", "1", "on"}
@@ -3649,11 +3689,9 @@ class CreateLotForm(forms.ModelForm):
                     )
                 elif auctiontos.needs_pickup_location:
                     self.add_error("auction", "Pick your pickup location on the auction's page before you sell")
-            try:
-                UserBan.objects.get(banned_user=self.user.pk, user=auction.created_by.pk)
+            # Any admin's ban, as LotValidation checks; created_by is None once the creator's account is gone.
+            if auction.user_banned_by_admins(self.user):
                 self.add_error("auction", "You've been banned from selling lots in this auction")
-            except UserBan.DoesNotExist:
-                pass
             # Here, so the seller sees it on the field rather than after the lot is saved.
             if auction.buy_now == "required" and not cleaned_data.get("buy_now_price"):
                 self.add_error("buy_now_price", "Buy now price is required in this auction")
@@ -4558,6 +4596,10 @@ class ClubMemberSelfServiceForm(forms.ModelForm):
         fields = ["name", "phone_number", "address"]
 
 
+#: Where a Facebook event's own address can be.
+FACEBOOK_HOSTS = frozenset({"facebook.com", "www.facebook.com", "m.facebook.com", "web.facebook.com"})
+
+
 class ClubEventForm(forms.ModelForm):
     """Add or edit a club calendar event. Only title and start are required.
 
@@ -4567,7 +4609,7 @@ class ClubEventForm(forms.ModelForm):
 
     class Meta:
         model = ClubEvent
-        fields = ["title", "date_start", "date_end", "location", "description", "cancelled"]
+        fields = ["title", "date_start", "date_end", "location", "description", "facebook_event_url", "cancelled"]
         widgets = {
             "date_start": DateTimePickerInput(),
             "date_end": DateTimePickerInput(),
@@ -4578,7 +4620,14 @@ class ClubEventForm(forms.ModelForm):
             "title": "For example: Monthly meeting, or Spring swap meet.",
             "date_end": "Optional. Left blank, the event is assumed to run two hours.",
             "description": "Optional. Shown on your club page, in Google Calendar, and in Discord.",
+            "facebook_event_url": "Optional. For example: https://www.facebook.com/events/123456789/",
         }
+
+    picture = forms.ImageField(
+        required=False,
+        help_text="Optional. A flyer or photo, shown on the event's page and its Discord event.",
+    )
+    remove_picture = forms.BooleanField(required=False, label="Remove the picture")
 
     def __init__(self, *args, **kwargs):
         user_timezone = kwargs.pop("user_timezone", None)
@@ -4610,12 +4659,18 @@ class ClubEventForm(forms.ModelForm):
                 ),
                 "location",
                 "description",
+                "picture",
+                "facebook_event_url",
             ]
             if is_edit:
                 # Cancelling only makes sense for an existing event.
                 layout_fields.append("cancelled")
             else:
                 del self.fields["cancelled"]
+        if is_edit and self.instance.image:
+            layout_fields.insert(layout_fields.index("picture") + 1, "remove_picture")
+        else:
+            del self.fields["remove_picture"]
         self.helper.layout = Layout(*layout_fields)
         self.helper.add_input(Submit("submit", "Save event", css_class="btn-primary"))
 
@@ -4632,7 +4687,45 @@ class ClubEventForm(forms.ModelForm):
         desc_field.help_text = (
             f'Information about the speaker and other details about the event. Replaces "{self.generated_description}".'
         )
-        return ["title", "description"]
+        return ["title", "description", "picture", "facebook_event_url"]
+
+    def clean_facebook_event_url(self):
+        from urllib.parse import urlsplit
+
+        url = (self.cleaned_data.get("facebook_event_url") or "").strip()
+        if not url:
+            return ""
+        parts = urlsplit(url)
+        host = (parts.hostname or "").lower()
+        path = parts.path or ""
+        # An event's own address only: l.facebook.com and the like send people anywhere.
+        on_facebook = (host in FACEBOOK_HOSTS and path.startswith(("/events/", "/share/"))) or (
+            host == "fb.me" and path.startswith("/e/")
+        )
+        if parts.scheme not in ("http", "https") or not on_facebook or parts.username or parts.password or parts.port:
+            message = "That isn't a Facebook address."
+            raise forms.ValidationError(message)
+        return parts._replace(scheme="https").geturl()
+
+    def clean_picture(self):
+        from auctions import club_events
+
+        picture = self.cleaned_data.get("picture")
+        if picture and picture.size > club_events.MAX_IMAGE_UPLOAD:
+            message = "That picture is too big. Try one under 15 MB."
+            raise forms.ValidationError(message)
+        return picture
+
+    def save_picture(self, event) -> str:
+        """Put the uploaded picture on the saved event, or take it off; a problem to show, or blank."""
+        from auctions import club_events
+
+        picture = self.cleaned_data.get("picture")
+        if picture:
+            return club_events.set_image(event, picture.read())
+        if self.cleaned_data.get("remove_picture") and event.image:
+            return club_events.set_image(event, None)
+        return ""
 
     def clean(self):
         cleaned_data = super().clean()
@@ -6290,7 +6383,7 @@ class ClubMemberMergeTargetForm(forms.Form):
         target_pk = self.cleaned_data["target"]
         try:
             target = ClubMember.objects.get(pk=target_pk, club=self.club)
-        except ClubMember.DoesNotExist as exc:
+        except (ClubMember.DoesNotExist, ValueError) as exc:
             msg = "Select a member from this club"
             raise forms.ValidationError(msg) from exc
         if target == self.source:

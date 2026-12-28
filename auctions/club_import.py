@@ -217,6 +217,18 @@ def read_csv(handle, *, source: str = "") -> tuple[list[ImportedClub], list[str]
     return rows, complaints
 
 
+#: The columns :func:`find_existing` and ``Club.is_listed`` read. Loading every club with every column
+#: (tokens, settings, descriptions) to compare names cost far more than the comparison.
+MATCH_FIELDS = ("pk", "name", "homepage", "abbreviation", "active", "outreach_stage")
+
+
+def match_candidates():
+    """Every club, with only the columns a duplicate check reads."""
+    from .models import Club
+
+    return Club.objects.only(*MATCH_FIELDS)
+
+
 def find_existing(found: ImportedClub, clubs):
     """The club already on this site that ``found`` is, or ``None``.
 
@@ -245,7 +257,10 @@ def ingest(found_clubs, *, source: str, update_existing: bool = True) -> IngestR
     from .models import Club
 
     report = IngestReport()
-    clubs = list(Club.objects.all())
+    # Plus what an update fills in, so filling a blank doesn't load each one again.
+    clubs = list(
+        Club.objects.only(*MATCH_FIELDS, "number", "facebook_page", "location", "contact_email", "contact_method")
+    )
     for found in found_clubs:
         existing = find_existing(found, clubs)
         if existing is None:

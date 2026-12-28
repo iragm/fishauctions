@@ -30,7 +30,7 @@ admin hunting for a date field that was never going to be here.{% endcomment %}
 </div>
 
 <div class="d-flex flex-wrap justify-content-between align-items-center gap-2">
-  <a href="{% url 'club_detail' club.slug %}" class="btn btn-secondary">
+  <a href="{% url 'club_detail' club.slug %}?tab=auctions" class="btn btn-secondary">
     <i class="bi bi-arrow-left"></i> Back to {{ club.name }}
   </a>
   {% if is_edit and event.is_editable %}

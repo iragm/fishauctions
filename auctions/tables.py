@@ -150,7 +150,7 @@ class AuctionTOSHTMxTable(tables.Table):
             else static_html("<i class='bi bi-person-fill-gear me-1'></i>")
         )
         result = format_html(
-            "<a href='' hx-noget hx-get='/api/auctiontos/{}' hx-target='#modals-here' hx-trigger='click'>{}{}</a>",
+            "<a href='' hx-noget hx-get='/api/auctiontos/{}/' hx-target='#modals-here' hx-trigger='click'>{}{}</a>",
             record.pk,
             icon,
             value,
@@ -295,7 +295,7 @@ class LotHTMxTable(tables.Table):
     def render_lot_name(self, value, record):
         # Lot names and people's names are public input: every one goes through format_html.
         result = format_html(
-            "<a href='' hx-noget hx-get='/api/lot/{}' hx-target='#modals-here' hx-trigger='click'>"
+            "<a href='' hx-noget hx-get='/api/lot/{}/' hx-target='#modals-here' hx-trigger='click'>"
             "<i class='bi bi-calendar-fill me-1'></i>{}</a>"
             '<button type="button" class="btn btn-sm btn-primary dropdown-toggle dropdown-toggle-split"'
             ' data-bs-toggle="dropdown" aria-haspopup="true" aria-expanded="false"></button>'
@@ -373,11 +373,15 @@ class LotHTMxTable(tables.Table):
     def __init__(self, *args, **kwargs):
         self.auction = kwargs.pop("auction")
         if self.auction and self.auction.use_seller_dash_lot_numbering:
-            self.base_columns["lot_number"] = tables.Column(
-                accessor="lot_number_display",
-                verbose_name="Lot number",
-                orderable=False,
-            )
+            # extra_columns, not self.base_columns[...] =: base_columns is the class's own dict, so that
+            # assignment swapped the column for every later table in the process, every auction's.
+            kwargs["extra_columns"] = [
+                *(kwargs.get("extra_columns") or []),
+                (
+                    "lot_number",
+                    tables.Column(accessor="lot_number_display", verbose_name="Lot number", orderable=False),
+                ),
+            ]
         super().__init__(*args, **kwargs)
 
 
@@ -520,7 +524,7 @@ class LotHTMxTableForUsers(tables.Table):
             return mark_safe('<span class="badge bg-danger">Removed</span>')
         if record.deactivated:
             return mark_safe('<span class="badge bg-secondary">Deactivated</span>')
-        if record.winner or record.auctiontos_winner:
+        if record.winner_id or record.auctiontos_winner_id:  # ids, not two fetches a row
             return mark_safe('<span class="badge bg-success text-dark">Sold</span>')
         if record.high_bidder:
             return mark_safe('<span class="badge bg-info text-dark">Bids</span>')

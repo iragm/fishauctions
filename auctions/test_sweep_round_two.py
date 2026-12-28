@@ -9,12 +9,9 @@ auction permissions and money formatting.
 import datetime
 import uuid
 from decimal import Decimal
-from unittest.mock import patch
 
-from allauth.account.models import EmailAddress
 from django.conf import settings
 from django.contrib.auth.models import User
-from django.core.cache import cache
 from django.test import RequestFactory, TestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
@@ -23,7 +20,6 @@ from rest_framework_simplejwt.tokens import RefreshToken
 from auctions import palette_actions
 from auctions.mobile.services.devices import DeviceService
 from auctions.mobile.services.payments import PaymentService
-from auctions.mobile.views import MobileGoogleAuthView
 from auctions.models import (
     AppleDeviceRegistration,
     Auction,
@@ -39,7 +35,6 @@ from auctions.models import (
     PickupLocation,
     SquareSeller,
 )
-from auctions.test_support import isolated_cache
 from auctions.tests import StandardTestCase
 
 FAKE_WALLET_SETTINGS = {
@@ -332,45 +327,6 @@ class ClubDetailBadInputTests(TestCase):
         self.assertEqual(response.status_code, 302)
         self.club.refresh_from_db()
         self.assertIsNone(self.club.current_auction)
-
-
-@isolated_cache("sweep-round-two-google")
-@override_settings(GOOGLE_OAUTH_CLIENT_ID="test-client.apps.googleusercontent.com")
-class GoogleSignInOntoExistingAccountTests(TestCase):
-    EMAIL = "owner@example.com"
-
-    def setUp(self):
-        cache.clear()
-        self.squatter = User.objects.create_user(username="squatter", password="secret-pw", email=self.EMAIL)
-
-    def _sign_in(self):
-        with patch(
-            "google.oauth2.id_token.verify_oauth2_token",
-            return_value={"sub": "google-sub-1", "email": self.EMAIL, "email_verified": True},
-        ):
-            return self.client.post(
-                reverse("mobile-auth-google"), {"id_token": "stub"}, content_type="application/json"
-            )
-
-    def test_an_unverified_address_loses_its_password(self):
-        EmailAddress.objects.create(user=self.squatter, email=self.EMAIL, verified=False, primary=True)
-        response = self._sign_in()
-        self.assertEqual(response.status_code, 200, response.content)
-        self.squatter.refresh_from_db()
-        self.assertFalse(self.squatter.has_usable_password())
-
-    def test_a_verified_account_keeps_its_password(self):
-        EmailAddress.objects.create(user=self.squatter, email=self.EMAIL, verified=True, primary=True)
-        user = MobileGoogleAuthView._get_or_create_user(self.EMAIL, "google-sub-2")
-        self.assertEqual(user, self.squatter)
-        self.squatter.refresh_from_db()
-        self.assertTrue(self.squatter.check_password("secret-pw"))
-
-    def test_an_inactive_account_gets_nothing(self):
-        User.objects.filter(pk=self.squatter.pk).update(is_active=False)
-        self.assertIsNone(MobileGoogleAuthView._get_or_create_user(self.EMAIL, "google-sub-3"))
-        self.squatter.refresh_from_db()
-        self.assertTrue(self.squatter.check_password("secret-pw"))
 
 
 class TapToPayClubOfficerTests(StandardTestCase):

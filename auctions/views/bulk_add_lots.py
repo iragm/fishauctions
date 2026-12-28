@@ -43,6 +43,7 @@ from auctions.models import (
 from auctions.services import (
     LOT_ADD_BLOCK_BULK_DISABLED,
     LOT_ADD_BLOCK_NO_TOS,
+    LOT_ADD_BLOCK_SELLING_NOT_ALLOWED,
     apply_club_member_to_tos,
     ensure_club_member,
     existing_tos_for_club_member,
@@ -60,6 +61,19 @@ from .base import AuctionViewMixin
 from .bulk_add import CSVContactImportMixin
 
 logger = logging.getLogger(__name__)
+
+#: What a seller the auction's admins banned is told; the single-lot form (``LotValidation``) says the same.
+BANNED_SELLER = "You've been banned from selling lots in this auction"
+
+
+def _bulk_lot_add_block(auction, tos, is_admin, user):
+    """``lot_add_block``, plus the admins' ban the single-lot form refuses: a banned seller's lots are
+    removed, and without this they could add them again here.
+    """
+    block = lot_add_block(auction, tos, is_admin)
+    if not block and not is_admin and auction.user_banned_by_admins(user):
+        return LOT_ADD_BLOCK_SELLING_NOT_ALLOWED, BANNED_SELLER
+    return block
 
 
 class BulkAddLots(LoginRequiredMixin, AuctionViewMixin, TemplateView):
@@ -184,7 +198,7 @@ class BulkAddLots(LoginRequiredMixin, AuctionViewMixin, TemplateView):
         if not self.tos:
             # Without permission to edit the auction, you can only add lots for yourself.
             self.tos = AuctionTOS.objects.filter(auction=self.auction, user=request.user).first()
-        block = lot_add_block(self.auction, self.tos, self.is_admin)
+        block = _bulk_lot_add_block(self.auction, self.tos, self.is_admin, request.user)
         if block:
             code, message = block
             blockers.refusing_because(request, code, message, self.auction.title, str(self.auction))
@@ -300,7 +314,7 @@ class BulkAddLotsAuto(LoginRequiredMixin, AuctionViewMixin, TemplateView):
         if not self.tos:
             # Without permission to edit the auction, you can only add lots for yourself.
             self.tos = AuctionTOS.objects.filter(auction=self.auction, user=request.user).first()
-        block = lot_add_block(self.auction, self.tos, self.is_admin)
+        block = _bulk_lot_add_block(self.auction, self.tos, self.is_admin, request.user)
         if block:
             code, message = block
             blockers.refusing_because(request, code, message, self.auction.title, str(self.auction))
@@ -637,6 +651,9 @@ class SaveLotAjax(APIView, AuctionViewMixin):
 
         if not self.tos.can_sell and not self.is_admin:
             return JsonResponse({"success": False, "error": "You don't have permission to add lots"})
+
+        if not self.is_admin and self.auction.user_banned_by_admins(request.user):
+            return JsonResponse({"success": False, "error": BANNED_SELLER})
 
         if not self.is_admin and not self.auction.can_submit_lots:
             return JsonResponse({"success": False, "error": "Lot submission has ended"})

@@ -91,7 +91,7 @@ class AuctionLabelConfig(LoginRequiredMixin, AuctionViewMixin, FormView):
         return context
 
 
-class AuctionBulkPrinting(AuctionViewMixin, FormView):
+class AuctionBulkPrinting(LoginRequiredMixin, AuctionViewMixin, FormView):
     model = Auction
     template_name = "auction_printing.html"
     form_class = MultiAuctionTOSPrintLabelForm
@@ -182,7 +182,8 @@ class AuctionBulkPrintingPDF(LotLabelView):
                 # labels_qs, not lots_qs: an online lot has no label until it sells.
                 self.queryset = self.auction.labels_qs
             self.queryset = self.queryset.filter(auctiontos_seller__pk__in=self.selected_tos)
-        if not self.get_queryset():
+        # exists(): the PDF view fetches the rows itself; this only asks whether there are any.
+        if not self.get_queryset().exists():
             if not self.selected_tos:
                 messages.error(request, "No users selected")
             else:
@@ -257,15 +258,17 @@ def _lots_with_people(lots):
     )
 
 
-class PickupLocationsIncoming(View, AuctionViewMixin):
+class PickupLocationsIncoming(LoginRequiredMixin, View, AuctionViewMixin):
     """All lots destined for this location"""
 
     def dispatch(self, request, *args, **kwargs):
         self.location = PickupLocation.objects.filter(pk=kwargs.pop("pk")).first()
-        if self.location:
-            self.auction = self.location.auction
-            self.require_auction_admin()
-            return super().dispatch(request, *args, **kwargs)
+        # A missing location (or one with no auction) used to fall through and return None: a 500.
+        if not self.location or not self.location.auction_id:
+            raise Http404
+        self.auction = self.location.auction
+        self.require_auction_admin()
+        return super().dispatch(request, *args, **kwargs)
 
     def get(self, request):
         # Each row prints the winner, the seller and where the lot is coming from.
@@ -297,15 +300,17 @@ class PickupLocationsIncoming(View, AuctionViewMixin):
         return response
 
 
-class PickupLocationsOutgoing(View, AuctionViewMixin):
+class PickupLocationsOutgoing(LoginRequiredMixin, View, AuctionViewMixin):
     """CSV of all lots coming from this location"""
 
     def dispatch(self, request, *args, **kwargs):
         self.location = PickupLocation.objects.filter(pk=kwargs.pop("pk")).first()
-        if self.location:
-            self.auction = self.location.auction
-            self.require_auction_admin()
-            return super().dispatch(request, *args, **kwargs)
+        # A missing location (or one with no auction) used to fall through and return None: a 500.
+        if not self.location or not self.location.auction_id:
+            raise Http404
+        self.auction = self.location.auction
+        self.require_auction_admin()
+        return super().dispatch(request, *args, **kwargs)
 
     def get(self, request):
         # each row prints the winner, the seller and where the lot is going
@@ -345,7 +350,8 @@ class AddToCalendarView(LoginRequiredMixin, View):
         # Validate location exists
         if not str(self.location_pk or "").isdigit():
             raise Http404
-        self.location = get_object_or_404(PickupLocation, pk=self.location_pk)
+        # A location can have no auction (the model allows it); every redirect below needs one.
+        self.location = get_object_or_404(PickupLocation, pk=self.location_pk, auction__isnull=False)
         self.auction = self.location.auction
 
         if self.second and not self.location.second_pickup_time:
@@ -415,7 +421,7 @@ class AddToCalendarView(LoginRequiredMixin, View):
         title, details, start, end, loc = self._build_event()
 
         if self.calendar_type == "native":
-            # Consumed by the app's addToCalendar bridge (see location_fragment_short.html).
+            # Consumed by the app's addToCalendar bridge (see auction_calendar_button.html).
             return JsonResponse(
                 {
                     "title": title,
@@ -596,9 +602,10 @@ class ChatSubscriptions(LoginRequiredMixin, TemplateView):
 
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
+        # Each row prints the lot's number and link, which read the lot and its auction.
         context["subscriptions"] = self.request.user.userdata.subscriptions_with_new_message_annotation.order_by(
             "-new_message_count", "-lot__date_posted"
-        )
+        ).select_related("lot__auction")
         context["data"] = self.request.user.userdata
         return context
 
@@ -610,8 +617,9 @@ class AddTosMemo(APIView, AuctionViewMixin):
     permission_classes = [IsAuthenticated]
 
     def dispatch(self, request, *args, **kwargs):
-        pk = kwargs.pop("pk")
-        self.auctiontos = AuctionTOS.objects.filter(pk=pk).first()
+        pk = str(kwargs.pop("pk"))
+        # The route is <str:pk>: filter(pk="some-slug") raised ValueError, a 500.
+        self.auctiontos = AuctionTOS.objects.filter(pk=pk).first() if pk.isdigit() else None
         if not self.auctiontos:
             raise Http404
         self.auction = self.auctiontos.auction

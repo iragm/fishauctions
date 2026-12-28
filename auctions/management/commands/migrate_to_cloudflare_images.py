@@ -7,8 +7,10 @@ migration, and a Redis lock lets the next run resume where the last left off. Ru
 to create the variants on Cloudflare.
 """
 
+import requests
 from django.core.cache import cache
 from django.core.management.base import BaseCommand, CommandError
+from django.db import DatabaseError, transaction
 from easy_thumbnails.files import get_thumbnailer
 
 from auctions import cloudflare_images
@@ -80,6 +82,11 @@ class Command(BaseCommand):
                 image_id = cloudflare_images.upload(
                     field_file, metadata={"model": type(instance).__name__, "pk": instance.pk}
                 )
+            except requests.RequestException as e:
+                # Before OSError, which it subclasses: an outage or timeout is not this file's fault, and
+                # read as one the run made a doomed request for every remaining image.
+                msg = f"Uploading {label} ({field_file.name}) failed: {e}"
+                raise CommandError(msg) from e
             except OSError as e:
                 # local file is missing or unreadable; leave it and move on to the next one
                 self.stderr.write(f"Skipping {label}: cannot read {field_file.name}: {e}")
@@ -97,7 +104,18 @@ class Command(BaseCommand):
                 msg = f"Uploading {label} ({field_file.name}) failed: {e}"
                 raise CommandError(msg) from e
             instance.cloudflare_image_id = image_id
-            instance.save(update_fields=["cloudflare_image_id"])
+            try:
+                # A savepoint, so the failed save doesn't break an outer transaction.
+                with transaction.atomic():
+                    instance.save(update_fields=["cloudflare_image_id"])
+            except DatabaseError:
+                # Deleted while it uploaded (update_fields matched no row): don't leave the copy on Cloudflare.
+                self.stderr.write(f"Skipping {label}: removed while uploading")
+                try:
+                    cloudflare_images.delete(image_id)
+                except (requests.RequestException, cloudflare_images.CloudflareImagesError) as e:
+                    self.stderr.write(f"Could not delete orphaned Cloudflare image {image_id}: {e}")
+                continue
             if options["delete_thumbnails"]:
                 get_thumbnailer(field_file).delete_thumbnails()
             self.stdout.write(self.style.SUCCESS(f"Migrated {label} ({field_file.name}) to {image_id}"))

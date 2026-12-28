@@ -34,8 +34,7 @@
                 data : data,
                 success : function(result) {
                     var availableTags = [];
-                    availableTags.push(result);
-                    for (item in result) {
+                    for (var item in result) {
                         availableTags.push({
                             id: result[item].id,
                             value: result[item].name + " (" + result[item].abbreviation + ")",

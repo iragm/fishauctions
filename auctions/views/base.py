@@ -7,6 +7,8 @@ here because payments, webhooks, invoices and member pages all use them.
 """
 
 import collections
+import contextlib
+import contextvars
 import json
 import logging
 from datetime import date as date_type
@@ -15,6 +17,7 @@ from decimal import Decimal
 
 from django.conf import settings
 from django.contrib import messages
+from django.contrib.auth.mixins import LoginRequiredMixin
 from django.core.exceptions import ImproperlyConfigured, PermissionDenied
 from django.db import transaction
 from django.db.models import (
@@ -112,14 +115,40 @@ class HTMxTableView(SingleTableMixin, FilterView):
         return context
 
 
+def _sign_in_first(dispatch):
+    """Wrap a view's dispatch so a signed-out visitor goes to sign in before any permission check runs."""
+
+    def wrapped(self, request, *args, **kwargs):
+        if not request.user.is_authenticated:
+            return self.handle_no_permission()
+        return dispatch(self, request, *args, **kwargs)
+
+    wrapped.signs_in_first = True
+    wrapped.__name__ = dispatch.__name__
+    wrapped.__doc__ = dispatch.__doc__
+    wrapped.__wrapped__ = dispatch
+    return wrapped
+
+
 class AuctionViewMixin:
-    """Sets self.auction from the URL slug and checks the user's permission."""
+    """Sets self.auction from the URL slug and checks the user's permission.
+
+    A view that is also a ``LoginRequiredMixin`` sends a signed-out visitor to sign in first. Many of these
+    views check permission in their own ``dispatch()`` before ``super().dispatch()`` reaches the login check,
+    or list this mixin ahead of ``LoginRequiredMixin``; either way a signed-out admin following a link used to
+    get a bare 403. ``__init_subclass__`` wraps whichever ``dispatch`` the class ends up with.
+    """
 
     # True for views shared by admins and others, which then branch on is_auction_admin.
     allow_non_admins = False
 
     # set automatically in dispatch, unless you manually set it
     auction = None
+
+    def __init_subclass__(cls, **kwargs):
+        super().__init_subclass__(**kwargs)
+        if issubclass(cls, LoginRequiredMixin) and not getattr(cls.dispatch, "signs_in_first", False):
+            cls.dispatch = _sign_in_first(cls.dispatch)
 
     def get_auction(self, slug):
         if not self.auction and slug:
@@ -212,13 +241,59 @@ def club_from_url(slug):
     )
 
 
+#: ``{(user pk, club pk): [ClubMember, ...]}`` while :func:`remembering_club_members` is open, else None.
+_club_member_memo = contextvars.ContextVar("club_member_memo", default=None)
+
+
+@contextlib.contextmanager
+def remembering_club_members():
+    """Look each (user, club) member row up once inside the block, not once per permission check.
+
+    For read-only requests only (a club site's public GET runs the same lookup six to ten times): a
+    row written inside the block is not seen by a later check in it.
+    """
+    token = _club_member_memo.set({})
+    try:
+        yield
+    finally:
+        _club_member_memo.reset(token)
+
+
+def club_member_rows(user, club):
+    """The user's active ``ClubMember`` rows in ``club`` (normally one), in the model's order."""
+    if not getattr(user, "is_authenticated", False) or club is None:
+        return []
+    memo = _club_member_memo.get()
+    key = (user.pk, club.pk)
+    if memo is not None and key in memo:
+        return memo[key]
+    rows = list(
+        ClubMember.objects.filter(club=club, user=user, is_deleted=False).select_related(
+            "club", "membership_carried_by__club"
+        )
+    )
+    if memo is not None:
+        memo[key] = rows
+    return rows
+
+
+def club_member_for(user, club):
+    """The user's active ``ClubMember`` row in ``club``, or None (the first, as ``.first()`` would pick)."""
+    if _club_member_memo.get() is None:
+        if not getattr(user, "is_authenticated", False) or club is None:
+            return None
+        return ClubMember.objects.filter(club=club, user=user, is_deleted=False).first()
+    rows = club_member_rows(user, club)
+    return rows[0] if rows else None
+
+
 def check_club_permission(user, club, permission_name):
     """Whether the user is a superuser or has the named club permission (permission_admin is a wildcard)."""
     if not user.is_authenticated:
         return False
     if user.is_superuser:
         return True
-    member = ClubMember.objects.filter(club=club, user=user, is_deleted=False).first()
+    member = club_member_for(user, club)
     if not member:
         return False
     if member.permission_admin:
@@ -952,8 +1027,10 @@ def _club_points_chart_data(club, member):
 
     months = _last_n_month_starts(60)
     start_month = months[0]
+    # Skip awards on deleted or banned lots, as the top-10 chart and the leaderboard do.
+    awards = BapAward.objects.filter(club_member=member).exclude(lot__is_deleted=True).exclude(lot__banned=True)
     monthly_awards = (
-        BapAward.objects.filter(club_member=member, date__gte=start_month)
+        awards.filter(date__gte=start_month)
         .annotate(month=TruncMonth("date"))
         .values("month")
         .annotate(
@@ -971,7 +1048,7 @@ def _club_points_chart_data(club, member):
         }
         for item in monthly_awards
     }
-    initial_totals = BapAward.objects.filter(club_member=member, date__lt=start_month).aggregate(
+    initial_totals = awards.filter(date__lt=start_month).aggregate(
         bap_total=Sum("points"),
         hap_total=Sum("hap_points"),
         culture_total=Sum("cap_points"),
@@ -1154,18 +1231,6 @@ class AuctionAdminAnywhereViewMixin:
             messages.error(request, self.permission_denied_message)
             return redirect(self.redirect_url)
         return super().dispatch(request, *args, **kwargs)
-
-
-class AuctionStatsPermissionsMixin:
-    """For graph classes: ``is_auction_admin`` without raising, so dispatch can redirect a non-admin.
-
-    Charts are admin-only, like the stats page they draw on.
-    """
-
-    @property
-    def is_auction_admin(self):
-        """Whether request.user created or administers the auction."""
-        return bool(self.auction.permission_check(self.request.user))
 
 
 def _cookie_location(request):

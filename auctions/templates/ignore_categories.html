@@ -17,7 +17,7 @@ $(document).ready(function() {
     $('#category-selection').on('select2:unselect', function (e) {
         // delete
         var data = e.params.data;
-        $.ajax({type: 'POST', url: "/api/userignorecategory/delete/" + data.id, headers: {'X-CSRFToken': '{{ csrf_token }}'}});
+        $.ajax({type: 'POST', url: "/api/userignorecategory/delete/" + data.id + "/", headers: {'X-CSRFToken': '{{ csrf_token }}'}});
     });
     // Fetch the preselected item, and add to the control
     var categorySelection = $('#category-selection');
@@ -39,7 +39,7 @@ $(document).ready(function() {
         $('#category-selection').on('select2:select', function (e) {
             // create
             var data = e.params.data;
-            $.ajax({type: 'POST', url: "/api/userignorecategory/create/" + data.id, headers: {'X-CSRFToken': '{{ csrf_token }}'}});
+            $.ajax({type: 'POST', url: "/api/userignorecategory/create/" + data.id + "/", headers: {'X-CSRFToken': '{{ csrf_token }}'}});
         });
     });
 });
@@ -50,7 +50,7 @@ $(document).ready(function() {
 <div class="mt-3">
   <div class="help-note">
     <i class="bi bi-lightbulb-fill"></i>
-    <div>Hide the categories you're not interested in and their lots stop showing up in most views &mdash; if you don't have a saltwater tank, hide corals, or if you can't read, you might want to hide Books and Magazines.  Changes save as you make them.</div>
+    <div>Hide the categories you're not interested in and their lots stop showing up in most views; changes save as you make them.</div>
   </div>
   <label class="form-label" for="category-selection">Categories to hide</label>
   <select id="category-selection" class="category-selection" name="categories" multiple="multiple"></select>

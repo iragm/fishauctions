@@ -19,6 +19,7 @@ from django.db.models import F, Q
 from django.urls import reverse
 from django.utils import timezone
 
+from .auction_listing import listed_q
 from .auction_survey import survey_url, wants_answer
 from .models import (
     Auction,
@@ -170,6 +171,15 @@ def _joined_auctions(user):
     if not user.is_authenticated:
         return qs.none()
     return qs.filter(_auction_membership_filter(user)).distinct()
+
+
+def _listed(auctions, user):
+    """Narrow ``auctions`` to the ones that belong in the user's lists (``auction_listing``): in a
+    club-managed auction, a roster row alone counts only once it's promoted. Resolving an auction the
+    user names never goes through this."""
+    if user.is_superuser or not user.is_authenticated:
+        return auctions
+    return auctions.filter(listed_q(user) | Q(promote_this_auction=True) | Q(manage_users_through_club=""))
 
 
 def _own_auctions(user):
@@ -987,9 +997,31 @@ def _member_search_items(user, q):
     return items
 
 
+def _people_auction_ids(user):
+    """Auctions whose people list this user may open: what ``Auction.permission_check`` allows, so the
+    creator, an admin bidder, or someone who runs the auction's club. Narrower than
+    :func:`_admin_auction_ids`, which also counts clubs where they may only view the member list.
+    """
+    if not getattr(user, "is_authenticated", False):
+        return set()
+    ids = set(
+        Auction.objects.filter(
+            Q(created_by=user) | Q(auctiontos__user=user, auctiontos__is_admin=True),
+            is_deleted=False,
+        ).values_list("id", flat=True)
+    )
+    runs = ClubMember.objects.filter(user=user, is_deleted=False).filter(
+        Q(permission_admin=True) | Q(permission_manage_auctions=True)
+    )
+    ids.update(
+        Auction.objects.filter(club_id__in=runs.values("club_id"), is_deleted=False).values_list("id", flat=True)
+    )
+    return ids
+
+
 def _auctiontos_search_items(user, q):
     """Auction participants the user administers, excluding those shown as club members above."""
-    auction_ids = _admin_auction_ids(user)
+    auction_ids = _people_auction_ids(user)
     if not auction_ids:
         return []
     tos_qs = AuctionTOS.objects.filter(auction_id__in=auction_ids, clubmember__isnull=True)
@@ -1607,7 +1639,13 @@ def search(request, q, *, app_deep_links=True, path=""):
     if card_items:
         groups.append({"label": "Membership card", "items": card_items})
 
-    auctions = _visible_auctions(user).filter(Q(title__icontains=q) | Q(club__name__icontains=q)).select_related("club")
+    # The exact title finds an auction they're in even unlisted, as naming it would.
+    auctions = (
+        (_listed(_visible_auctions(user), user) | _visible_auctions(user).filter(title__iexact=q))
+        .filter(Q(title__icontains=q) | Q(club__name__icontains=q))
+        .select_related("club")
+        .distinct()
+    )
     auctions = auctions.order_by("-date_posted")[:RESULT_LIMIT]
     auction_items = [
         _item("auction", a.title, a.get_absolute_url(), "bi-hammer", a.club.name if a.club else "", a.pk)
@@ -1619,7 +1657,11 @@ def search(request, q, *, app_deep_links=True, path=""):
     lots = (
         Lot.objects.exclude(is_deleted=True)
         .exclude(auction__is_deleted=True)
-        .filter(auction__in=_joined_auctions(user))
+        .filter(
+            Q(auction__in=_listed(_joined_auctions(user), user))
+            | Q(user=user, auction__in=_joined_auctions(user))
+            | Q(auctiontos_winner__user=user)
+        )
         .filter(Q(lot_name__icontains=q) | Q(summernote_description__icontains=q))
         .select_related("auction")
         .order_by("-date_posted")[:RESULT_LIMIT]

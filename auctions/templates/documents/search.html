@@ -38,11 +38,14 @@
   </div>
 
   {% if query %}
+    {% comment %}No hits, no answer card: it could only say "nothing matches" above the same line below, after searching again.{% endcomment %}
+    {% if hits %}
     <div class="card mb-3">
       <div class="card-body" hx-get="{% url 'library_answer' %}?{{ request.GET.urlencode }}" hx-trigger="load" hx-swap="innerHTML">
         <span class="spinner-border spinner-border-sm" role="status"></span> Reading the best matches...
       </div>
     </div>
+    {% endif %}
     {% for hit in hits %}
       <div class="mb-3">
         <a href="{{ hit.document.get_absolute_url }}{% if hit.chunk.start %}#at-{{ hit.chunk.start }}{% endif %}" class="fw-bold">{{ hit.document.display_title }}</a>

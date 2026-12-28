@@ -31,6 +31,7 @@ from django.views.generic.edit import (
 )
 
 from auctions import auction_survey, club_sites
+from auctions.auction_listing import is_roster_only
 from auctions.form_friction import FormFrictionMixin
 from auctions.forms import (
     AuctionJoin,
@@ -307,21 +308,27 @@ class AuctionTOSAdmin(LoginRequiredMixin, TemplateView, FormMixin, AuctionViewMi
     allow_non_admins = True  # we gate via can_add_edit_people for finer control
 
     def dispatch(self, request, *args, **kwargs):
-        # An int when updating, the auction slug when creating.
-        pk = kwargs.pop("pk")
-        self.is_edit_form = True
-        try:
-            self.auctiontos = AuctionTOS.objects.get(pk=pk)
-        except Exception:
-            self.auctiontos = None
-        if self.auctiontos:
-            self.auction = self.auctiontos.auction
+        # Creating has its own route (auctiontos_create, by slug); auctiontosadmin edits a participant by id.
+        # A digit pk is always a participant, so an all-digit auction slug can't be read as one. A non-digit
+        # pk is an auction slug from a link made before the create route existed.
+        self.auctiontos = None
+        if "slug" in kwargs:
+            pk = None
+            slug = kwargs.pop("slug")
         else:
-            try:
-                self.auction = Auction.objects.get(slug=pk, is_deleted=False)
-                self.is_edit_form = False
-            except Auction.DoesNotExist:
+            pk = str(kwargs.pop("pk"))
+            slug = None if pk.isdigit() else pk
+        if pk and not slug:
+            self.auctiontos = AuctionTOS.objects.filter(pk=pk).select_related("auction").first()
+            if not self.auctiontos:
                 raise Http404
+            self.auction = self.auctiontos.auction
+            self.is_edit_form = True
+        else:
+            self.auction = Auction.objects.filter(slug=slug, is_deleted=False).first()
+            if not self.auction:
+                raise Http404
+            self.is_edit_form = False
         _ = self.can_add_edit_people  # raises PermissionDenied if not allowed
         if self.auction.is_club_managed:
             if self.is_edit_form and self.auctiontos and self.auctiontos.clubmember_id:
@@ -660,6 +667,9 @@ class AuctionCreateView(LoginRequiredMixin, FormFrictionMixin, CreateView):
         The contact-info page is where organizers set their club, which ``Auction.club`` is filled from
         (:func:`~auctions.services.finish_new_auction`).
         """
+        if not request.user.is_authenticated:
+            # Before the gates, which would otherwise send a signed-out visitor to support.
+            return self.handle_no_permission()
         auction_creation_allowed = False
         if self.request.user.is_authenticated and self.request.user.userdata.can_create_club_auctions:
             auction_creation_allowed = True
@@ -968,8 +978,9 @@ class AuctionInfo(FormFrictionMixin, FormMixin, DetailView, AuctionViewMixin):
             if not auction.all_location_count:
                 messages.info(
                     self.request,
-                    mark_safe(
-                        "You haven't added any pickup locations to this auction yet. <a href='/locations/new/'>Add one now</a>"
+                    format_html(
+                        "You haven't added any pickup locations to this auction yet. <a href='{}'>Add one now</a>",
+                        reverse("create_auction_pickup_location", kwargs={"slug": auction.slug}),
                     ),
                     extra_tags="safe",
                 )
@@ -986,6 +997,16 @@ class AuctionInfo(FormFrictionMixin, FormMixin, DetailView, AuctionViewMixin):
         auction_path = reverse("auction_main", kwargs={"slug": self.auction.slug}, urlconf=settings.ROOT_URLCONF)
         context["share_url"] = club_sites.share_origin(self.auction.club) + auction_path
         context["google_maps_api_key"] = settings.LOCATION_FIELD["provider.google.api_key"]
+        # What the club wrote for the auction's calendar event (the speaker, doors at 6:30), above the rules.
+        from auctions.models import ClubEvent
+
+        club_event = (
+            ClubEvent.objects.filter(auction=self.auction, is_deleted=False).select_related("club", "auction").first()
+        )
+        if club_event and (
+            club_event.own_details or club_event.image or club_event.facebook_event_url or club_event.discord_url
+        ):
+            context["club_event"] = club_event
         # Posts to the club page's own "make current", so the same club permission as there.
         context["can_make_current_auction"] = bool(
             self.auction.club_id
@@ -1037,8 +1058,9 @@ class AuctionInfo(FormFrictionMixin, FormMixin, DetailView, AuctionViewMixin):
         if self.request.user.is_authenticated:
             tos = AuctionTOS.objects.filter(user=self.request.user, auction=self.auction).first()
             existing_club_member = _find_club_member(self.auction.club, self.request.user, self.request.user.email)
-            if tos and tos.needs_pickup_location:
-                # The club added them; joining is picking a location, so the page asks as it would anyone.
+            if tos and (tos.needs_pickup_location or is_roster_only(tos)):
+                # The club added them; the page offers Join as it would anyone, and only that lists the
+                # auction for them (auction_listing).
                 tos = None
             if tos:
                 existingTos = tos.pickup_location
@@ -1053,6 +1075,13 @@ class AuctionInfo(FormFrictionMixin, FormMixin, DetailView, AuctionViewMixin):
         else:
             context["hasChosenLocation"] = False
             existingTos = self._only_location()
+        # The multi-location tabs open on the viewer's own location, else the first, never an empty box.
+        location_pks = [location.pk for location in context["pickup_locations"]]
+        context["open_location_pk"] = (
+            context["hasChosenLocation"]
+            if context["hasChosenLocation"] in location_pks
+            else (location_pks[0] if location_pks else None)
+        )
         context["show_club_join_message"] = bool(
             self.request.user.is_authenticated
             and self.auction.is_club_managed

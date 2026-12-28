@@ -1,11 +1,14 @@
 import logging
 
+from celery.exceptions import SoftTimeLimitExceeded
 from django.contrib.auth.models import User
 from django.contrib.sites.models import Site
 from django.core.management.base import BaseCommand
-from django.db.models import Q
+from django.db.models import Exists, OuterRef, Q
 from django.urls import reverse
 from post_office import mail
+
+from auctions.models import ChatSubscription
 
 logger = logging.getLogger(__name__)
 
@@ -16,9 +19,15 @@ class Command(BaseCommand):
 
     def handle(self, *args, **options):
         current_site = Site.objects.get_current()
-        users = User.objects.filter(
-            Q(userdata__email_me_when_people_comment_on_my_lots=True)
-            | Q(userdata__email_me_about_new_chat_replies=True)
+        # Only people with a live subscription: both counts below are zero without one, and asking
+        # every account on the site for them cost three queries an account, daily.
+        users = (
+            User.objects.filter(
+                Q(userdata__email_me_when_people_comment_on_my_lots=True)
+                | Q(userdata__email_me_about_new_chat_replies=True)
+            )
+            .filter(Exists(ChatSubscription.objects.filter(user=OuterRef("pk"), unsubscribed=False)))
+            .select_related("userdata")
         )
         for user in users:
             try:
@@ -48,6 +57,9 @@ class Command(BaseCommand):
                         collapse_key="chat",
                     )
                     user.userdata.mark_all_subscriptions_notified()
+            except SoftTimeLimitExceeded:
+                # An Exception subclass: swallowing it ran the loop on to the hard kill.
+                raise
             except Exception:
                 logger.exception("email_unseen_chats failed for user %s", user.pk)
                 continue

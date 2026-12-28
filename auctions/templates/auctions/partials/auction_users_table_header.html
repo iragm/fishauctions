@@ -26,7 +26,7 @@
   {% else %}
     <div class="btn-group">
       <button type="button" class="btn btn-sm btn-info"
-              hx-get="/api/auctiontos/{{ auction.slug }}/"
+              hx-get="{% url 'auctiontos_create' auction.slug %}"
               hx-target="#modals-here"
               hx-trigger="click"
               _="on htmx:afterOnLoad wait 10ms then add .show to #modal then add .show to #modal-backdrop"><i class="bi bi-person-fill-add"></i> Add user</button>
@@ -47,8 +47,8 @@
             <i class="bi bi-person-fill-up"></i> Import from CSV
           </a>
         </li>
-        {% comment %} Google Drive sync setup/management is hidden in the mobile app (per product decision). {% endcomment %}
-        {% if not request.is_mobile_app %}
+        {% comment %} Google Drive sync setup/management is hidden in the mobile app (per product decision), and is admin-only. {% endcomment %}
+        {% if not request.is_mobile_app and is_auction_admin %}
           <li><hr class="dropdown-divider"></li>
           <li>
             <a href="{% url 'import_from_google_drive' slug=auction.slug %}" class="dropdown-item"><i class="bi bi-gear"></i> {% if auction.google_drive_link %}Manage{% else %}Set up{% endif %} Google Drive sync</a>
@@ -69,6 +69,7 @@
     </div>
   {% endif %}
 
+  {% if is_auction_admin %}
   <div class="dropdown d-none d-md-block">
     <button class="btn btn-sm btn-primary dropdown-toggle" type="button" data-bs-toggle="dropdown" aria-expanded="false">
       <i class="bi bi-download"></i> Export
@@ -114,6 +115,7 @@
       {% endif %}
     </div>
   </div>
+  {% endif %}
 
   {% include "auctions/partials/htmx_table_filters.html" with filter_button_class="btn-primary" %}
 
@@ -130,8 +132,9 @@
   {% if can_scan_club_barcodes %}
     <a class="btn btn-sm btn-primary" href="{% url 'auction_quick_check_in' slug=auction.slug %}"><i class="bi bi-upc-scan"></i> {% if auction.use_check_in_mode %}Check in{% else %}Scan club cards{% endif %}</a>
   {% endif %}
-  {% if not auction.is_online %}<a class="btn btn-sm btn-primary" href="{% url 'auction_quick_checkout' slug=auction.slug %}"><i class="bi bi-bag-heart"></i> Checkout</a>{% endif %}
-  {% if not auction.is_online %}<a class="btn btn-sm btn-primary d-none d-md-inline-block" href="{{ auction.set_lot_winners_link }}"><i class="bi bi-calendar-check"></i> Set lot winners</a>{% endif %}
+  {% if not auction.is_online and is_auction_admin %}<a class="btn btn-sm btn-primary" href="{% url 'auction_quick_checkout' slug=auction.slug %}"><i class="bi bi-bag-heart"></i> Checkout</a>{% endif %}
+  {% if not auction.is_online and is_auction_admin %}<a class="btn btn-sm btn-primary d-none d-md-inline-block" href="{{ auction.set_lot_winners_link }}"><i class="bi bi-calendar-check"></i> Set lot winners</a>{% endif %}
+  {% if is_auction_admin %}
   {% if auction.users_with_bidding_disabled %}
     <a href="#" class="btn btn-sm btn-primary"
        hx-get="{% url 'auction_enable_bidding_for_all' slug=auction.slug %}"
@@ -150,5 +153,6 @@
        hx-target="#modals-here"
        hx-trigger="click"
        _="on htmx:afterOnLoad wait 10ms then add .show to #modal then add .show to #modal-backdrop"><i class="bi bi-bag-heart"></i> Set ready invoices to paid</a>
+  {% endif %}
   {% endif %}
 </div>

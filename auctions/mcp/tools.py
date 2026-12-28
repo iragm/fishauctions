@@ -65,8 +65,9 @@ _PARAM_PREFIX = re.compile(
 #: Keyed on the person, not the credential, because that organizer had two connections open.
 REPEAT_WINDOW_SECONDS = 60
 
-#: How long a duplicate that arrives while the first is still running waits for its answer.
-REPEAT_WAIT_SECONDS = 15
+#: How long a duplicate that arrives while the first is still running waits for its answer. Short,
+#: because it holds a worker while it waits: past this it answers "still running, check with a read".
+REPEAT_WAIT_SECONDS = 2
 
 #: Writes where the same call twice is two things: two door prizes, two undos.
 REPEATS_ARE_MEANT = frozenset({"draw_door_prize", "undo_last"})

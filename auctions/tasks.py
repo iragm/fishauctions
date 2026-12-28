@@ -33,9 +33,6 @@ AUCTION_STATS_TASK_NAME = "auction_stats_update"  # Name for the one-off schedul
 # How long after an invoice is paid a winner is emailed a gift card lot's code.
 GIFT_CARD_DELAY_SECONDS = 3600
 
-# Constants for BAP recalculation scheduling
-BAP_RECALCULATION_TASK_PREFIX = "bap_recalculation_club_"
-
 # One club-calendar sync at a time; see sync_club_calendars.
 CALENDAR_SYNC_LOCK_KEY = "sync_club_calendars_running"
 CALENDAR_SYNC_LOCK_SECONDS = 60 * 60
@@ -639,6 +636,17 @@ def add_site_signup_to_list(self, submission_pk):
         raise self.retry(exc=exc) from None
 
 
+@shared_task(bind=True, ignore_result=True)
+def check_club_domain(self, domain_pk):
+    """The first Cloudflare and DNS check of a domain just added, off the request: it can take 20 s."""
+    from auctions import club_domains
+    from auctions.models import ClubSiteDomain
+
+    domain = ClubSiteDomain.objects.filter(pk=domain_pk).select_related("site__club").first()
+    if domain is not None:
+        club_domains.check(domain)
+
+
 @shared_task(bind=True, ignore_result=True, soft_time_limit=1500, time_limit=1800)
 def watch_club_domains(self):
     """Check club websites' own domains still point here, and nudge the ones that never did (auctions/club_domains.py)."""
@@ -1064,6 +1072,19 @@ def send_invoice_notification(self, invoice_pk):
 
     should_send_email = invoice.auction_sends_ready_email and invoice.auctiontos_user.email
 
+    if should_send_email and not _is_deliverable_address(invoice.auctiontos_user.email):
+        # post_office refuses the whole send for a malformed address. No retry: flag the address, as a
+        # bounce would, and leave the admins a line in the auction's history.
+        should_send_email = False
+        tos = invoice.auctiontos_user
+        type(tos).objects.filter(pk=tos.pk).update(email_address_status="BAD")
+        AuctionHistory.objects.create(
+            auction=invoice.auction,
+            user=None,
+            action=f"Invoice email not sent to {tos.name}: {tos.email} isn't a valid address",
+            applies_to="INVOICES",
+        )
+
     if should_send_email:
         from auctions.email_routing import email_routing_enabled
 
@@ -1110,6 +1131,18 @@ def send_invoice_notification(self, invoice_pk):
     _cleanup_invoice_notification_task(invoice_pk)
 
 
+def _is_deliverable_address(address):
+    """Whether post_office will take ``address``; a malformed one fails the whole send."""
+    from django.core.exceptions import ValidationError
+    from django.core.validators import validate_email
+
+    try:
+        validate_email((address or "").strip())
+    except ValidationError:
+        return False
+    return True
+
+
 def _cleanup_invoice_notification_task(invoice_pk):
     """Remove the PeriodicTask for an invoice notification."""
     task_name = get_invoice_notification_task_name(invoice_pk)
@@ -1152,14 +1185,37 @@ def cleanup_old_invoice_notification_tasks(self):
     old_tasks.delete()
 
 
+#: Members per Discord role task: each can take (roles + 1) calls on a 10 s timeout, under a 300 s limit.
+DISCORD_ROLE_SYNC_CHUNK = 10
+
+
 @shared_task(bind=True, ignore_result=True)
 def sync_discord_member_roles_for_club(self, club_pk):
-    """Push Discord roles for every member of one club with a discord_id, after a role sync."""
+    """Push Discord roles for every member of one club with a discord_id, after a role sync.
+
+    Split into one task per few members: a single task over a big club stopped at the time limit
+    partway through, with no record of where.
+    """
+    from auctions.models import ClubMember
+
+    pks = list(
+        ClubMember.objects.filter(club_id=club_pk, discord_id__isnull=False, is_deleted=False)
+        .order_by("pk")
+        .values_list("pk", flat=True)
+    )
+    for start in range(0, len(pks), DISCORD_ROLE_SYNC_CHUNK):
+        sync_discord_member_roles_chunk.delay(club_pk, pks[start : start + DISCORD_ROLE_SYNC_CHUNK])
+
+
+@shared_task(bind=True, ignore_result=True)
+def sync_discord_member_roles_chunk(self, club_pk, member_pks):
+    """Push Discord roles for a few of one club's members; see sync_discord_member_roles_for_club."""
     from auctions.models import ClubMember
 
     members = (
         ClubMember.objects.filter(
             club_id=club_pk,
+            pk__in=member_pks,
             discord_id__isnull=False,
             is_deleted=False,
         )
@@ -1766,38 +1822,6 @@ def update_auction_stats(self):
         schedule_auction_stats_update(fallback_time)
 
 
-def schedule_bap_recalculation(club_pk, run_at):
-    """Schedule a one-off BAP recalculation for a club. An existing task with the same time is re-enabled;
-    otherwise it is replaced, keeping any ClockedSchedule another club still uses.
-    """
-    from django.db import transaction
-
-    task_name = f"{BAP_RECALCULATION_TASK_PREFIX}{club_pk}"
-
-    with transaction.atomic():
-        old_task = PeriodicTask.objects.filter(name=task_name).select_related("clocked").first()
-        if old_task:
-            old_schedule = old_task.clocked
-            if old_schedule and old_schedule.clocked_time == run_at:
-                old_task.enabled = True
-                old_task.save(update_fields=["enabled"])
-                return
-            is_shared = old_schedule and PeriodicTask.objects.filter(clocked=old_schedule).count() > 1
-            old_task.delete()
-            if old_schedule and not is_shared:
-                ClockedSchedule.objects.filter(pk=old_schedule.pk).delete()
-
-        schedule, _ = ClockedSchedule.objects.get_or_create(clocked_time=run_at)
-        PeriodicTask.objects.create(
-            name=task_name,
-            task="auctions.tasks.recalculate_club_bap_points",
-            clocked=schedule,
-            one_off=True,
-            enabled=True,
-            kwargs=json.dumps({"club_pk": club_pk}),
-        )
-
-
 @shared_task(
     bind=True,
     ignore_result=True,
@@ -2140,7 +2164,11 @@ def geocode_club_member(self, pk):
 
 @shared_task(bind=True, ignore_result=True)
 def recalculate_club_bap_points(self, club_pk):
-    """Recalculate BAP/HAP/CAP point totals for all active members of a club."""
+    """Recalculate BAP/HAP/CAP point totals for all active members of a club.
+
+    Run by hand when totals look stale. Nothing schedules it: the self-scheduling chain that used to,
+    keyed on ``Club.next_bap_recalculation``, was never armed by any code and is gone.
+    """
     from auctions.models import BapAward, Club, ClubMember
 
     club = Club.objects.filter(pk=club_pk).first()
@@ -2148,21 +2176,6 @@ def recalculate_club_bap_points(self, club_pk):
         return
     for member in ClubMember.objects.filter(club=club, is_deleted=False):
         BapAward.recalculate_member_points(member)
-
-
-def bootstrap_bap_recalculation_tasks(run_at):
-    """Schedule BAP recalculations for eligible clubs at worker startup; overdue ones at ``run_at``."""
-    from auctions.models import Club
-
-    clubs = Club.objects.filter(
-        enable_breeder_award_program=True,
-        next_bap_recalculation__isnull=False,
-    )
-    for club in clubs:
-        if club.next_bap_recalculation <= run_at:
-            schedule_bap_recalculation(club.pk, run_at=run_at)
-        else:
-            schedule_bap_recalculation(club.pk, run_at=club.next_bap_recalculation)
 
 
 @shared_task(

@@ -59,6 +59,7 @@ function initMap() {
 {% endblock %}
 {% block content %}
             <h4>User map</h4>
+            {% if page_obj.has_other_pages %}<p>The {{ page_obj.start_index }}&ndash;{{ page_obj.end_index }} most recently active of {{ page_obj.paginator.count }}. {% if page_obj.has_previous %}<a href="?{% if page_query %}{{ page_query }}&amp;{% endif %}page={{ page_obj.previous_page_number }}">Previous</a> {% endif %}{% if page_obj.has_next %}<a href="?{% if page_query %}{{ page_query }}&amp;{% endif %}page={{ page_obj.next_page_number }}">Next</a>{% endif %}</p>{% endif %}
             <div id="map_wrapper" style='height: 600px;'>
                 {% if google_maps_api_key %}
                 <div id="map_canvas" class="mapping" style='width: 100%; height: 100%;'></div>

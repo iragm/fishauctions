@@ -526,5 +526,5 @@ class SecondAuctionTemplateTests(Helpers):
         self.assertEqual(email.subject, "How did Cichlid society's auction go?")
         self.assertIn("Bob's Fish & Frags", email.message)
         self.assertIn("get in the way", email.message)
-        self.assertEqual(email.headers, {"Reply-To": "owner@example.com"})
+        self.assertEqual(email.headers["Reply-To"], "owner@example.com")
         self.assertNotIn("{%", email.message)

@@ -1,8 +1,10 @@
 import logging
 
+from celery.exceptions import SoftTimeLimitExceeded
 from django.contrib.sites.models import Site
 from django.core.management.base import BaseCommand
 from django.db import transaction
+from django.db.models import Q
 from post_office import mail
 
 from auctions.models import Auction, Lot
@@ -11,7 +13,12 @@ logger = logging.getLogger(__name__)
 
 
 def declare_winners_on_lots(lots):
-    """Set the winner and winning price on all lots"""
+    """Set the winner and winning price on all lots.
+
+    Each lot is isolated, but never from the soft time limit: an Exception subclass, so swallowing it
+    ran the loop on to the hard kill, which skips the task's ``finally`` and leaves the lock held, and
+    no lot on the site ends until it expires. Re-raised, the run stops and the next tick resumes.
+    """
     for lot in lots:
         if lot.ended:
             # Lots in in-person auctions don't reach here: active ones always have ended=False, and
@@ -31,6 +38,8 @@ def declare_winners_on_lots(lots):
                         lot.send_lot_end_message()
                     lot.save()
                     lot.create_update_invoices()
+            except SoftTimeLimitExceeded:
+                raise
             except Exception as e:
                 logger.warning('Unable to set winner on "%s":', lot)
                 logger.exception(e)
@@ -38,6 +47,8 @@ def declare_winners_on_lots(lots):
 
             try:
                 lot.send_non_auction_lot_emails()
+            except SoftTimeLimitExceeded:
+                raise
             except Exception:
                 logger.exception("send_non_auction_lot_emails failed for lot %s", lot.pk)
 
@@ -45,6 +56,8 @@ def declare_winners_on_lots(lots):
             sendNoRelistWarning = False
             try:
                 relist, sendNoRelistWarning = lot.process_relist_logic()
+            except SoftTimeLimitExceeded:
+                raise
             except Exception:
                 logger.exception("process_relist_logic failed for lot %s", lot.pk)
 
@@ -62,23 +75,31 @@ def declare_winners_on_lots(lots):
                             "unsubscribe": lot.user.userdata.unsubscribe_link,
                         },
                     )
+                except SoftTimeLimitExceeded:
+                    raise
                 except Exception:
                     logger.exception("Failed to send relist warning email for lot %s", lot.pk)
 
             if relist:
                 try:
                     lot.relist_lot()
+                except SoftTimeLimitExceeded:
+                    raise
                 except Exception:
                     logger.exception("relist_lot failed for lot %s", lot.pk)
 
             try:
                 lot.auto_award_bap_points()
+            except SoftTimeLimitExceeded:
+                raise
             except Exception:
                 logger.exception("auto_award_bap_points failed for lot %s", lot.pk)
         else:
             # Again, lots in an in-person auction are not included here.
             try:
                 lot.send_ending_very_soon_message()
+            except SoftTimeLimitExceeded:
+                raise
             except Exception as e:
                 logger.warning('Unable to send ending-soon message for "%s":', lot)
                 logger.exception(e)
@@ -144,7 +165,19 @@ class Command(BaseCommand):
     help = "Sets the winner, and winning price on all ended lots.  Send lot ending soon and lot ended messages to websocket connected users.  Sets active to false on lots"
 
     def handle(self, *args, **options):
-        lots = Lot.objects.filter(active=True, is_deleted=False, banned=False, deactivated=False)
+        # select_related: every lot's ``ended`` reads its auction, once a minute, for every open lot on the site.
+        # An unsold lot in an in-person auction never ends here and has no ending-soon message, so leave
+        # them out: a big in-person auction added thousands of rows to every tick.
+        lots = (
+            Lot.objects.filter(active=True, is_deleted=False, banned=False, deactivated=False)
+            .filter(
+                Q(auction__isnull=True)
+                | Q(auction__is_online=True)
+                | Q(winner__isnull=False)
+                | Q(auctiontos_winner__isnull=False)
+            )
+            .select_related("auction")
+        )
         declare_winners_on_lots(lots)
         deactivate_pretty_much_over_lots()
         # Lot.save ends a lot as it's removed; this catches the rest (bulk updates, and lots removed before that).

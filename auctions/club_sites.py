@@ -27,10 +27,11 @@ survive, and nothing about page text goes into ``ClubHistory``.
 
 from __future__ import annotations
 
+import functools
 import ipaddress
 import re
 import secrets
-from urllib.parse import urlsplit
+from urllib.parse import urlencode, urlsplit
 
 from bs4 import BeautifulSoup
 from django.conf import settings
@@ -422,9 +423,6 @@ def site_for_club(club, *, create: bool = True):
     return site
 
 
-#: Pages of this site that stay as they are on a club's host, without the club website's header and footer.
-NO_CLUB_CHROME = frozenset({"club_member_by_uuid"})
-
 #: The pages a new site starts with: the club's auctions and events, kept up to date for it.
 DEFAULT_PAGES = (("events", "Auctions and Events", "events"),)
 
@@ -719,7 +717,8 @@ def save_page(site, user, *, page=None, title: str, path: str, body: str, **flag
     from .models import SitePage, SitePageRedirect, SitePageRevision
 
     page = page or SitePage(site=site)
-    old_path = page.path if page.pk else None
+    # As stored, not as the instance says: a ModelForm's is_valid() has already written the new path onto it.
+    old_path = SitePage.all_objects.filter(pk=page.pk).values_list("path", flat=True).first() if page.pk else None
     page.title = title
     page.path = path
     page.body = clean_body(body)
@@ -870,7 +869,9 @@ def save_post(site, *, post=None, title: str, body: str, published_on, slug: str
     from .models import SitePost, SitePostRedirect
 
     post = post or SitePost(site=site)
-    old_path = post_url(post).strip("/") if post.pk else None
+    # As stored, not as the instance says: a ModelForm's is_valid() has already written the new date onto it.
+    stored = SitePost.objects.filter(pk=post.pk).first() if post.pk else None
+    old_path = post_url(stored).strip("/") if stored else None
     post.title = title
     post.body = clean_body(body)
     post.published_on = published_on
@@ -933,8 +934,8 @@ def section(page, user=None) -> dict:
         )
         base = page_url(page.path)
         return {
-            "events": [(event, f"{base}{event.pk}/") for event in (upcoming if site.events_upcoming else [])],
-            "past_events": [(event, f"{base}{event.pk}/") for event in past],
+            "events": [(event, event_link(base, event)) for event in (upcoming if site.events_upcoming else [])],
+            "past_events": [(event, event_link(base, event)) for event in past],
         }
     if page.kind == "board":
         # Someone taken off the club's member list comes off its public board too.
@@ -994,32 +995,37 @@ def public_articles(club):
 
 
 def leaderboards(club) -> list[dict]:
-    """The club's breeder award leaderboards, as the club's page here shows them: the top ten in each."""
+    """The club's award leaderboards, as the club's page here shows them: one entry per award (breeder,
+    and horticultural and culture where the club counts them apart), each with its year-to-date and its
+    all-time top ten. An award nobody has points in is left out."""
     from .views.base import _bap_leaderboard
 
-    boards = [("Breeder awards", "bap_points"), ("Breeder awards this year", "bap_points_ytd")]
+    awards = [("bap", "Breeder awards", "bap_points")]
     if club.separate_hap:
-        boards += [("Horticultural awards", "hap_points"), ("Horticultural awards this year", "hap_points_ytd")]
+        awards.append(("hap", "Horticultural awards", "hap_points"))
     if club.separate_cap:
-        boards += [("Culture awards", "culture_points"), ("Culture awards this year", "culture_points_ytd")]
+        awards.append(("culture", "Culture awards", "culture_points"))
     found = []
-    for title, field in boards:
-        rows = [
-            # A name, never the email a member without one would otherwise show as: this page is public.
-            (rank, member.name or "A member", getattr(member, field))
-            for rank, member, _me in _bap_leaderboard(club, field, None)
-        ]
-        if rows:
-            canvas = f"bap-chart-{len(found) + 1}"
-            found.append(
+    for key, title, field in awards:
+        periods = []
+        for period, period_field in (("ytd", f"{field}_ytd"), ("all", field)):
+            rows = [
+                # A name, never the email a member without one would otherwise show as: this page is public.
+                (rank, member.name or "A member", getattr(member, period_field))
+                for rank, member, _me in _bap_leaderboard(club, period_field, None)
+            ]
+            canvas = f"{key}-chart-{period}"
+            periods.append(
                 {
-                    "title": title,
+                    "period": period,
                     "rows": rows,
-                    "chart": _points_chart(club, field),
+                    "chart": _points_chart(club, period_field) if rows else None,
                     "canvas_id": canvas,
                     "data_id": f"{canvas}-data",
                 }
             )
+        if any(board["rows"] for board in periods):
+            found.append({"key": key, "title": title, "boards": periods})
     return found
 
 
@@ -1076,7 +1082,7 @@ def home_extras(site, user=None) -> dict:
     events_page = site.pages.filter(kind="events", published=True, members_only=False).first()
     base = page_url(events_page.path) if events_page else ""
     return {
-        "coming_up": [(event, f"{base}{event.pk}/" if base else "") for event in upcoming],
+        "coming_up": [(event, event_link(base, event)) for event in upcoming],
         "current_auction": current_auction(club) if site.home_buttons else None,
         "join_url": join_address(site, user) if site.home_buttons else "",
     }
@@ -1101,7 +1107,21 @@ def event_address(club, event) -> str:
     events_page = site.pages.filter(kind="events", published=True, members_only=False).first()
     if events_page is None:
         return ""
-    return site_url(site).rstrip("/") + page_url(events_page.path) + f"{event.pk}/"
+    return site_url(site).rstrip("/") + event_path(events_page, event)
+
+
+def event_path(events_page, event) -> str:
+    """An event's own address on the club's site, under the events page that lists it."""
+    return f"{page_url(events_page.path)}{event.slug or event.pk}/"
+
+
+def event_link(base: str, event) -> str:
+    """Where a list on the club's site sends someone for one event: an auction's event to the auction,
+    which says everything the event would; any other to its page under ``base`` (blank without one)."""
+    auction = event.related_auction
+    if auction is not None:
+        return auction.get_absolute_url()
+    return f"{base}{event.slug or event.pk}/" if base else ""
 
 
 def current_auction(club):
@@ -1121,19 +1141,21 @@ def current_auction(club):
 
 
 def event_at(site, path: str):
-    """``(event, events_page)`` for ``<an events page>/<event number>``, or ``(None, None)``.
+    """``(event, events_page)`` for ``<an events page>/<event slug>``, or ``(None, None)``. The number
+    the address used to end in still finds it.
 
     An event's own page stays on the club's site, under the events page that lists it.
     """
     from .models import ClubEvent, SitePage
 
-    parent, _, number = (path or "").rpartition("/")
-    if not number.isdigit() or len(number) > 12:
+    parent, _, key = (path or "").rpartition("/")
+    if not key or len(key) > 80 or not re.fullmatch(r"[a-z0-9-]+", key):
         return None, None
     page = SitePage.objects.filter(site=site, path=parent, kind="events").first()
     if page is None:
         return None, None
-    event = ClubEvent.objects.filter(club=site.club, pk=int(number), is_deleted=False).first()
+    events = ClubEvent.objects.filter(club=site.club, is_deleted=False)
+    event = events.filter(pk=int(key)).first() if key.isdigit() else events.filter(slug=key).first()
     return (event, page) if event else (None, None)
 
 
@@ -1330,13 +1352,11 @@ def menu_pages(site, user=None):
 
 
 def is_member(club, user) -> bool:
-    from .models import ClubMember
+    from .views.base import club_member_rows
 
     if not user or not user.is_authenticated:
         return False
-    rows = ClubMember.objects.filter(club=club, user=user, is_deleted=False).select_related(
-        "club", "membership_carried_by__club"
-    )
+    rows = club_member_rows(user, club)
     # Joining is a click, so a club that charges dues shows members-only pages to paid members only.
     return any(not club.charges_dues or row.renews_through.is_paid_member for row in rows)
 
@@ -1513,18 +1533,20 @@ def social_links(site) -> list[dict]:
     return found
 
 
-def calendar_links(site) -> dict:
-    """Subscribe links for the club's calendar, as the club's page on this site has them."""
+def calendar_links(site, *, footer=True) -> dict:
+    """Subscribe links for the club's calendar, as the club's page on this site has them: Google is the
+    club's own calendar when it's shared. ``footer`` leaves them out when the site turned them off there."""
     from urllib.parse import quote_plus
 
     from django.urls import reverse
 
-    if not site.footer_calendar:
+    if footer and not site.footer_calendar:
         return {}
     ical = main_site_url(reverse("club_events_ical", kwargs={"slug": site.club.url_key}, urlconf=settings.ROOT_URLCONF))
     return {
         "subscribe": re.sub(r"^https?://", "webcal://", ical),
-        "google": "https://calendar.google.com/calendar/r?cid=" + quote_plus(ical),
+        "google": site.club.google_calendar_public_url
+        or "https://calendar.google.com/calendar/r?cid=" + quote_plus(ical),
     }
 
 
@@ -1532,11 +1554,11 @@ def membership_url(club, user) -> str:
     """The menu's Membership: a member's own card, or the club's page, where anyone else can join."""
     from django.urls import reverse
 
-    from .models import ClubMember
+    from .views.base import club_member_for
 
     if not user.is_authenticated:
         return ""
-    member = ClubMember.objects.filter(club=club, user=user, is_deleted=False).only("uuid").first()
+    member = club_member_for(user, club)
     if member is not None:
         return reverse("club_member_by_uuid", kwargs={"slug": club.slug, "uuid": member.uuid})
     return reverse("club_detail", kwargs={"slug": club.slug})
@@ -1559,13 +1581,16 @@ def chrome(request, site, can_edit: bool = False) -> dict:
         "on_accent": text_on(site.accent_color),
         "link": link_color(site),
         "link_rgb": ", ".join(str(int(link_color(site)[i : i + 2], 16)) for i in (1, 3, 5)),
-        "palette_css": palette_css(site),
+        # Called by the template only where it is drawn (every /a/ page; the club's own pages only in the
+        # app theme): dozens of contrast sums otherwise thrown away.
+        "palette_css": functools.partial(palette_css, site),
         "footer_links": footer_links(site, hide),
         "social_links": social_links(site),
         "calendar": calendar_links(site),
         "analytics_id": site.google_analytics_id if valid_analytics_id(site.google_analytics_id) else "",
         "membership_url": membership_url(club, request.user),
         "sign_out_url": reverse("account_logout"),
+        "tools": club_tools(request.user, club),
     }
     if can_edit:
         data.update(
@@ -1586,6 +1611,78 @@ def chrome(request, site, can_edit: bool = False) -> dict:
             }
         )
     return data
+
+
+def club_tools(user, club) -> list[dict]:
+    """The links to run the club, for its club site's menu: what the club page's sidebar holds, each only
+    for someone with the permission its page asks for, in groups. Empty for anyone without a permission.
+    One query for the member, one for the current auction."""
+    from django.urls import reverse
+
+    from .views.base import CLUB_PERMISSION_FIELDS, MEMBER_LIST_PERMISSIONS, club_member_for
+
+    if not getattr(user, "is_authenticated", False):
+        return []
+    member = None
+    if not user.is_superuser:
+        member = club_member_for(user, club)
+        if member is None or not any(getattr(member, field) for field in CLUB_PERMISSION_FIELDS):
+            return []
+
+    def has(*names):
+        return member is None or member.permission_admin or any(getattr(member, name) for name in names)
+
+    slug = {"slug": club.slug}
+    groups = []
+    links = [("Auctions and events", reverse("club_detail", kwargs=slug) + "?tab=auctions")]
+    if has(*MEMBER_LIST_PERMISSIONS):
+        links.append(("Members", reverse("club_admin", kwargs=slug)))
+    if has("permission_send_announcements"):
+        links.append(("Announcements", reverse("club_announcements", kwargs=slug)))
+    if has("permission_view"):
+        links.append(("Map", reverse("club_member_map", kwargs=slug)))
+    from .documents.search import can_use_library
+
+    if can_use_library(user):
+        links.append(("Library", reverse("library") + f"?club={club.slug}"))
+    groups.append({"label": "Club", "links": links})
+    auction = club.current_auction if club.current_auction_id else None
+    if auction is not None and has("permission_manage_auctions"):
+        auction_slug = {"slug": auction.slug}
+        links = [("People", reverse("auction_tos_list", kwargs=auction_slug)), ("Lots", auction.view_lot_link)]
+        if not auction.is_online:
+            links += [
+                ("Set lot winners", auction.set_lot_winners_link),
+                ("Checkout", reverse("auction_quick_checkout", kwargs=auction_slug)),
+                ("Print labels", reverse("auction_printing", kwargs=auction_slug)),
+            ]
+        groups.append({"label": auction.title, "links": links})
+    links = []
+    if club.enable_breeder_award_program and has("permission_manage_bap"):
+        bap = reverse("club_bap_lots", kwargs=slug)
+        if auction is not None:
+            # As the sidebar has it: the current auction's lots waiting on a decision.
+            bap += "?" + urlencode({"query": f"auction:{auction.slug} pending"})
+        links.append(("Breeder awards", bap))
+    if has("permission_money", "permission_edit_club"):
+        links.append(("Treasurer's report", reverse("club_treasurer_report", kwargs=slug)))
+    if club.enable_donation_tracking and has("permission_manage_donations"):
+        links.append(("Donation tracking", reverse("club_donation_vendors", kwargs=slug)))
+    if has("permission_view"):
+        links += [
+            ("Print barcodes", reverse("club_barcode_labels", kwargs=slug)),
+            ("Club stats", reverse("club_stats", kwargs=slug)),
+        ]
+    if has("permission_edit_club"):
+        links.append(("Setup", reverse("club_setup", kwargs=slug)))
+    elif has("permission_edit_website"):
+        # The website sits under Setup; someone who may edit only the website gets it here.
+        links.append(("Website settings", reverse("club_site", kwargs=slug)))
+    if has("permission_view"):
+        links.append(("Club history", reverse("club_history", kwargs=slug)))
+    if links:
+        groups.append({"label": "Manage", "links": links})
+    return groups
 
 
 def other_board_page(site, page=None):
@@ -1835,9 +1932,13 @@ def sitemap_entries(site) -> list[tuple[str, object]]:
             past_limit=site.events_past,
             exclude_pickups=True,
         )
-        base = page_url(events_page.path)
         shown = list(upcoming) if site.events_upcoming else []
-        entries.extend((f"{base}{event.pk}/", event.updated_at) for event in [*shown, *past])
+        # An auction's event is the auction's page, which isn't the club's to list.
+        entries.extend(
+            (event_path(events_page, event), event.updated_at)
+            for event in [*shown, *past]
+            if event.related_auction is None
+        )
     return entries
 
 

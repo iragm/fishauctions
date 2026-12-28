@@ -40,6 +40,7 @@ from rest_framework.views import APIView
 from webpush.models import PushInformation
 
 from auctions import blockers
+from auctions.auction_listing import listed_rows
 from auctions.bidding import place_bid_and_broadcast
 from auctions.filters import (
     AuctionTOSFilter,
@@ -272,7 +273,7 @@ class LotAutocomplete(LoginRequiredMixin, autocomplete.Select2QuerySetView):
         auction = self.forwarded.get("auction")
         try:
             auction = Auction.objects.get(pk=auction, is_deleted=False)
-        except Auction.DoesNotExist:
+        except (Auction.DoesNotExist, ValueError, TypeError):
             return Lot.objects.none()
         if not auction.permission_check(self.request.user):
             return Lot.objects.none()
@@ -300,7 +301,7 @@ class AuctionTOSAutocomplete(LoginRequiredMixin, autocomplete.Select2QuerySetVie
         exclude_auctiontos = self.forwarded.get("exclude_auctiontos")
         try:
             auction = Auction.objects.get(pk=auction, is_deleted=False)
-        except Auction.DoesNotExist:
+        except (Auction.DoesNotExist, ValueError, TypeError):
             return AuctionTOS.objects.none()
         if not auction.permission_check(self.request.user):
             return AuctionTOS.objects.none()
@@ -570,10 +571,15 @@ class BuyingRedirect(RedirectView):
 
 
 def _recent_auctions(user, limit=10):
-    """The auctions ``user`` joined most recently, newest first."""
+    """The auctions ``user`` joined most recently, newest first. A club roster row alone counts once the
+    auction is promoted (``auction_listing``), or once they've bid or won there: it's their record."""
+    bought = Exists(Lot.objects.filter(auctiontos_winner=OuterRef("pk"), is_deleted=False)) | Exists(
+        Bid.objects.filter(user=user, lot_number__auction=OuterRef("auction"), is_deleted=False)
+    )
     auctions = []
     for tos in (
         AuctionTOS.objects.filter(user=user, auction__is_deleted=False)
+        .filter(Q(pk__in=listed_rows(user).values("pk")) | bought)
         .select_related("auction")
         .order_by("-createdon")[: limit * 2]
     ):
@@ -608,7 +614,8 @@ def _share_my_lots_url(request):
 def _last_joined_auction_taking_lots(user):
     """The auction ``user`` joined most recently of those they can add a lot to now, or None."""
     tos = (
-        AuctionTOS.objects.filter(user=user, auction__in=user.userdata.available_auctions_to_submit_lots)
+        listed_rows(user)
+        .filter(auction__in=user.userdata.available_auctions_to_submit_lots)
         .select_related("auction")
         .order_by("-createdon", "-pk")
         .first()
@@ -896,9 +903,10 @@ class NoLotAuctions(APIView):
         auction = request.user.userdata.last_auction_used
         now = timezone.now()
         if auction:
-            if auction.lot_submission_start_date > now:
+            # Both dates are optional on an auction; comparing None raised and 500'd the lot form's banner.
+            if auction.lot_submission_start_date and auction.lot_submission_start_date > now:
                 result = f"Lot submission is not yet open for {auction}"
-            if auction.lot_submission_end_date < now:
+            if auction.lot_submission_end_date and auction.lot_submission_end_date < now:
                 result = f"Lot submission has ended for {auction}"
             if auction.date_end:
                 if auction.date_end < now:

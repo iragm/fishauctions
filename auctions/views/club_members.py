@@ -80,11 +80,12 @@ class ClubMemberValidation(ClubViewMixin, APIPostView):
     auto-fill suggestions from existing members.
     """
 
-    def dispatch(self, request, *args, **kwargs):
-        self.get_club(kwargs.get("slug", ""))
-        if request.user.is_authenticated and not check_club_permission(request.user, self.club, "permission_add_edit"):
+    def initial(self, request, *args, **kwargs):
+        # After DRF has authenticated: in dispatch() a token-authenticated caller is still anonymous,
+        # so a check there skipped them and handed any club's member contact details to any token.
+        super().initial(request, *args, **kwargs)
+        if not check_club_permission(request.user, self.club, "permission_add_edit"):
             raise PermissionDenied()
-        return super().dispatch(request, *args, **kwargs)
 
     def post(self, request, *args, **kwargs):
         try:
@@ -870,7 +871,6 @@ class ClubMembershipNumberView(APIView):
 
     def _get_member(self, pk, request):
         try:
-            # Not a deactivated member: renewing one also booked dues into the club's ledger.
             member = ClubMember.objects.get(pk=pk, is_deleted=False)
         except ClubMember.DoesNotExist:
             raise Http404
@@ -1006,6 +1006,10 @@ class ClubMemberAppleWalletByUUIDView(View):
         return response
 
 
+# A membership number is a BigIntegerField: 19 digits at most. Longer values are refused, not rendered.
+BARCODE_MAX_DIGITS = 19
+
+
 class ClubBarcodeView(View):
     """Render an SVG barcode for a value.
 
@@ -1022,7 +1026,7 @@ class ClubBarcodeView(View):
         except ImportError:
             raise Http404
         value = str(value or "")
-        if not value or not value.isdigit():
+        if not value or not value.isdigit() or len(value) > BARCODE_MAX_DIGITS:
             raise Http404
         try:
             cls = _barcode.get_barcode_class("code128")
@@ -1052,7 +1056,7 @@ class ClubBarcodePNGView(View):
         except ImportError:
             raise Http404
         value = str(value or "")
-        if not value or not value.isdigit():
+        if not value or not value.isdigit() or len(value) > BARCODE_MAX_DIGITS:
             raise Http404
         try:
             cls = _barcode.get_barcode_class("code128")

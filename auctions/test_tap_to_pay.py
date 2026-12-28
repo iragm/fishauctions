@@ -593,6 +593,8 @@ class PaymentAuthorizationEndpointTests(StandardTestCase):
         self.assertTrue(body["eligible"])
         self.assertNotIn("access_token", body)
 
+    # Outside single-club mode, running the auction is enough (inside it, see test_triage_2026_12_hi).
+    @override_settings(SINGLE_CLUB_MODE=False)
     def test_club_auction_hands_out_the_club_token_not_the_creators(self):
         club = Club.objects.create(name="TTP Club")
         club_owner = User.objects.create_user("ttpclubowner", "ttpco@example.com", "pw")

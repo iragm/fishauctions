@@ -366,7 +366,7 @@ def ladder_history(months=LADDER_HISTORY_MONTHS):
     """
     from auctions.models import ClubLadderSnapshot as Snapshot
 
-    found = sorted({row.month for row in Snapshot.objects.only("month")}, reverse=True)[:months]
+    found = list(Snapshot.objects.order_by("-month").values_list("month", flat=True).distinct()[:months])
     if not found:
         return {"months": [], "rows": []}
     found = sorted(found)

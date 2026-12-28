@@ -147,9 +147,8 @@ class Command(BaseCommand):
                                             "preferred_currency",
                                         ]
                                     )
-                                    logger.info(
-                                        "assigning %s with IP %s a location", user.user.email, user.last_ip_address
-                                    )
+                                    # The id, not the email and IP: these lines are kept and read back.
+                                    logger.info("Located user %s from their IP address", user.user_id)
                                     break
                                 else:
                                     logger.info(

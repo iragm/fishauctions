@@ -1,8 +1,7 @@
 {% extends "base.html" %}
 {% block title %}Website &mdash; {{ club.name }}{% endblock %}
 {% block content %}
-{% comment %}The website's settings as rows, like club Setup. The words on a page are changed on the page itself (Edit, on the website); each row here opens its own page. A note above the rows names each page most club sites want and this one lacks, with a link that adds it. Import drops to the end once a site has been imported.{% endcomment %}
-<div class="help-note"><i class="bi bi-lightbulb-fill"></i><div>We offer free websites for clubs. You purchase a domain, or use <a href="{{ site_url }}" target="_blank" rel="noopener">{{ site_address }}</a>, and edit your content here.{% if can_manage and not imported %} Got an existing website? <a href="{% url 'club_site_import' club.slug %}">Import it here</a>.{% endif %}</div></div>
+{% comment %}The website's settings as rows, like club Setup. The words on a page are changed on the page itself (Edit, on the website); each row here opens its own page. A warning above the rows names each page most club sites want and this one lacks, with a link that adds it. Import drops to the end once a site has been imported.{% endcomment %}
 {% if missing %}
 <div class="alert alert-warning text-dark py-2">
   <ul class="list-unstyled mb-0">

@@ -12,10 +12,10 @@
   {% if not request.user.is_superuser %}Only {% if club %}{{ club }}{% else %}you{% endif %} will see this species until a site admin approves it.{% endif %}
 </p>
 {% comment %}The commoner fix, and the one that doesn't put a second copy of a species on the list: a lot name matching nothing is usually a name the matcher can't connect to a species that is already there.{% endcomment %}
+{% if lot_name %}
 <div class="alert alert-secondary py-2">
   It's probably already on the list under another name; <a href="{% url 'species_name_create' %}?lot_name={{ lot_name|urlencode }}{% if request.GET.next %}&next={{ request.GET.next|urlencode }}{% endif %}">add a name</a> to it instead.
 </div>
-{% if lot_name %}
 <div class="alert alert-info py-2">
   Adding this for lots called &ldquo;<strong>{{ lot_name }}</strong>&rdquo;.
 </div>
@@ -24,7 +24,7 @@
 {% if request.user.is_superuser %}
 <p class="text-muted small mt-3">
   To change or remove a species later, use
-  <a href="/admin/auctions/species/">the species admin</a>.
+  <a href="{% url 'admin:auctions_species_changelist' %}">the species admin</a>.
 </p>
 {% endif %}
 {% endblock %}

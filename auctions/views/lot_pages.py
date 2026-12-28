@@ -630,12 +630,8 @@ class ViewLot(DetailView):
                 context["autocheck_chat_subscriptions"] = "false"
             else:
                 context["chat_subscriptions_is_checked"] = False
-        if (
-            lot.auctiontos_winner
-            and self.request.user.is_authenticated
-            and self.request.user.email
-            and self.request.user.email == lot.auctiontos_winner.email
-        ) or (lot.winner and self.request.user.is_authenticated and self.request.user == lot.winner):
+        # "Mine" is the account, never an email (CLAUDE.md): rows are linked to a user when written.
+        if lot.won_by(self.request.user):
             if lot.feedback_rating == 0 and lot.date_end and timezone.now() > lot.date_end + timedelta(days=2):
                 context["show_feedback_dialog"] = True
         if lot.gift_card_code:
@@ -789,18 +785,31 @@ class ImageCreateView(LoginRequiredMixin, CreateView):
 
 
 class QuickBulkAddImages(ImageCreateView):
-    """Add images to any lots that don't have one"""
+    """Add images to any lots that don't have one. Auction admins only: the page says whether a bidder
+    number exists."""
 
     def get_lot(self, request, *args, **kwargs):
+        # The URL is login_required, so the user is signed in here.
         self.auction = get_object_or_404(Auction, slug=kwargs.pop("slug"), is_deleted=False)
+        if not self.auction.permission_check(self.request.user):
+            raise PermissionDenied
         self.tos = get_object_or_404(AuctionTOS, bidder_number=kwargs.pop("bidder_number"), auction=self.auction)
         return (
-            Lot.objects.filter(auctiontos_seller=self.tos, winning_price__isnull=True)
+            Lot.objects.filter(
+                auctiontos_seller=self.tos, winning_price__isnull=True, is_deleted=False, use_images_from__isnull=True
+            )
             .exclude(lotimage__isnull=False)
             .distinct()
             .order_by("date_posted")
             .first()
         )
+
+    def refuse(self, message):
+        # The success URL is this page again, which would pick the same lot: a redirect loop.
+        if self.is_paste:
+            return super().refuse(message)
+        messages.error(self.request, message)
+        return redirect(self.auction.get_absolute_url())
 
     def get_success_url(self):
         return reverse("bulk_add_image", kwargs={"slug": self.auction.slug, "bidder_number": self.tos.bidder_number})
@@ -1131,7 +1140,7 @@ class LotCreateView(FormFrictionMixin, LotValidation, CreateView):
             self.auction = Auction.objects.exclude(is_deleted=True).filter(slug=auction_slug).first()
             if self.auction:
                 error = None
-                if timezone.now() < self.auction.lot_submission_start_date:
+                if self.auction.lot_submission_start_date and timezone.now() < self.auction.lot_submission_start_date:
                     error = "Lot submission has not opened yet for this auction."
                 if self.auction.lot_submission_end_date:
                     if self.auction.lot_submission_end_date < timezone.now():
@@ -1247,10 +1256,13 @@ class LotDelete(LoginRequiredMixin, DeleteView):
         return super().dispatch(request, *args, **kwargs)
 
     def get_success_url(self):
-        next_url = self.request.GET.get("next")
-        if next_url and url_has_allowed_host_and_scheme(next_url, allowed_hosts={self.request.get_host()}):
-            return next_url
-        return reverse("selling")
+        return safe_next_url(self.request, reverse("selling"))
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        # Cancel follows ?next= too, checked like the success URL: a raw ?next= in an href ran javascript: URLs.
+        context["cancel_url"] = safe_next_url(self.request, self.object.lot_link)
+        return context
 
     def form_valid(self, form):
         """Track history when a lot is deleted"""

@@ -3,7 +3,7 @@
 flex container sizes its line to the widest item's max-content width, so the nowrap auction title
 below stretches past the sidebar instead of being clipped by text-truncate.{% endcomment %}
 <nav class="nav flex-column flex-nowrap">
-  <a class="nav-link {% if active_tab == 'home' %}active{% endif %}" href="{% url 'club_detail' club.slug %}"><i class="bi bi-house-fill me-1"></i> Club Home</a>
+  <a class="nav-link {% if active_tab == 'home' %}active{% endif %}" href="{% url 'club_detail' club.slug %}?tab=auctions"><i class="bi bi-house-fill me-1"></i> Club Home</a>
   {% if show_library %}<a class="nav-link" href="{% url 'library' %}?club={{ club.slug }}"><i class="bi bi-book me-1"></i> Library</a>{% endif %}
 
   {% if not members_through_auction and can_view_members %}
@@ -33,8 +33,8 @@ below stretches past the sidebar instead of being clipped by text-truncate.{% en
      hx-get="{% url 'clubmember_create' slug=sidebar_auction.club.slug %}{% if sidebar_auction.use_check_in_mode %}?auction={{ sidebar_auction.slug }}{% endif %}"
      hx-target="#modals-here" hx-trigger="click"><i class="bi bi-person-fill-add me-1"></i> Add user</a>
   {% else %}
-  <a class="nav-link" href="{% url 'auctiontosadmin' pk=sidebar_auction.slug %}"
-     hx-get="{% url 'auctiontosadmin' pk=sidebar_auction.slug %}"
+  <a class="nav-link" href="{% url 'auctiontos_create' slug=sidebar_auction.slug %}"
+     hx-get="{% url 'auctiontos_create' slug=sidebar_auction.slug %}"
      hx-target="#modals-here" hx-trigger="click"><i class="bi bi-person-fill-add me-1"></i> Add user</a>
   {% endif %}
   <a class="nav-link" href="{% url 'auction_main' slug=sidebar_auction.slug %}"><i class="bi bi-file-text me-1"></i> Rules</a>

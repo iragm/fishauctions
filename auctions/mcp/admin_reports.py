@@ -563,22 +563,23 @@ def club_retention(request, params: dict[str, Any]) -> dict[str, Any]:
 def unclaimed_people(request, params: dict[str, Any]) -> dict[str, Any]:
     """People a club typed in (auction participants, members) whose email has no account here yet."""
     from django.contrib.auth.models import User
+    from django.db.models import Exists, OuterRef
 
     from auctions.models import AuctionTOS, ClubMember, Invoice
 
-    accounts = {email.lower() for email in User.objects.exclude(email="").values_list("email", flat=True)}
+    # The database checks for an account, rather than a set of every account's email held here.
+    has_account = Exists(User.objects.filter(email__iexact=OuterRef("email")))
     clubs: dict[str, dict[str, set]] = defaultdict(lambda: {"people": set(), "opened": set()})
     added = (
         AuctionTOS.objects.filter(user__isnull=True, manually_added=True)
         .exclude(email__isnull=True)
         .exclude(email="")
+        .exclude(has_account)
         .values_list("pk", "email", "auction__club__name")
     )
     tos_email: dict[int, tuple[str, str]] = {}
     for pk, email, club in added.iterator(chunk_size=5000):
         email = email.strip().lower()
-        if email in accounts:
-            continue
         name = club or "(no club)"
         clubs[name]["people"].add(email)
         tos_email[pk] = (email, name)
@@ -586,12 +587,11 @@ def unclaimed_people(request, params: dict[str, Any]) -> dict[str, Any]:
         ClubMember.objects.filter(user__isnull=True, is_deleted=False)
         .exclude(email__isnull=True)
         .exclude(email="")
+        .exclude(has_account)
         .values_list("email", "club__name")
     )
     for email, club in members.iterator(chunk_size=5000):
-        email = email.strip().lower()
-        if email not in accounts:
-            clubs[club]["people"].add(email)
+        clubs[club]["people"].add(email.strip().lower())
     ids = list(tos_email)
     for start in range(0, len(ids), 2000):
         opened = Invoice.objects.filter(auctiontos_user_id__in=ids[start : start + 2000], opened=True)

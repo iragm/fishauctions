@@ -35,6 +35,7 @@ from django.utils import timezone
 from auctions.models import (
     AuctionTOS,
     Bid,
+    ChunkedJobState,
     PageView,
     PickupLocation,
     UserBan,
@@ -63,9 +64,13 @@ def nearby_auctions(
         )
         .exclude(auction__promote_this_auction=False)
         .exclude(auction__isnull=True)
+        # The loop below reads location.auction: one query, not one per location.
+        .select_related("auction")
     )
-    if user:
-        if user.is_authenticated and not include_already_joined:
+    # Only a signed-in user has joins or ignores; AnonymousUser in a lookup raises TypeError, which
+    # hid every nearby auction from signed-out visitors.
+    if user and user.is_authenticated:
+        if not include_already_joined:
             locations = locations.exclude(auction__auctiontos__user=user)
         locations = locations.exclude(auction__auctionignore__user=user)
     for location in locations:
@@ -77,6 +82,17 @@ def nearby_auctions(
         return slugs
     else:
         return auctions, distances
+
+
+def _lot_views_in_auction():
+    """The participant's lot views in their auction, for ``add_tos_info``: on the indexed ``PageView.auction``
+    column once the page-view backfill has finished, else through the lot (as ``Auction.page_view_parts``).
+    """
+    from auctions.tasks import PAGE_VIEW_BACKFILL_JOB
+
+    if ChunkedJobState.objects.filter(name=PAGE_VIEW_BACKFILL_JOB, finished__isnull=False).exists():
+        return PageView.objects.filter(user=OuterRef("user"), auction=OuterRef("auction"), lot_number__isnull=False)
+    return PageView.objects.filter(user=OuterRef("user"), lot_number__auction=OuterRef("auction"))
 
 
 def add_tos_info(qs):
@@ -118,7 +134,7 @@ def add_tos_info(qs):
         lots_bid=Case(When(Q(has_ever_granted_permission=False), then=Value(0)), default=F("lots_bid_actual")),
         lots_viewed_actual=Coalesce(
             Subquery(
-                PageView.objects.filter(user=OuterRef("user"), lot_number__auction=OuterRef("auction"))
+                _lot_views_in_auction()
                 .values("user")
                 .annotate(count=Count("lot_number", distinct=True))
                 .values("count"),
@@ -131,7 +147,9 @@ def add_tos_info(qs):
         lots_submitted=Count("auctiontos_seller", distinct=True),
         other_auctions=Coalesce(
             Subquery(
+                # A blank email isn't a person: matched, every blank row on the site counted as theirs.
                 AuctionTOS.objects.filter(email=OuterRef("email"))
+                .exclude(email="")
                 .exclude(id=OuterRef("id"))
                 .values("email")
                 .annotate(count=Count("*"))
@@ -155,8 +173,10 @@ def add_tos_info(qs):
         account_age_days=ExpressionWrapper(F("account_age_ms") / 86400000000, output_field=IntegerField()),
         other_user_bans_actual=Coalesce(
             Subquery(
+                # Grouped by the banned user, so it is one row: grouped by pk, anyone banned by two
+                # people returned two and the whole users search 500ed ("Subquery returns more than 1 row").
                 UserBan.objects.filter(banned_user=OuterRef("user"))
-                .values("pk")
+                .values("banned_user")
                 .annotate(count=Count("*"))
                 .values("count"),
                 output_field=IntegerField(),

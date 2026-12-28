@@ -1,5 +1,4 @@
 {% extends "base.html" %}
-{{ form.media }}
 {% load crispy_forms_tags %}
 {% block extra_js %}
 <script type="text/javascript">
@@ -18,7 +17,7 @@ $('#id_date_start').blur(function(event) {
     ];
     if (monthNames[month] !== undefined && !isNaN(year)) {
         if (!$('#id_title').val()) {
-            $('#id_title').val("{{club}} auction " + monthNames[month] + " " + year);
+            $('#id_title').val("{{ club|escapejs }} auction " + monthNames[month] + " " + year);
         }
     }
 });

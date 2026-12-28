@@ -1,4 +1,4 @@
-"""Nightly offsite backup of the core tables: dumped, gzipped, encrypted with ``age``, uploaded to R2.
+"""Weekly offsite backup of the core tables: dumped, gzipped, encrypted with ``age``, uploaded to R2.
 
 The Hostinger snapshot is the only other copy, it has one slot, and the hPanel token can delete it along
 with the VM. This copy lives on another vendor, is encrypted to a public key whose private half never

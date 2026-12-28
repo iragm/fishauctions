@@ -41,8 +41,9 @@ logger = logging.getLogger(__name__)
 
 #: The hourly agent's read, as :class:`~auctions.models.MCPCall` records it.
 READ_TOOL = "agent_checks"
-#: Silence from the hourly agent this long after a read gets the owner an email.
-READ_LATE = timedelta(hours=3)
+#: Silence from the hourly agent this long after a read gets the owner an email. Two days, not a few
+#: hours: the agent stops whenever the owner's plan runs out of usage, and that alone needs no email.
+READ_LATE = timedelta(hours=48)
 #: The watchdog's note of the read it already emailed about, so one silence is one email.
 _ALERTED_KEY = "agent_checks:alerted_after_read"
 #: An item listed only once it has been found this long without a break. A day's emails against the
@@ -93,7 +94,7 @@ def _restarts() -> list[datetime]:
     from auctions import uptime
     from auctions.mcp.admin import _start_times
 
-    started = uptime.uptime()
+    started = uptime.uptime(quiet=False)
     try:
         web = cache.get(uptime._CACHE_KEY.format("web"))
     except Exception:
@@ -637,7 +638,7 @@ def watchdog() -> bool:
         settings.DEFAULT_FROM_EMAIL,
         subject="The hourly agent check has stopped",
         message=(
-            f"Nothing has read agent_checks on /mcp/admin/ since {local:%Y-%m-%d %H:%M %Z}. "
+            f"Nothing has read agent_checks on /mcp/admin/ since {local:%Y-%m-%d %H:%M %Z}, {int((now - read).total_seconds() // 3600)} hours ago. "
             "The scheduled agent task may have stopped firing, or lost the admin connector."
         ),
         priority="now",

@@ -287,7 +287,11 @@ def suggest_clubs(auctions, clubs=None) -> dict[int, Suggestion]:
         reason, source, confidence = "", "", "high"
         if creator_id and linked.get(creator_id):
             club_id, count = linked[creator_id].most_common(1)[0]
-            reason = f"this organizer's other auction{'s' if count > 1 else ''} ({count}) are filed here"
+            reason = (
+                "this organizer's other auction is filed here"
+                if count == 1
+                else f"this organizer's other auctions ({count}) are filed here"
+            )
             source = "the organizer's other auctions are filed under"
         elif creator_id and affiliation.get(creator_id):
             club_id = affiliation[creator_id]

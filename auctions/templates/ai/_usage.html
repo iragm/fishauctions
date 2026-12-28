@@ -1,5 +1,6 @@
-{% comment %}Today's allowance on /ai/. Swapped out of band after every answer (ai/_turn.html), so it is redrawn where it sits.{% endcomment %}
-<div id="ai-usage" class="mb-3"{% if oob %} hx-swap-oob="true"{% endif %}>
+{% comment %}Today's allowance on /ai/. Swapped out of band after every answer (ai/_turn.html), so it is redrawn where it sits; no bar without a limit, and the Ask button goes grey once it is used up.{% endcomment %}
+<div id="ai-usage"{% if usage.limit %} class="mb-3"{% endif %}{% if oob %} hx-swap-oob="true"{% endif %}>
+  {% if usage.limit %}
   <div class="d-flex justify-content-between small text-muted mb-1">
     <span>Today's AI use</span>
     <span>{{ usage.percent }}%</span>
@@ -7,4 +8,6 @@
   <div class="progress" role="progressbar" aria-label="Today's AI use" aria-valuenow="{{ usage.percent }}" aria-valuemin="0" aria-valuemax="100" style="height: 0.5rem;">
     <div class="progress-bar{% if usage.percent >= 90 %} bg-warning{% endif %}" style="width: {{ usage.percent }}%"></div>
   </div>
+  {% endif %}
 </div>
+{% if oob and usage.over %}<button id="ai-ask" type="submit" class="btn btn-primary" disabled hx-swap-oob="true"><i class="bi bi-send"></i> Ask</button>{% endif %}

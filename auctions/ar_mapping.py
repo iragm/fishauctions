@@ -924,22 +924,38 @@ def update_positions_for_auction(auction):
             persistent_id[cidx] = next_fresh
             next_fresh += 1
 
-    for lot_id, s in solved.items():
-        LotPosition.objects.update_or_create(
-            lot_id=lot_id,
-            defaults={
-                "auction": auction,
-                "x": s.x,
-                "y": s.y,
-                "confidence": s.confidence,
-                "observation_count": s.observation_count,
-                "component": persistent_id[s.component],
-            },
+    # One upsert for every solved lot. MariaDB's ON DUPLICATE KEY UPDATE keys on the lot's unique column
+    # and refuses unique_fields; a backend with ON CONFLICT needs them.
+    if solved:
+        from django.db import connection
+
+        target = {"unique_fields": ["lot"]} if connection.features.supports_update_conflicts_with_target else {}
+        LotPosition.objects.bulk_create(
+            [
+                LotPosition(
+                    lot_id=lot_id,
+                    auction=auction,
+                    x=s.x,
+                    y=s.y,
+                    confidence=s.confidence,
+                    observation_count=s.observation_count,
+                    component=persistent_id[s.component],
+                )
+                for lot_id, s in solved.items()
+            ],
+            update_conflicts=True,
+            update_fields=["auction", "x", "y", "confidence", "observation_count", "component", "updated_at"],
+            **target,
         )
 
-    # Only sold/removed lots lose their position; a merely-unscanned lot keeps its stale one.
+    # Only sold/removed lots lose their position; a merely-unscanned lot keeps its stale one. Only lots
+    # that have a position are read.
     sold_or_removed = Q(winning_price__isnull=False) | Q(banned=True) | Q(deactivated=True) | Q(is_deleted=True)
-    gone_lot_ids = set(Lot.objects.filter(auction=auction).filter(sold_or_removed).values_list("pk", flat=True))
+    gone_lot_ids = set(
+        Lot.objects.filter(auction=auction, ar_position__isnull=False)
+        .filter(sold_or_removed)
+        .values_list("pk", flat=True)
+    )
     if gone_lot_ids:
         LotPosition.objects.filter(auction=auction, lot_id__in=gone_lot_ids).delete()
     return len(solved)

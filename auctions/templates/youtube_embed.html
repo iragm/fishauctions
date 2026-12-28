@@ -19,75 +19,86 @@
 </div>
 
 <script>
-  var tag = document.createElement('script');
-  tag.src = "https://www.youtube.com/iframe_api";
-  var firstScriptTag = document.getElementsByTagName('script')[0];
-  firstScriptTag.parentNode.insertBefore(tag, firstScriptTag);
+  // Two tutorials on one page include this twice; the API and these globals load once, and
+  // onYouTubeIframeAPIReady builds every player_ element not yet built.
+  if (!window.fishYouTubeEmbed) {
+    window.fishYouTubeEmbed = true;
+    var tag = document.createElement('script');
+    tag.src = "https://www.youtube.com/iframe_api";
+    var firstScriptTag = document.getElementsByTagName('script')[0];
+    firstScriptTag.parentNode.insertBefore(tag, firstScriptTag);
 
-  var players = {};
+    var players = {};
 
-  // Keep in step with the max-width of .video-container in auction_site.css.
-  var MAX_PLAYER_WIDTH = 875;
+    // Keep in step with the max-width of .video-container in auction_site.css.
+    var MAX_PLAYER_WIDTH = 875;
 
-  // The width the player has to play with. A container inside a closed `collapse` measures 0, so
-  // walk up until something has a width -- the ancestors above the collapse are laid out normally.
-  // clientWidth includes padding, and the ancestor we land on is usually a Bootstrap .container
-  // with a gutter, so take the padding back off or the player ends up wider than the box it is in.
-  function availableWidth(el) {
-    for (var node = el; node && node !== document.documentElement; node = node.parentElement) {
-      if (!node.clientWidth) {
-        continue;
+    // The width the player has to play with. A container inside a closed `collapse` measures 0, so
+    // walk up until something has a width -- the ancestors above the collapse are laid out normally.
+    // clientWidth includes padding, and the ancestor we land on is usually a Bootstrap .container
+    // with a gutter, so take the padding back off or the player ends up wider than the box it is in.
+    var availableWidth = function(el) {
+      for (var node = el; node && node !== document.documentElement; node = node.parentElement) {
+        if (!node.clientWidth) {
+          continue;
+        }
+        var style = window.getComputedStyle(node);
+        var inner = node.clientWidth - (parseFloat(style.paddingLeft) || 0) - (parseFloat(style.paddingRight) || 0);
+        if (inner > 0) {
+          return inner;
+        }
       }
-      var style = window.getComputedStyle(node);
-      var inner = node.clientWidth - (parseFloat(style.paddingLeft) || 0) - (parseFloat(style.paddingRight) || 0);
-      if (inner > 0) {
-        return inner;
+      return document.documentElement.clientWidth || MAX_PLAYER_WIDTH;
+    };
+
+    var playerSize = function(el) {
+      var width = Math.min(MAX_PLAYER_WIDTH, availableWidth(el));
+      return {width: Math.round(width), height: Math.round(width * 9 / 16)};
+    };
+
+    var onYouTubeIframeAPIReady = function() {
+      var videoElements = document.querySelectorAll('[id^=player_]');
+      videoElements.forEach(function(el) {
+        var videoId = el.id.replace('player_', '');
+        if (players[videoId]) {
+          return;
+        }
+        var size = playerSize(el.parentElement || el);
+        players[videoId] = new YT.Player(el.id, {
+          height: size.height,
+          width: size.width,
+          videoId: videoId,
+          playerVars: {
+            'playsinline': 1
+          },
+        });
+      });
+    };
+
+    var jumpToTime = function(videoId, seconds) {
+      if (players[videoId] && players[videoId].seekTo) {
+        players[videoId].seekTo(seconds, true);
+        players[videoId].playVideo();
       }
-    }
-    return document.documentElement.clientWidth || MAX_PLAYER_WIDTH;
-  }
+    };
 
-  function playerSize(el) {
-    var width = Math.min(MAX_PLAYER_WIDTH, availableWidth(el));
-    return {width: Math.round(width), height: Math.round(width * 9 / 16)};
-  }
-
-  function onYouTubeIframeAPIReady() {
-    var videoElements = document.querySelectorAll('[id^=player_]');
-    videoElements.forEach(function(el) {
-      var videoId = el.id.replace('player_', '');
-      var size = playerSize(el.parentElement || el);
-      players[videoId] = new YT.Player(el.id, {
-        height: size.height,
-        width: size.width,
-        videoId: videoId,
-        playerVars: {
-          'playsinline': 1
-        },
+    // Only does anything on a page whose stylesheet is stale; with the CSS loaded the box is fluid
+    // already and setSize writes attributes the CSS overrules.
+    window.addEventListener('resize', function() {
+      Object.keys(players).forEach(function(videoId) {
+        var player = players[videoId];
+        if (!player || !player.setSize || !player.getIframe) {
+          return;
+        }
+        var iframe = player.getIframe();
+        var size = playerSize(iframe.parentElement || iframe);
+        player.setSize(size.width, size.height);
       });
     });
+  } else if (window.YT && window.YT.Player) {
+    // A later include after the API is ready: build just the new player.
+    onYouTubeIframeAPIReady();
   }
-
-  function jumpToTime(videoId, seconds) {
-    if (players[videoId] && players[videoId].seekTo) {
-      players[videoId].seekTo(seconds, true);
-      players[videoId].playVideo();
-    }
-  }
-
-  // Only does anything on a page whose stylesheet is stale; with the CSS loaded the box is fluid
-  // already and setSize writes attributes the CSS overrules.
-  window.addEventListener('resize', function() {
-    Object.keys(players).forEach(function(videoId) {
-      var player = players[videoId];
-      if (!player || !player.setSize || !player.getIframe) {
-        return;
-      }
-      var iframe = player.getIframe();
-      var size = playerSize(iframe.parentElement || iframe);
-      player.setSize(size.width, size.height);
-    });
-  });
 </script>
 
 {% if chapters %}

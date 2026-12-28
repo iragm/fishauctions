@@ -586,7 +586,8 @@ class ClubEventViewTests(TestCase):
         response = self.client.get(reverse("club_event_edit", kwargs={"slug": self.club.slug, "pk": event.pk}))
         self.assertEqual(response.status_code, 200)
         form = response.context["form"]
-        self.assertEqual(sorted(form.fields), ["description", "title"])
+        # The picture and Facebook event are the club's too.
+        self.assertEqual(sorted(form.fields), ["description", "facebook_event_url", "picture", "title"])
         self.assertContains(response, "Edit event details")
         self.assertNotContains(response, "Delete event")
 
@@ -863,9 +864,11 @@ class ClubEventsEmbedTests(TestCase):
         self.client.force_login(self.member)
         self.assertEqual(self.client.get(integration).status_code, 403)
 
-        # The view's permission check runs before LoginRequiredMixin.
+        # Signed out is sent to sign in, like every other club page.
         self.client.logout()
-        self.assertEqual(self.client.get(integration).status_code, 403)
+        response = self.client.get(integration)
+        self.assertEqual(response.status_code, 302)
+        self.assertIn(reverse("account_login"), response["Location"])
 
     def test_the_snippet_is_a_script_tag_not_an_iframe(self):
         """The snippet is a script tag: WordPress mangles inline JS like `&&`."""

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+from collections import defaultdict
 from datetime import timedelta
 from typing import Any
 
@@ -116,16 +117,27 @@ def groups(days: int = 7, platform: str = "", fingerprint_prefix: str = "", limi
         )
         .order_by("-last_seen")[:limit]
     )
-    found = []
-    for group in summary:
-        mine = rows.filter(fingerprint=group["fingerprint"])
-        newest = mine.order_by("-createdon").first()
-        found.append(
-            {
-                **group,
-                "newest": newest,
-                "platforms": sorted(set(mine.values_list("platform", flat=True))),
-                "app_versions": sorted(set(mine.values_list("app_version", flat=True)) - {""}),
-            }
-        )
-    return found
+    summary = list(summary)
+    fingerprints = [group["fingerprint"] for group in summary]
+    # Two queries for every group together, not three per group.
+    platforms, versions = defaultdict(set), defaultdict(set)
+    for fingerprint, crash_platform, app_version in (
+        rows.filter(fingerprint__in=fingerprints).values_list("fingerprint", "platform", "app_version").distinct()
+    ):
+        platforms[fingerprint].add(crash_platform)
+        if app_version:
+            versions[fingerprint].add(app_version)
+    last_seen = {group["fingerprint"]: group["last_seen"] for group in summary}
+    newest = {}
+    for crash in rows.filter(fingerprint__in=fingerprints, createdon__in=set(last_seen.values())).order_by("pk"):
+        if crash.createdon == last_seen.get(crash.fingerprint):
+            newest[crash.fingerprint] = crash
+    return [
+        {
+            **group,
+            "newest": newest.get(group["fingerprint"]),
+            "platforms": sorted(platforms[group["fingerprint"]]),
+            "app_versions": sorted(versions[group["fingerprint"]]),
+        }
+        for group in summary
+    ]

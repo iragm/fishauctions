@@ -17,7 +17,6 @@ from .views import (
     MobileDeviceHeartbeatView,
     MobileDeviceRegisterView,
     MobileDeviceUnregisterView,
-    MobileGoogleAuthView,
     MobileLabelPrefsView,
     MobileLabelsPrintedView,
     MobileLastUsedAuctionView,
@@ -57,9 +56,6 @@ urlpatterns = [
     path("auth/login/", MobileLoginView.as_view(), name="mobile-auth-login"),
     path("auth/code/request/", MobileCodeRequestView.as_view(), name="mobile-auth-code-request"),
     path("auth/code/confirm/", MobileCodeConfirmView.as_view(), name="mobile-auth-code-confirm"),
-    # Legacy Google-only endpoint. Superseded by auth/social/ below, which runs allauth's pipeline
-    # for all three providers; kept alive until older installs age out.
-    path("auth/google/", MobileGoogleAuthView.as_view(), name="mobile-auth-google"),
     # Unified native social sign-in (apple / google / facebook).
     path("auth/social/", MobileSocialAuthView.as_view(), name="mobile-auth-social"),
     path("auth/social/complete/", MobileSocialCompleteView.as_view(), name="mobile-auth-social-complete"),

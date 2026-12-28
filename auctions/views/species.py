@@ -74,8 +74,13 @@ class SpeciesAutocomplete(LoginRequiredMixin, autocomplete.Select2QuerySetView):
                 | Q(common_names__name_normalized__icontains=normalize_species_name(self.q))
                 | Q(synonyms__name_normalized__icontains=normalize_species_name(self.q))
             ).distinct()
-        # Suggestions' ordering: freshwater and in-trade first (species_matching._rank).
-        return queryset.order_by("-freshwater", "trade_rank", "scientific_name")
+        # Suggestions' ordering: freshwater and in-trade first (species_matching._rank). Each label reads
+        # the recent renames (``Species.formerly_names``), so they come in two queries for the page.
+        return (
+            queryset.order_by("-freshwater", "trade_rank", "scientific_name")
+            .select_related("parent")
+            .prefetch_related("synonyms", "parent__synonyms")
+        )
 
     def get_result_label(self, result):
         # Plain text: none of the select2 boxes on this endpoint set data-html, so select2 escapes it

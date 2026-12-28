@@ -10,12 +10,15 @@
 <div class="container py-4">
   <h1 class="h4 mb-3">Report "{{ lot.lot_name }}"</h1>
 
+  {% comment %}/dmca/ 404s on a deployment with no copyright agent (auctions/dmca.py), so the note goes with it.{% endcomment %}
+  {% if dmca_configured %}
   <div class="help-note">
     <i class="bi bi-lightbulb-fill"></i>
     <div>
       Your photo used without permission? <a href="{% url 'dmca' %}">Send a copyright notice</a> instead.
     </div>
   </div>
+  {% endif %}
 
   <div class="row">
     <div class="col-12 col-lg-6">

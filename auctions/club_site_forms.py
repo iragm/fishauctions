@@ -472,7 +472,7 @@ class FooterForm(forms.Form):
     )
     FIELDS = ("footer_text", "footer_calendar", "footer_facebook", "footer_discord", "footer_instagram")
 
-    def __init__(self, data=None, *args, site=None, **kwargs):
+    def __init__(self, data=None, *args, site=None, can_manage=True, **kwargs):
         from django.urls import reverse
         from django.utils.html import format_html
 
@@ -491,7 +491,12 @@ class FooterForm(forms.Form):
                 continue
             field.disabled = True
             self.initial[name] = False
-            field.help_text = format_html('Not set yet: add it in <a href="{}">club setup</a>.', setup)
+            # Club setup is for the club's own editors; a website-only editor gets the words without the link.
+            field.help_text = (
+                format_html('Not set yet: add it in <a href="{}">club setup</a>.', setup)
+                if can_manage
+                else "Not set yet: add it in club setup."
+            )
 
     def save(self):
         site = self.site
@@ -558,7 +563,7 @@ class SiteFormForm(_SiteItemForm):
         ].help_text = "Answers are kept under Answers and emailed, and it closes once the places are taken."
         self.fields["event"].help_text = "Shown with the form."
         self.fields["notify"].help_text = "Up to five addresses of the club or its members, separated by commas."
-        self.fields["price"].help_text = "Per person, in whole dollars, paid by PayPal or Square. Blank for free."
+        self.fields["price"].help_text = "Per person, in whole dollars, paid online or at the event. Blank for free."
         self.fields["capacity"].help_text = "Blank for no limit."
         self.fields["is_open"].help_text = "Off keeps the form on the page but stops new answers."
         self.helper.layout = Layout(
@@ -588,9 +593,7 @@ class SiteFormForm(_SiteItemForm):
             cleaned["price"] = None
             cleaned["capacity"] = None
             cleaned["event"] = None
-        if cleaned["kind"] == SiteForm.KIND_EVENT and cleaned.get("price") and self.site:
-            if not site_forms.takes_payment(self.site.club):
-                self.add_error("price", "Connect PayPal or Square to take payments, or leave this blank.")
+        # A price with no PayPal or Square is paid at the event (visitor_form.html says so).
         return cleaned
 
 

@@ -34,154 +34,8 @@
   };
   {% endif %}
 
-  // Get compare parameter from URL if present
-  var compareSlug = new URLSearchParams(window.location.search).get('compare');
-  var compareParam = compareSlug ? '?compare=' + compareSlug : '';
-
   window.onload = function() {
     Chart.defaults.global.defaultFontColor = "#fff";
-    /* Commented out funnel chart AJAX - can be restored if users request it
-    $.ajax({
-      url: '{% url "auction_funnel_chart" slug=auction.slug %}',
-      success: function (data) {
-          var ctx = document.getElementById('funnel_chart').getContext('2d');
-          var funnelChart = {
-              type: 'funnel',
-              data: {
-                  datasets: [{
-                      data: data.data,
-                      backgroundColor: [
-                        'rgba(86, 53, 176, 0.4)',
-                        'rgba(217, 211, 41, 0.4)',
-                        'rgba(62, 184, 64, 0.4)',
-                        'rgba(166, 33, 27, 0.4)',
-                      ],
-                      hoverBackgroundColor: [
-                        'rgba(86, 53, 176, 0.8)',
-                        'rgba(217, 211, 41, 0.8)',
-                        'rgba(62, 184, 64, 0.8)',
-                        'rgba(166, 33, 27, 0.8)',
-                      ]
-                  }],
-                  labels: data.labels,
-              },
-                  options: {
-                      responsive: true,
-                      sort: 'desc',
-                      topWidth: 0,
-                      legend: {
-                          position: 'bottom'
-                      },
-                      title: {
-                          display: false,
-                          text: 'Chart.js Funnel Chart'
-                      },
-                      animation: {
-                          animateScale: true,
-                          animateRotate: true
-                      }
-                  }
-          }
-          new Chart(ctx, funnelChart);
-      }
-    });
-    */
-    {% if auction.is_online %}
-    /* Commented out lot_pie chart AJAX - can be restored if users request it
-    $.ajax({
-      url: '{% url "auction_lot_bidders" slug=auction.slug %}',
-      success: function (data) {
-          var ctx = document.getElementById('lot_pie').getContext('2d');
-          var pie = {
-            type: 'pie',
-            data: {
-              datasets: [{
-                data: data.data,
-                backgroundColor: [
-                  'rgba(86, 53, 176, 0.4)',
-                  'rgba(53, 170, 176, 0.4)',
-                  'rgba(53, 176, 106, 0.4)',
-                  'rgba(73, 199, 48, 0.4)',
-                  'rgba(186, 199, 48, 0.4)',
-                  'rgba(219, 135, 44, 0.4)',
-                  'rgba(235, 33, 33, 0.4)',
-                ],
-                hoverBackgroundColor: [
-                  'rgba(86, 53, 176, 0.8)',
-                  'rgba(53, 170, 176, 0.8)',
-                  'rgba(53, 176, 106, 0.8)',
-                  'rgba(73, 199, 48, 0.8)',
-                  'rgba(186, 199, 48, 0.8)',
-                  'rgba(219, 135, 44, 0.8)',
-                  'rgba(235, 33, 33, 0.8)',
-                ],
-                label: 'Dataset 1'
-              }],
-              labels: data.labels
-            },
-            options: {
-              responsive: true,
-              legend: {
-                    display: false
-                },
-            }
-          };
-          new Chart(ctx, pie);
-      }
-    });
-    */
-    {% endif %}
-    {% if auction.is_online %}
-    /* Commented out category popularity AJAX - can be restored if users request it
-    $.ajax({
-      url: '{% url "auction_lot_categories" slug=auction.slug %}',
-      success: function (data) {
-          var ctx = document.getElementById('categories').getContext('2d');
-          var categories = {
-            type: 'bar',
-            data: {
-                labels: data.labels,
-                datasets: [{
-                  label: 'Percent of all lots',
-                  backgroundColor: 'rgba(52, 152, 219, 0.4)',
-                  hoverBackgroundColor: 'rgba(52, 152, 219, 0.8)',
-                  data: data.lots
-                },
-                {
-                  label: 'Percent of all views',
-                  backgroundColor: 'rgba(217, 211, 41, 0.4)',
-                  hoverBackgroundColor: 'rgba(217, 211, 41, 0.8)',
-                  data: data.views
-                },
-                {
-                  label: 'Percent of all bids',
-                  backgroundColor: 'rgba(62, 184, 64, 0.4)',
-                  hoverBackgroundColor: 'rgba(62, 184, 64, 0.8)',
-                  data: data.bids
-                },
-                {
-                  label: 'Percent of total volume',
-                  backgroundColor: 'rgba(166, 33, 27, 0.4)',
-                  hoverBackgroundColor: 'rgba(166, 33, 27, 0.8)',
-                  data: data.volumes
-                }
-              ]
-            },
-            options: {
-                legend: {
-                    display: true
-                },
-                title: {
-                    display: false,
-                    text: 'Category popularity'
-                }
-            }
-          }
-          new Chart(ctx, categories);
-     }
-    });
-    */
-    {% endif %}
 };
 
 // Helper function to create bar chart with comparison data
@@ -608,19 +462,9 @@ function createScatterChart(canvasId, mainData, compareData, mainTitle, compareT
 <script type="text/javascript">
   var mainData = {{ stats_activity_json|safe }};
   var compareData = {% if compare_auction and compare_stats_activity_json %}{{ compare_stats_activity_json|safe }}{% else %}null{% endif %};
-  createLineChart('activity', mainData, compareData, '{{ auction.title }}', '{{ compare_auction.title|default:"" }}', null);
+  createLineChart('activity', mainData, compareData, '{{ auction.title|escapejs }}', '{{ compare_auction.title|default:""|escapejs }}', null);
 </script>
 
-            {% if auction.is_online %}
-            <!-- Commented out funnel chart - can be restored if users request it
-            <h4>User engagement</h4>
-            Number of users who viewed lots, logged in, bid, and won lots in this auction.
-            <canvas id="funnel_chart"></canvas>
-            <span><br>In order for the auction to succeed, users must<ol><li>Visit the site</li><li>See a lot they like</li><li>Sign up for an account</li><li>Place a bid</li><li>Up their bid if they are outbid</li></ol>
-              This graph represents "friction" in this process.  At each step, some number of people will give up.  Ideally, every user who viewed a lot would win at least a lot or two, meaning there would be very little change as you move down the graph.<br><br>Remember that this graph only indicates people who visited the auction site, we can't know how many people are (for example) aware of your club but don't know about the auction, or have heard about the auction but didn't have a link for the site.</span>
-            <br>
-            -->
-            {% endif %}
 <br><h4>Promotions and join reminders</h4>
 <p class="text-muted small">{% if auction.allow_mailing_lots and not auction.location_with_location_qs.count %}No join reminders: this auction has no in-person pickup location.{% else %}People who view without joining get a reminder a day later.{% endif %}</p>
 <div class="table-responsive">
@@ -851,26 +695,10 @@ function createScatterChart(canvasId, mainData, compareData, mainTitle, compareT
             <script type="text/javascript">
               var mainData = {{ stats_lot_sell_prices_json|safe }};
               var compareData = {% if compare_auction and compare_stats_lot_sell_prices_json %}{{ compare_stats_lot_sell_prices_json|safe }}{% else %}null{% endif %};
-              createBarChart('lot_prices', mainData, compareData, '{{ auction.title }}', '{{ compare_auction.title|default:"" }}');
+              createBarChart('lot_prices', mainData, compareData, '{{ auction.title|escapejs }}', '{{ compare_auction.title|default:""|escapejs }}');
             </script>
             <br>
               <br><br>
-            {% if auction.is_online %}
-            <!-- Commented out competition for lots and category popularity - can be restored if users request them
-            <h4>Competition for lots</h4>
-            How many bidders were there per lot?
-            <canvas id="lot_pie"></canvas>
-            <br>Ideally, each lot would have at least 2-3 bidders -- having at least two people who "must have" a lot means that lot will sell for what it's worth.<br><br>Lots of lots with few bidders means you need to attract more buyers next time.<br>Lots of lots with lots of bidders means your auction can support more sellers.
-            <br><br>
-            <h4>Category popularity</h4>
-            Relative popularity of categories by views and by number of lots.  Click a label to change the chart.<br>
-            <canvas id="categories"></canvas>
-            <br>
-            This chart is a good way to look at the popularity of different categories in your auction.<br><br>
-            If there is equal supply, interest, and demand in a category, views/bids/number of lots should be the same height (and determined by the number of lots).  When they are different, you can get some interesting info from this graph.
-            For example, categories with more bids are likely to be in higher demand, especially if views are lower.  Categories with lots of views but no bids may be something people are curious about, but don't actually want.  To wit: <i>What's this tequila fish?  Oh, it's a gray livebearer, never mind.</i>
-            -->
-            {% endif %}
 {% if not auction.is_online %}
 <p></p>
 <h4>Attrition</h4>
@@ -879,7 +707,7 @@ function createScatterChart(canvasId, mainData, compareData, mainTitle, compareT
 <script type="text/javascript">
   var mainData = {{ stats_attrition_json|safe }};
   var compareData = {% if compare_auction and compare_stats_attrition_json %}{{ compare_stats_attrition_json|safe }}{% else %}null{% endif %};
-  createScatterChart('attrition', mainData, compareData, '{{ auction.title }}', '{{ compare_auction.title|default:"" }}', true);
+  createScatterChart('attrition', mainData, compareData, '{{ auction.title|escapejs }}', '{{ compare_auction.title|default:""|escapejs }}', true);
 </script>
 <div>This graph shows lot sell price, graphed against the minutes into the auction.  Generally, prices tend to decrease the longer an auction runs.  (And if you can't see a decrease on this graph, awesome!)  Attrition is often the largest issue in big auctions.  You can counteract it with:
   <ul>
@@ -895,7 +723,7 @@ function createScatterChart(canvasId, mainData, compareData, mainTitle, compareT
 <script type="text/javascript">
   var mainData = {{ stats_auctioneer_speed_json|safe }};
   var compareData = {% if compare_auction and compare_stats_auctioneer_speed_json %}{{ compare_stats_auctioneer_speed_json|safe }}{% else %}null{% endif %};
-  createScatterChart('auctioneer', mainData, compareData, '{{ auction.title }}', '{{ compare_auction.title|default:"" }}', false);
+  createScatterChart('auctioneer', mainData, compareData, '{{ auction.title|escapejs }}', '{{ compare_auction.title|default:""|escapejs }}', false);
 </script>
 <p class="text-muted small">Time since the previous lot sold; gaps over 3 minutes are skipped.</p>
 {% endif %}
@@ -905,7 +733,7 @@ function createScatterChart(canvasId, mainData, compareData, mainTitle, compareT
 <script type="text/javascript">
   var mainData = {{ stats_travel_distance_json|safe }};
   var compareData = {% if compare_auction and compare_stats_travel_distance_json %}{{ compare_stats_travel_distance_json|safe }}{% else %}null{% endif %};
-  createBarChart('distances_traveled', mainData, compareData, '{{ auction.title }}', '{{ compare_auction.title|default:"" }}');
+  createBarChart('distances_traveled', mainData, compareData, '{{ auction.title|escapejs }}', '{{ compare_auction.title|default:""|escapejs }}');
 </script>
 <p class="text-muted small">Only people who joined on this site; some locations are rough guesses from IP address.</p>
 <p></p>
@@ -914,7 +742,7 @@ function createScatterChart(canvasId, mainData, compareData, mainTitle, compareT
 <script type="text/javascript">
   var mainData = {{ stats_previous_auctions_json|safe }};
   var compareData = {% if compare_auction and compare_stats_previous_auctions_json %}{{ compare_stats_previous_auctions_json|safe }}{% else %}null{% endif %};
-  createBarChart('auction_stats_previous_auctions', mainData, compareData, '{{ auction.title }}', '{{ compare_auction.title|default:"" }}');
+  createBarChart('auction_stats_previous_auctions', mainData, compareData, '{{ auction.title|escapejs }}', '{{ compare_auction.title|default:""|escapejs }}');
 </script>
 <p class="text-muted small">Across every auction on the site; people with no email are left out.</p>
 
@@ -924,7 +752,7 @@ function createScatterChart(canvasId, mainData, compareData, mainTitle, compareT
 <script type="text/javascript">
   var mainData = {{ stats_lots_submitted_json|safe }};
   var compareData = {% if compare_auction and compare_stats_lots_submitted_json %}{{ compare_stats_lots_submitted_json|safe }}{% else %}null{% endif %};
-  createBarChart('auction_stats_lots_submitted', mainData, compareData, '{{ auction.title }}', '{{ compare_auction.title|default:"" }}');
+  createBarChart('auction_stats_lots_submitted', mainData, compareData, '{{ auction.title|escapejs }}', '{{ compare_auction.title|default:""|escapejs }}');
 </script>
 Most people will add very few lots to an auction, but it's worth considering those people, as how their lots do will impact whether or not they come back.  Only people who actually bought or sold a lot are included here -- if someone joined your auction but didn't participate, they won't appear in any column of this graph.
 {% if auction.multi_location %}
@@ -934,7 +762,7 @@ Most people will add very few lots to an auction, but it's worth considering tho
 <script type="text/javascript">
   var mainData = {{ stats_location_volume_json|safe }};
   var compareData = {% if compare_auction and compare_stats_location_volume_json %}{{ compare_stats_location_volume_json|safe }}{% else %}null{% endif %};
-  createBarChart('auction_stats_location_volume', mainData, compareData, '{{ auction.title }}', '{{ compare_auction.title|default:"" }}');
+  createBarChart('auction_stats_location_volume', mainData, compareData, '{{ auction.title|escapejs }}', '{{ compare_auction.title|default:""|escapejs }}');
 </script>
 {% endif %}
 <p></p>
@@ -943,7 +771,7 @@ Most people will add very few lots to an auction, but it's worth considering tho
 <script type="text/javascript">
   var mainData = {{ stats_feature_use_json|safe }};
   var compareData = {% if compare_auction and compare_stats_feature_use_json %}{{ compare_stats_feature_use_json|safe }}{% else %}null{% endif %};
-  createBarChart('auction_stats_feature_use', mainData, compareData, '{{ auction.title }}', '{{ compare_auction.title|default:"" }}');
+  createBarChart('auction_stats_feature_use', mainData, compareData, '{{ auction.title|escapejs }}', '{{ compare_auction.title|default:""|escapejs }}');
 </script>
 How many of your users are taking advantage of features on this webiste?
 <div>These measure the percent of users who <b>could</b> be taking advantage of the feature, which means:</div>
@@ -960,7 +788,7 @@ How many of your users are taking advantage of features on this webiste?
 <script type="text/javascript">
   var mainData = {{ stats_referrers_json|safe }};
   var compareData = {% if compare_auction and compare_stats_referrers_json %}{{ compare_stats_referrers_json|safe }}{% else %}null{% endif %};
-  createBarChart('auction_stats_referrers', mainData, compareData, '{{ auction.title }}', '{{ compare_auction.title|default:"" }}');
+  createBarChart('auction_stats_referrers', mainData, compareData, '{{ auction.title|escapejs }}', '{{ compare_auction.title|default:""|escapejs }}');
 </script>
 {% if auction.get_stat_join_sources.labels or compare_auction.get_stat_join_sources.labels %}
 <h4>How people who joined found it</h4>
@@ -968,7 +796,7 @@ How many of your users are taking advantage of features on this webiste?
 <script type="text/javascript">
   var mainData = {{ stats_join_sources_json|safe }};
   var compareData = {% if compare_auction and compare_stats_join_sources_json %}{{ compare_stats_join_sources_json|safe }}{% else %}null{% endif %};
-  createBarChart('auction_stats_join_sources', mainData, compareData, '{{ auction.title }}', '{{ compare_auction.title|default:"" }}');
+  createBarChart('auction_stats_join_sources', mainData, compareData, '{{ auction.title|escapejs }}', '{{ compare_auction.title|default:""|escapejs }}');
 </script>
 {% endif %}
 

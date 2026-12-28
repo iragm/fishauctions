@@ -281,6 +281,9 @@ class LotConsumer(WebsocketConsumer):
         # emails admins (see fishauctions/asgi.py).
         if self.room_group_name:
             async_to_sync(self.channel_layer.group_discard)(self.room_group_name, self.channel_name)
+        # The private group too, or every closed tab stays in it until the channel layer expires it.
+        if self.user_room_name:
+            async_to_sync(self.channel_layer.group_discard)(self.user_room_name, self.channel_name)
         if self.lot is None:
             return
         # 'seen' drives lot notifications for the lot's owner.

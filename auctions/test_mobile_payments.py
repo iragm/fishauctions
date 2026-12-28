@@ -4,6 +4,7 @@ from decimal import Decimal
 from unittest.mock import MagicMock, patch
 
 from django.contrib.auth.models import User
+from django.test import override_settings
 from django.urls import reverse
 
 from auctions.models import (
@@ -574,6 +575,8 @@ class SquareSellerRoutingTests(StandardTestCase):
         self.assertIsNone(self.pay_invoice.club_id)
         self.assertEqual(PaymentService._get_seller_for_invoice(self.pay_invoice), club_seller)
 
+    # Outside single-club mode, running the auction is enough (inside it, see test_triage_2026_12_hi).
+    @override_settings(SINGLE_CLUB_MODE=False)
     def test_tap_to_pay_hands_out_club_token_not_creator_token(self):
         from auctions.mobile.services.payments import PaymentService
         from auctions.models import SQUARE_TAP_TO_PAY_SCOPE
