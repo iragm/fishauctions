@@ -682,7 +682,7 @@ this only quotes its opening sentence.
 - **`test_mcp_permissions.py`** (724 lines)
   Every tool on ``/mcp/``, run against somebody else's club and auction.
   `secrets`, `CrossTenantTestCase`, `NobodyElsesDataTests`, `NobodyElsesRowsTests`, `NothingCrashesInsteadOfRefusingTests`, `PrintLabelsByPrimaryKeyTests`, `AuctionSetupBelongsToTheAuctionTests`, `ClubSetupBelongsToTheClubTests`
-- **`test_mcp_problems.py`** (233 lines)
+- **`test_mcp_problems.py`** (232 lines)
   The server's own list of tool problems (``auctions/mcp/problems.py``): what counts, the weekly
   `SignalTests`, `MismatchTests`, `CollectTests`, `UsageFitsTests`, `ShapeTests`
 - **`test_mcp_reliability.py`** (248 lines)

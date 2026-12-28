@@ -2,7 +2,6 @@
 feature request, and whether a fix held."""
 
 import datetime
-import json
 from types import SimpleNamespace
 from unittest.mock import patch
 
