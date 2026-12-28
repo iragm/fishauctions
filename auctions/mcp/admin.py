@@ -1721,28 +1721,33 @@ def mcp_usage(request, params: dict[str, Any]) -> dict[str, Any]:
     return _ok(summary, **found)
 
 
-#: Characters ``mcp_usage`` leaves for the envelope under ``tools.MAX_RESULT_CHARS``: the summary, and
-#: what :func:`private_result` adds when it fences club names and redacts.
-_USAGE_HEADROOM = 3000
+#: Characters ``mcp_usage`` leaves for the envelope under ``tools.MAX_RESULT_CHARS``: the summary and ``ok``.
+_USAGE_HEADROOM = 2000
 
 
 def _fit_the_answer(found: dict[str, Any], keys: tuple[str, ...] | None = None) -> None:
     """Shorten the longest lists until the report fits one answer as this endpoint sends it, and say
     under ``shortened_to_fit`` how many rows each lost.
 
-    Measured as :func:`_admin_text` renders it: this endpoint indents, and a report sized against
-    compact JSON came back "too big to send" all the same.
+    Measured as :func:`private_result` will send it: this endpoint fences club names and indents, and a
+    report sized against compact JSON came back "too big to send" all the same.
     """
     budget = tools.MAX_RESULT_CHARS - _USAGE_HEADROOM
     cut: dict[str, int] = {}
     if keys is None:
         keys = (*USAGE_OVERVIEW_ROWS, "skills_asked_for")
-    while len(_admin_text(found)) > budget:
+    pattern = club_name_pattern()
+
+    def sent(value: Any) -> str:
+        # As private_result will send it: club names fenced, contact details redacted, indented.
+        return _admin_text(private(_fence_names_in(value, pattern) if pattern else value))
+
+    while len(sent(found)) > budget:
         lists = [key for key in keys if len(found.get(key) or []) > 1]
         if not lists:
             break
         # The longest list loses half its rows; lists are most or newest first, so the tail goes.
-        key = max(lists, key=lambda name: len(_admin_text(found[name])))
+        key = max(lists, key=lambda name: len(sent(found[name])))
         keep = len(found[key]) // 2
         cut[key] = cut.get(key, 0) + len(found[key]) - keep
         found[key] = found[key][:keep]
@@ -3083,13 +3088,11 @@ def set_interest(request, params: dict[str, Any]) -> dict[str, Any]:
 MAX_CONTACT_MESSAGES = 50
 
 
-def _contact_messages(params: dict[str, Any]) -> tuple[list, str]:
-    """The contact messages a ``mark_contact_handled`` step names, and why it can't run (or ``""``)."""
-    from auctions.models import ContactMessage
-
+def _contact_numbers(params: dict[str, Any]) -> tuple[list[int], str]:
+    """The message numbers a ``mark_contact_handled`` step names, once each, and why they're unusable (or ``""``)."""
     raw = params.get("messages")
     items = raw if isinstance(raw, list) else str(raw if raw is not None else "").replace(",", " ").split()
-    numbers = []
+    numbers: list[int] = []
     for item in items:
         number = item if type(item) is int else int(item) if str(item).strip().isdecimal() else None
         if number is None or number < 1:
@@ -3100,11 +3103,23 @@ def _contact_messages(params: dict[str, Any]) -> tuple[list, str]:
         return [], "Say which messages: their message_number from read_contact_queue."
     if len(numbers) > MAX_CONTACT_MESSAGES:
         return [], f"At most {MAX_CONTACT_MESSAGES} messages in one step."
+    return numbers, ""
+
+
+def _contact_messages(params: dict[str, Any], strict: bool = True) -> tuple[list, str]:
+    """The contact messages a ``mark_contact_handled`` step names, and why it can't run (or ``""``).
+    Not ``strict``, a number that no longer exists is left out rather than refused: spam is usually
+    deleted by hand, and one deleted between proposing and approving mustn't strand the rest."""
+    from auctions.models import ContactMessage
+
+    numbers, problem = _contact_numbers(params)
+    if problem:
+        return [], problem
     found = {message.pk: message for message in ContactMessage.objects.filter(pk__in=numbers)}
     missing = [str(number) for number in numbers if number not in found]
-    if missing:
+    if missing and strict:
         return [], f"There is no contact message {', '.join(missing)}."
-    return [found[number] for number in numbers], ""
+    return [found[number] for number in numbers if number in found], ""
 
 
 def _contact_handled_problem(params: dict[str, Any]) -> str:
@@ -3122,15 +3137,18 @@ def mark_contact_handled(request, params: dict[str, Any]) -> dict[str, Any]:
 
     if not request.user.is_superuser:
         raise PermissionDenied
-    messages, problem = _contact_messages(params)
+    messages, problem = _contact_messages(params, strict=False)
     if problem:
         return _error(problem)
     marked = ContactMessage.objects.filter(pk__in=[message.pk for message in messages], handled=False).update(
         handled=True
     )
     already = len(messages) - marked
+    gone = len(_contact_numbers(params)[0]) - len(messages)
     summary = f"Marked {marked} contact message{'' if marked == 1 else 's'} handled"
-    return _ok(summary + (f"; {already} already were." if already else "."), marked=marked)
+    summary += f"; {already} already were" if already else ""
+    summary += f"; {gone} no longer exist{'s' if gone == 1 else ''}" if gone else ""
+    return _ok(summary + ".", marked=marked)
 
 
 def _blocked_email(params: dict[str, Any]) -> tuple[str, str]:

@@ -894,6 +894,19 @@ class AdminJobProposalTests(AdminEndpointCase):
         self.assertEqual(proposal.status, AgentProposal.STATUS_APPLIED, proposal.results)
         self.assertIn("2 already were", proposal.results[0]["said"])
 
+    def test_a_contact_message_deleted_before_approval_leaves_the_rest_marked(self):
+        from auctions.models import ContactMessage
+
+        kept = ContactMessage.objects.create(name="A", email="a@example.com", message="spam one")
+        deleted = ContactMessage.objects.create(name="B", email="b@example.com", message="spam two")
+        self.assertFalse(self.propose("mark_contact_handled", {"messages": f"{kept.pk},{deleted.pk}"})["isError"])
+        deleted.delete()
+        proposal = self.approve()
+        self.assertEqual(proposal.status, AgentProposal.STATUS_APPLIED, proposal.results)
+        kept.refresh_from_db()
+        self.assertTrue(kept.handled)
+        self.assertIn("1 no longer exists", proposal.results[0]["said"])
+
     def test_a_contact_form_domain_is_blocked_only_once_approved(self):
         from auctions.models import BlockedEmailDomain
 

@@ -1328,16 +1328,19 @@ class WebformSkillTests(DonationTestMixin, TestCase):
         vendor = DonationVendor.objects.get(club=self.club, name="Chain Pets")
         self.assertEqual(vendor.contact_method, DonationVendor.CONTACT_WEBFORM)
         self.assertFalse(vendor.can_be_contacted)
+        # It stays editable without the form's address.
+        result = self._run("update_donation_vendor", {"vendor": "Chain Pets", "context": "gave gift cards"})
+        self.assertTrue(result["ok"], result)
 
     def test_an_address_already_used_points_at_the_vendor_to_update(self):
         DonationVendor.objects.create(club=self.club, name="Reef Shop", email="hello@reef.example")
         result = self._run("add_donation_vendor", {"name": "Reef Shop Two", "email": "hello@reef.example"})
         self.assertIn("already uses this email", result["error"])
-        self.assertIn("update_donation_vendor with vendor=“Reef Shop”", result["error"])
+        self.assertIn("update_donation_vendor with vendor=«Reef Shop»", result["error"])
 
     def test_a_vendor_not_found_names_the_closest(self):
         result = self._run("describe_donation_vendor", {"vendor": "Big Bx Pets"})
-        self.assertIn("Closest: “Big Box Pets”", result["error"])
+        self.assertIn("Closest: «Big Box Pets»", result["error"])
         result = self._run("describe_donation_vendor", {"vendor": "big bx pets"})
         self.assertIn("Big Box Pets", result["error"])
 

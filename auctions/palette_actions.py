@@ -7635,7 +7635,7 @@ def _resolve_vendor(club, hint: str):
             close = [lowered[name] for name in difflib.get_close_matches(hint.lower(), list(lowered), n=3, cutoff=0.6)]
         message = f"I couldn't find a donation vendor called “{hint}” in {club.name}."
         if close:
-            message += " Closest: " + ", ".join(f"“{name}”" for name in close) + "."
+            message += " Closest: " + ", ".join(untrusted_short(name) for name in close) + "."
         return None, _error(message)
     if len(matches) > 1:
         return None, _need(
@@ -7959,7 +7959,7 @@ def add_donation_vendor(request, params: dict[str, Any]) -> dict[str, Any]:
             # Agents retried the same add; the row they wanted to change is the one already there.
             problem = _error(
                 f"{problem.get('error', '')} To change that vendor, call "
-                f"update_donation_vendor with vendor=“{form.email_owner.name}”."
+                f"update_donation_vendor with vendor={untrusted_short(form.email_owner.name)}."
             )
         return problem
     logo, problem = _logo_from_params(params)

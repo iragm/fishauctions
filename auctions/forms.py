@@ -6855,7 +6855,9 @@ class DonationVendorForm(forms.ModelForm):
         cleaned_data = super().clean()
         method = cleaned_data.get("contact_method")
         missing = not (cleaned_data.get("contact_url") or "").strip()
-        if self.require_form_url and method == DonationVendor.CONTACT_WEBFORM and missing:
+        # One saved without it stays editable: a status or a note mustn't wait on somebody finding the form.
+        already = self.instance.pk and self.instance.contact_method == method and not self.instance.contact_url
+        if self.require_form_url and method == DonationVendor.CONTACT_WEBFORM and missing and not already:
             self.add_error("contact_url", "Which page is their request form on?")
         for name, default in self._KEPT_WHEN_ABSENT.items():
             absent = name not in self.data or (name == "show_on_site" and cleaned_data.get(name) is None)
