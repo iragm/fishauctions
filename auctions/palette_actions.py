@@ -5976,7 +5976,15 @@ def find_speakers(request, params: dict[str, Any]) -> dict[str, Any]:
     if not rows:
         return {"found": False, "speakers": [], "summary": f"No speakers in the directory match that{where}."}
     summary = f"{total} speaker{'s' if total != 1 else ''} match{'' if total != 1 else 'es'}{where}."
-    return {"found": True, "speakers": rows, "summary": summary + _showing(total, limit, offset)}
+    # count, offset and showing let a page too big to send be cut to what fits rather than refused.
+    return {
+        "found": True,
+        "speakers": rows,
+        "count": total,
+        "offset": offset,
+        "showing": len(rows),
+        "summary": summary + _showing(total, limit, offset),
+    }
 
 
 def _speaker_tag_value(text: str) -> str | None:
@@ -7618,7 +7626,17 @@ def _resolve_vendor(club, hint: str):
         return exact, None
     matches = list(vendors.filter(Q(name__icontains=hint) | Q(contact_name__icontains=hint))[: AMBIGUOUS_LIMIT + 1])
     if not matches:
-        return None, _error(f"I couldn't find a donation vendor called “{hint}” in {club.name}.")
+        import difflib
+
+        names = list(vendors.values_list("name", flat=True))
+        close = difflib.get_close_matches(hint, names, n=3, cutoff=0.6)
+        if not close:
+            lowered = {name.lower(): name for name in names}
+            close = [lowered[name] for name in difflib.get_close_matches(hint.lower(), list(lowered), n=3, cutoff=0.6)]
+        message = f"I couldn't find a donation vendor called “{hint}” in {club.name}."
+        if close:
+            message += " Closest: " + ", ".join(untrusted_short(name) for name in close) + "."
+        return None, _error(message)
     if len(matches) > 1:
         return None, _need(
             f"There's more than one vendor matching “{hint}” in {club.name}. Which one?",
@@ -7934,8 +7952,16 @@ def add_donation_vendor(request, params: dict[str, Any]) -> dict[str, Any]:
             else "",
         },
     )
+    form.require_form_url = False  # the summary says to add it later, and update_donation_vendor can
     if not form.is_valid():
-        return _form_problem(form)
+        problem = _form_problem(form)
+        if "email" in form.errors and form.email_owner:
+            # Agents retried the same add; the row they wanted to change is the one already there.
+            problem = _error(
+                f"{problem.get('error', '')} To change that vendor, call "
+                f"update_donation_vendor with vendor={untrusted_short(form.email_owner.name)}."
+            )
+        return problem
     logo, problem = _logo_from_params(params)
     if problem:
         return problem
@@ -7963,6 +7989,8 @@ def add_donation_vendor(request, params: dict[str, Any]) -> dict[str, Any]:
     summary = f"Added {vendor.name} to {club.name}'s donation vendors."
     if vendor.unsubscribed:
         summary += " That address unsubscribed from donation requests, so they're marked do not contact."
+    elif vendor.contact_method == DonationVendor.CONTACT_WEBFORM and not vendor.contact_url:
+        summary += " No request form page yet: update_donation_vendor with contact_url once you have it."
     elif vendor.contacted_off_site:
         summary += (
             f" They're contacted by {vendor.get_contact_method_display().lower()}, so asking them is "
@@ -16921,7 +16949,10 @@ register(
                 "string, optional, default email. How this business takes a donation request: email, "
                 "webform (a form on their own site), phone, or in person. Chains are usually webform."
             ),
-            "contact_url": ("string, optional. The page their request form is on, for contact_method=webform."),
+            "contact_url": (
+                "string, optional. The page their request form is on, for contact_method=webform; "
+                "add it later if you don't have it yet."
+            ),
             "context": (
                 "string, optional. What they sell, what they gave last time, who introduced them — "
                 "it goes to whoever writes the email, so it is the difference between a good "
@@ -18132,6 +18163,10 @@ def list_documents(request, params: dict[str, Any]) -> dict[str, Any]:
         return {"documents": [], "summary": "There's nothing in any library you can see that matches."}
     return {
         "documents": rows,
+        # count, offset and showing let a page too big to send be cut to what fits rather than refused.
+        "count": total,
+        "offset": offset,
+        "showing": len(rows),
         "summary": f"{total} documents in the library.{_showing(total, limit, offset)}",
         **_about(clubs=[document.club for document in page if document.club_id]),
     }

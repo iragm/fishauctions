@@ -1619,9 +1619,35 @@ def _palette_writes_run(days: int = 90) -> list[dict[str, Any]]:
     return found[:15]
 
 
+#: ``section`` names for :func:`mcp_usage`: each pages one of the report's lists with limit and offset.
+USAGE_SECTIONS = {
+    "clients": "by_client",
+    "tools": "by_tool",
+    "failures": "what_went_wrong",
+    "searches": "recent_searches",
+    "conversations": "recent_conversations",
+}
+
+#: Rows of each list the overview shows; the rest are counted under ``more`` and paged by ``section``.
+USAGE_OVERVIEW_ROWS = {
+    "by_client": 10,
+    "by_tool": 15,
+    "what_went_wrong": 15,
+    "recent_searches": 10,
+    "recent_conversations": 5,
+}
+
+#: Rows a ``section`` page shows by default, and at most.
+USAGE_PAGE, USAGE_PAGE_MAX = 25, 100
+
+
 def mcp_usage(request, params: dict[str, Any]) -> dict[str, Any]:
     """How other people's agents and ``/ai/`` got on lately (:func:`auctions.mcp.usage.report`), with
-    everything a member or their agent wrote fenced."""
+    everything a member or their agent wrote fenced.
+
+    The overview shows the top of each list and counts the rest; ``section`` pages one list through. A
+    busy week answered "too big to send" to every call, so the weekly review couldn't read it at all.
+    """
     from . import usage
 
     days = min(max(_int(params, "days", 7) or 7, 1), 90)
@@ -1640,7 +1666,13 @@ def mcp_usage(request, params: dict[str, Any]) -> dict[str, Any]:
             f", most from {mine['by_tool'][0]['tool']} ({mine['by_tool'][0]['chars']:,})." if mine["by_tool"] else "."
         )
         return _ok(summary, **mine)
-    found = usage.report(days, conversations=min(max(_int(params, "conversations", 20) or 20, 1), 100))
+    section = (_str(params, "section") or "").lower()
+    if section and section not in USAGE_SECTIONS:
+        return _error(f"section is one of {', '.join(USAGE_SECTIONS)}, or leave it out for the overview.")
+    conversations = _int(params, "conversations")
+    if section != "conversations":
+        conversations = min(max(conversations, 0), 100) if conversations is not None else None
+    found = usage.report(days, conversations=None if section == "conversations" else conversations)
 
     for client in found["by_client"]:
         client["client"] = fence(client["client"])  # an OAuth client names itself
@@ -1658,28 +1690,67 @@ def mcp_usage(request, params: dict[str, Any]) -> dict[str, Any]:
     found["ai_page"]["marked_not_helpful"] = [fence(query) for query in found["ai_page"]["marked_not_helpful"]]
     found["skills_asked_for"] = [fence(skill) for skill in found["skills_asked_for"]]
     summary = found.pop("summary")
+    if section:
+        key = USAGE_SECTIONS[section]
+        rows = found[key]
+        limit = min(max(_int(params, "limit", USAGE_PAGE) or USAGE_PAGE, 1), USAGE_PAGE_MAX)
+        offset = max(_int(params, "offset", 0) or 0, 0)
+        page = rows[offset : offset + limit]
+        result = {"days": days, "section": section, "count": len(rows), "offset": offset, key: page}
+        _fit_the_answer(result, keys=(key,))
+        result.pop("shortened_to_fit", None)  # next_offset already starts where the cut did
+        result["showing"] = len(result[key])
+        if offset + result["showing"] < len(rows):
+            result["next_offset"] = offset + result["showing"]
+        return _ok(summary + palette_actions._showing(len(rows), result["showing"], offset), **result)
+    more = {}
+    for key, rows in USAGE_OVERVIEW_ROWS.items():
+        if key == "recent_conversations" and conversations is not None:
+            rows = conversations
+        if len(found[key]) > rows:
+            more[key] = len(found[key]) - rows
+            found[key] = found[key][:rows]
     _fit_the_answer(found)
+    for key, cut in found.pop("shortened_to_fit", {}).items():
+        more[key] = more.get(key, 0) + cut
+    if more:
+        found["more"] = more
+        found["see_the_rest"] = (
+            f"section={'|'.join(USAGE_SECTIONS)} with limit and offset pages through one list, most or newest first."
+        )
     return _ok(summary, **found)
 
 
-#: Characters ``mcp_usage`` leaves for the envelope under ``tools.MAX_RESULT_CHARS``.
+#: Characters ``mcp_usage`` leaves for the envelope under ``tools.MAX_RESULT_CHARS``: the summary and ``ok``.
 _USAGE_HEADROOM = 2000
 
 
-def _fit_the_answer(found: dict[str, Any]) -> None:
-    """Shorten the longest lists until the report fits one answer, and say what was cut.
+def _fit_the_answer(found: dict[str, Any], keys: tuple[str, ...] | None = None) -> None:
+    """Shorten the longest lists until the report fits one answer as this endpoint sends it, and say
+    under ``shortened_to_fit`` how many rows each lost.
 
-    A busy week answered "too big to send" whatever ``conversations`` asked for, so the report the
-    weekly review reads came back empty.
+    Measured as :func:`private_result` will send it: this endpoint fences club names and indents, and a
+    report sized against compact JSON came back "too big to send" all the same.
     """
     budget = tools.MAX_RESULT_CHARS - _USAGE_HEADROOM
     cut: dict[str, int] = {}
-    for key in ("recent_searches", "recent_conversations", "by_tool", "what_went_wrong", "recent_conversations"):
-        while len(json.dumps(found, default=str, ensure_ascii=False)) > budget and len(found.get(key) or []) > 1:
-            keep = len(found[key]) // 2
-            cut[key] = cut.get(key, 0) + len(found[key]) - keep
-            # Newest last for the two recent lists, most first for the rest.
-            found[key] = found[key][-keep:] if key.startswith("recent") else found[key][:keep]
+    if keys is None:
+        keys = (*USAGE_OVERVIEW_ROWS, "skills_asked_for")
+    pattern = club_name_pattern()
+
+    def sent(value: Any) -> str:
+        # As private_result will send it: club names fenced, contact details redacted, indented.
+        return _admin_text(private(_fence_names_in(value, pattern) if pattern else value))
+
+    while len(sent(found)) > budget:
+        lists = [key for key in keys if len(found.get(key) or []) > 1]
+        if not lists:
+            break
+        # The longest list loses half its rows; lists are most or newest first, so the tail goes.
+        key = max(lists, key=lambda name: len(sent(found[name])))
+        keep = len(found[key]) // 2
+        cut[key] = cut.get(key, 0) + len(found[key]) - keep
+        found[key] = found[key][:keep]
     if cut:
         found["shortened_to_fit"] = cut
 
@@ -3013,6 +3084,73 @@ def set_interest(request, params: dict[str, Any]) -> dict[str, Any]:
     return _ok(f"{'Added' if created else 'Updated'} the interest {interest.name}: {kind}, offering {offers}.")
 
 
+#: Contact messages one ``mark_contact_handled`` step may name.
+MAX_CONTACT_MESSAGES = 50
+
+
+def _contact_numbers(params: dict[str, Any]) -> tuple[list[int], str]:
+    """The message numbers a ``mark_contact_handled`` step names, once each, and why they're unusable (or ``""``)."""
+    raw = params.get("messages")
+    items = raw if isinstance(raw, list) else str(raw if raw is not None else "").replace(",", " ").split()
+    numbers: list[int] = []
+    for item in items:
+        number = item if type(item) is int else int(item) if str(item).strip().isdecimal() else None
+        if number is None or number < 1:
+            return [], f"messages are message numbers from read_contact_queue, not {str(item)[:20]!r}."
+        if number not in numbers:
+            numbers.append(number)
+    if not numbers:
+        return [], "Say which messages: their message_number from read_contact_queue."
+    if len(numbers) > MAX_CONTACT_MESSAGES:
+        return [], f"At most {MAX_CONTACT_MESSAGES} messages in one step."
+    return numbers, ""
+
+
+def _contact_messages(params: dict[str, Any], strict: bool = True) -> tuple[list, str]:
+    """The contact messages a ``mark_contact_handled`` step names, and why it can't run (or ``""``).
+    Not ``strict``, a number that no longer exists is left out rather than refused: spam is usually
+    deleted by hand, and one deleted between proposing and approving mustn't strand the rest."""
+    from auctions.models import ContactMessage
+
+    numbers, problem = _contact_numbers(params)
+    if problem:
+        return [], problem
+    found = {message.pk: message for message in ContactMessage.objects.filter(pk__in=numbers)}
+    missing = [str(number) for number in numbers if number not in found]
+    if missing and strict:
+        return [], f"There is no contact message {', '.join(missing)}."
+    return [found[number] for number in numbers if number in found], ""
+
+
+def _contact_handled_problem(params: dict[str, Any]) -> str:
+    """Refuse, when proposed, unknown messages or ones all handled already."""
+    messages, problem = _contact_messages(params)
+    if problem:
+        return problem
+    return "Those messages are already handled." if all(message.handled for message in messages) else ""
+
+
+def mark_contact_handled(request, params: dict[str, Any]) -> dict[str, Any]:
+    """Mark contact form messages handled, as the Django admin's checkbox does, so ``read_contact_queue``
+    and the hourly check stop listing them. One handled since it was proposed is left as it is."""
+    from auctions.models import ContactMessage
+
+    if not request.user.is_superuser:
+        raise PermissionDenied
+    messages, problem = _contact_messages(params, strict=False)
+    if problem:
+        return _error(problem)
+    marked = ContactMessage.objects.filter(pk__in=[message.pk for message in messages], handled=False).update(
+        handled=True
+    )
+    already = len(messages) - marked
+    gone = len(_contact_numbers(params)[0]) - len(messages)
+    summary = f"Marked {marked} contact message{'' if marked == 1 else 's'} handled"
+    summary += f"; {already} already were" if already else ""
+    summary += f"; {gone} no longer exist{'s' if gone == 1 else ''}" if gone else ""
+    return _ok(summary + ".", marked=marked)
+
+
 def _blocked_email(params: dict[str, Any]) -> tuple[str, str]:
     """The address ``block_email_address`` names, lowercased, and why it can't be blocked (or ``""``)."""
     from django.core.exceptions import ValidationError
@@ -3578,6 +3716,23 @@ APPROVAL_ONLY: dict[str, Action] = {
             resolver=add_palette_shortcut,
         ),
         Action(
+            name="mark_contact_handled",
+            description=(
+                "Mark contact form messages handled, as the Django admin does, so read_contact_queue stops "
+                "listing them: spam, or one answered elsewhere. Unknown numbers are refused."
+            ),
+            params={
+                "messages": (
+                    f"string, required. Up to {MAX_CONTACT_MESSAGES} message_number values from "
+                    "read_contact_queue, comma-separated."
+                )
+            },
+            danger=DANGER_CONFIRM,
+            idempotent=True,
+            confirm_template="Mark contact messages handled",
+            resolver=mark_contact_handled,
+        ),
+        Action(
             name="block_email_address",
             description=(
                 "Block one sender from the contact form: they still see the usual thanks, and nothing reaches "
@@ -3655,6 +3810,7 @@ PROPOSAL_CHECKS = {
     "add_speaker": lambda arguments: _speaker_changes(arguments)[3],
     "update_speaker": _update_speaker_problem,
     "add_palette_shortcut": _shortcut_problem,
+    "mark_contact_handled": _contact_handled_problem,
     "block_email_address": _block_email_problem,
     "block_email_domain": _block_domain_problem,
     "block_user_agent": _block_agent_problem,
@@ -3886,6 +4042,17 @@ def describe_step(tool: str, arguments: dict[str, Any]) -> str | None:
         if row.reason:
             text += f" — {palette_actions.untrusted_short(row.reason[:500])}"
         return f"{text} → {_request_status(arguments) or '?'}"
+    if tool == "mark_contact_handled" and isinstance(arguments, dict):
+        messages, problem = _contact_messages(arguments)
+        if problem:
+            return None
+        # The approver reads what is being cleared, so a real question isn't approved away as spam.
+        return "Mark handled: " + "; ".join(
+            f"{message.pk} from {palette_actions.untrusted_short(message.name)}: "
+            f"{palette_actions.untrusted_short(message.message[:200])}"
+            + (" (already handled)" if message.handled else "")
+            for message in messages
+        )
     return admin_species.describe_step(tool, arguments)
 
 
@@ -4149,7 +4316,13 @@ ADMIN_TOOLS: dict[str, Action] = {
             params={
                 "days": "integer, optional, default 7, at most 90. How far back.",
                 "admin": "boolean, optional, default false. This endpoint's own calls and their size instead.",
-                "conversations": "integer, optional, default 20, at most 100. How many recent conversations to show.",
+                "conversations": "integer, optional, default 5, at most 100; 0 for none. Recent conversations in the overview.",
+                "section": (
+                    "optional: clients, tools, failures, searches or conversations. One list whole, a page at a "
+                    "time, most or newest first. Left out, the overview shows the top of each and counts the rest."
+                ),
+                "limit": f"integer, optional, default {USAGE_PAGE}, at most {USAGE_PAGE_MAX}. Rows of a section.",
+                "offset": "integer, optional, default 0. Where a section's page starts.",
             },
             danger=DANGER_SAFE,
             resolver=mcp_usage,

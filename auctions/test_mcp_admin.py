@@ -846,6 +846,67 @@ class AdminJobProposalTests(AdminEndpointCase):
         self.assertIn("already blocked", proposal.results[0]["said"])
         self.assertEqual(BlockedEmailAddress.objects.count(), 1)
 
+    def test_contact_messages_are_marked_handled_only_once_approved(self):
+        from auctions.models import ContactMessage
+
+        spam = ContactMessage.objects.create(name="Seo Pro", email="seo@example.com", message="Rank #1 today")
+        other = ContactMessage.objects.create(name="Real", email="real@example.com", message="A question")
+        result = self.propose("mark_contact_handled", {"messages": f"{spam.pk}"})
+        self.assertFalse(result["isError"], result)
+        spam.refresh_from_db()
+        self.assertFalse(spam.handled)
+        # The approver reads the message being cleared, fenced.
+        described = admin.describe_step("mark_contact_handled", {"messages": f"{spam.pk}"})
+        self.assertIn("«Rank #1 today»", described)
+        proposal = self.approve()
+        self.assertEqual(proposal.status, AgentProposal.STATUS_APPLIED, proposal.results)
+        spam.refresh_from_db()
+        other.refresh_from_db()
+        self.assertTrue(spam.handled)
+        self.assertFalse(other.handled)
+        self.assertNotIn("seo@", proposal.results[0]["said"])
+        queue = self.call("read_contact_queue")["structuredContent"]
+        self.assertEqual([row["message_number"] for row in queue["messages"]], [other.pk])
+        self.assertIn("mark_contact_handled", queue["note"])
+
+    def test_unknown_or_handled_contact_messages_are_refused_and_approval_is_idempotent(self):
+        from auctions.models import ContactMessage
+
+        message = ContactMessage.objects.create(name="Spam", email="s@example.com", message="buy")
+        done = ContactMessage.objects.create(name="Old", email="o@example.com", message="hi", handled=True)
+        for arguments, expected in (
+            ({}, "Say which"),
+            ({"messages": "abc"}, "message numbers"),
+            ({"messages": "-3"}, "message numbers"),
+            ({"messages": f"{message.pk},999999"}, "no contact message 999999"),
+            ({"messages": f"{done.pk}"}, "already handled"),
+            ({"messages": ",".join(str(n) for n in range(1, admin.MAX_CONTACT_MESSAGES + 2))}, "At most"),
+        ):
+            with self.subTest(expected=expected):
+                result = self.propose("mark_contact_handled", arguments)
+                self.assertTrue(result["isError"], result)
+                self.assertIn(expected, result["content"][0]["text"])
+        self.assertFalse(AgentProposal.objects.exists())
+        # A list of numbers works too, and one handled by hand before approval still succeeds.
+        self.assertFalse(self.propose("mark_contact_handled", {"messages": [message.pk, done.pk]})["isError"])
+        ContactMessage.objects.filter(pk=message.pk).update(handled=True)
+        proposal = self.approve()
+        self.assertEqual(proposal.status, AgentProposal.STATUS_APPLIED, proposal.results)
+        self.assertIn("2 already were", proposal.results[0]["said"])
+
+    def test_a_contact_message_deleted_before_approval_leaves_the_rest_marked(self):
+        from auctions.models import ContactMessage
+
+        kept = ContactMessage.objects.create(name="A", email="a@example.com", message="spam one")
+        deleted = ContactMessage.objects.create(name="B", email="b@example.com", message="spam two")
+        self.assertFalse(self.propose("mark_contact_handled", {"messages": f"{kept.pk},{deleted.pk}"})["isError"])
+        deleted.delete()
+        proposal = self.approve()
+        self.assertEqual(proposal.status, AgentProposal.STATUS_APPLIED, proposal.results)
+        kept.refresh_from_db()
+        self.assertTrue(kept.handled)
+        self.assertIn("1 no longer exists", proposal.results[0]["said"])
+
     def test_a_contact_form_domain_is_blocked_only_once_approved(self):
         from auctions.models import BlockedEmailDomain
 

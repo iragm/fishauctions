@@ -942,6 +942,16 @@ class FindSpeakersToolTests(TestCase):
         self.assertTrue(action.lookup)
         self.assertIn("find_speakers", {tool["name"] for tool in tools.tool_descriptors(self.user, writes=False)})
 
+    def test_a_page_too_big_to_send_is_cut_rather_than_refused(self):
+        from auctions.mcp import tools
+
+        result = self.find(limit=2)
+        self.assertEqual((result["offset"], result["showing"]), (0, 2))
+        self.assertGreater(result["count"], 2)
+        big = {**result, "speakers": [{**row, "bio_starts": "x" * 15000} for row in result["speakers"]]}
+        cut = tools.first_page_that_fits(big)
+        self.assertEqual((cut["showing"], cut["next_offset"]), (1, 1))
+
     def test_a_topic_and_remote(self):
         self.assertEqual(self.names(topic="cichlids", remote=True), ["«Rita Remote»"])
         self.assertEqual(self.names(topic="cichlids", remote="false"), ["«Local Larry»"])
