@@ -17109,7 +17109,7 @@ class ContactMessage(models.Model):
 
     Kept here instead of emailed, so a stranger's text never lands in an inbox: the site owner's routine
     reads the unhandled ones on ``/mcp/admin/`` (``read_contact_queue``), fenced. ``handled`` is set in the
-    Django admin; a read never changes it. Signed-in senders are still emailed, not queued.
+    Django admin or by an approved ``mark_contact_handled`` proposal; a read never changes it. Signed-in senders are still emailed, not queued.
     """
 
     name = models.CharField(max_length=100)

@@ -662,6 +662,8 @@ class McpToolTests(LibraryTestCase):
         DocumentFeedback.objects.create(document=document, user=self.member, reason="unreadable")
         mine = self.run_as(self.owner, "list_documents", club=self.club.slug)
         self.assertEqual(mine["documents"][0]["open_reports"], 1)
+        # count, offset and showing let a page too big to send be cut to what fits rather than refused.
+        self.assertEqual((mine["count"], mine["offset"], mine["showing"]), (1, 0, 1))
         theirs = self.run_as(self.member, "list_documents")
         self.assertNotIn("open_reports", theirs["documents"][0])
         self.assertEqual(self.run_as(self.outsider, "list_documents")["documents"], [])

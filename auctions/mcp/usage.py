@@ -40,6 +40,9 @@ CONVERSATION_ENDS = 15
 #: ``tools.MAX_RESULT_CHARS`` however long a conversation ran.
 SEARCH_CHARS = 160
 
+#: The most recent searches one report keeps.
+RECENT_SEARCHES = 200
+
 #: Characters of one conversation step.
 STEP_CHARS = 200
 
@@ -300,8 +303,11 @@ def _rate(part: int, whole: int) -> str:
     return f"{round(100 * part / whole)}%" if whole else "0%"
 
 
-def report(days: int = 7, conversations: int = 20) -> dict[str, Any]:
+def report(days: int = 7, conversations: int | None = None) -> dict[str, Any]:
     """What agents asked for over ``days``, and how often it went wrong, for the weekly review.
+
+    Every list comes back whole, most or newest first (``conversations`` caps that one; ``None`` is all),
+    and :func:`auctions.mcp.admin.mcp_usage` pages it down to one answer.
 
     People are numbered rather than named, and what they or their agents wrote was stored without
     contact details; the reader is an agent that also reads strangers' text and may write to a public
@@ -356,9 +362,16 @@ def report(days: int = 7, conversations: int = 20) -> dict[str, Any]:
         {"tool": tool, "calls": sum(counts.values()), "outcomes": dict(counts)}
         for tool, counts in sorted(by_tool.items(), key=lambda item: -sum(item[1].values()))
     ]
-    problems = Counter(
-        (row["tool"], row["outcome"], row["detail"][:160]) for row in calls if row["outcome"] in FAILURE_OUTCOMES
-    )
+    # One row per kind of failure: messages that differ only in a name or a number are folded together.
+    from .problems import shape
+
+    problems: Counter = Counter()
+    example: dict[tuple[str, str, str], str] = {}
+    for row in calls:
+        if row["outcome"] in FAILURE_OUTCOMES:
+            key = (row["tool"], row["outcome"], shape(row["detail"]))
+            problems[key] += 1
+            example.setdefault(key, row["detail"][:160])
     # Conversations: one connection's calls with no gap longer than CONVERSATION_GAP, newest last.
     stories: list[dict[str, Any]] = []
     open_story: dict[str, dict[str, Any]] = {}
@@ -383,9 +396,10 @@ def report(days: int = 7, conversations: int = 20) -> dict[str, Any]:
     ai_page = {
         "questions": ai_requests,
         "people": asked.values("user_id").distinct().count(),
-        "marked_not_helpful": list(
-            asked.filter(reported=True).order_by("-createdon").values_list("query", flat=True)[:20]
-        ),
+        "marked_not_helpful": [
+            _clip(query, STEP_CHARS)
+            for query in asked.filter(reported=True).order_by("-createdon").values_list("query", flat=True)[:20]
+        ],
         "failed": asked.filter(success=False).count(),
     }
     from auctions.models import AssistantSkillRequest
@@ -396,6 +410,7 @@ def report(days: int = 7, conversations: int = 20) -> dict[str, Any]:
         .order_by("-createdon")
         .values_list("skill", flat=True)[:20]
     )
+    wanted = [_clip(skill, STEP_CHARS) for skill in wanted]
     summary = (
         f"{len(calls)} tool calls from {len({row['user_id'] for row in calls})} people in {days} days; "
         f"{sum(1 for row in calls if row['outcome'] in FAILURE_OUTCOMES)} failed. "
@@ -405,10 +420,10 @@ def report(days: int = 7, conversations: int = 20) -> dict[str, Any]:
         "summary": summary,
         "days": days,
         "by_client": clients,
-        "by_tool": tools[:40],
+        "by_tool": tools,
         "what_went_wrong": [
-            {"tool": tool, "outcome": outcome, "detail": detail, "times": times}
-            for (tool, outcome, detail), times in problems.most_common(30)
+            {"tool": key[0], "outcome": key[1], "detail": example[key], "times": times}
+            for key, times in problems.most_common()
         ],
         "sessions_opened": recent.filter(method="initialize").count(),
         "calls_read": len(calls),
@@ -430,8 +445,8 @@ def report(days: int = 7, conversations: int = 20) -> dict[str, Any]:
             for row in calls
             if row["tool"].startswith(("find_", "search_", "list_"))
             or row["tool"] in {"read_source", "go_to_page", "open_lot_search"}
-        ][-20:],
-        "recent_conversations": stories[-conversations:],
+        ][::-1][:RECENT_SEARCHES],
+        "recent_conversations": stories[::-1][:conversations],
         "ai_page": ai_page,
         "skills_asked_for": wanted,
     }

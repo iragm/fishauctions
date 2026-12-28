@@ -254,6 +254,69 @@ class UsageReportTests(AdminEndpointCase):
             result = search["result"]
             self.assertLessEqual(len(result if isinstance(result, str) else json.dumps(result)), 200)
 
+    def busy_week(self):
+        """Thousands of calls over a hundred tools, with failures that differ only by name, as on 2026-12-28."""
+        rows = []
+        for i in range(3600):
+            tool = f"tool_{i % 120}"
+            outcome = MCPCall.ERROR if i % 9 == 0 else MCPCall.OK
+            rows.append(
+                MCPCall(
+                    user=self.user, client=f"Client {i % 4}", connection=f"oauth-{i % 4}", method="tools/call",
+                    tool=tool if i % 5 else f"find_{i % 40}", arguments=json.dumps({"query": f"search {i} " + "w" * 200}),
+                    outcome=outcome,
+                    detail=f"I couldn't find a vendor called “Shop {i}” in the club. {'z' * 100} {i}" if outcome != "ok" else "",
+                )
+            )  # fmt: skip
+        MCPCall.objects.bulk_create(rows)
+
+    def test_a_busy_week_fits_one_answer_and_says_how_to_page_the_rest(self):
+        from auctions.mcp.tools import MAX_RESULT_CHARS
+
+        self.busy_week()
+        for arguments in ({}, {"conversations": 0}, {"conversations": 100}):
+            with self.subTest(arguments=arguments):
+                result = self.call("mcp_usage", arguments)
+                text = result["content"][0]["text"]
+                self.assertNotIn("result_too_large", text)
+                self.assertLessEqual(len(text), MAX_RESULT_CHARS)
+                found = result["structuredContent"]
+                self.assertIn("3603 tool calls", found["summary"])
+                self.assertGreater(found["more"]["by_tool"], 0)
+                self.assertIn("section=", found["see_the_rest"])
+        self.assertEqual(self.call("mcp_usage", {"conversations": 0})["structuredContent"]["recent_conversations"], [])
+
+    def test_failures_that_differ_only_by_name_are_one_row(self):
+        self.busy_week()
+        found = self.call("mcp_usage", {"section": "failures", "limit": 100})["structuredContent"]
+        errors = [row for row in found["what_went_wrong"] if row["outcome"] == MCPCall.ERROR]
+        # One shape per tool, however many shops were named.
+        self.assertEqual(len(errors), len({row["tool"] for row in errors}))
+        self.assertEqual(sum(row["times"] for row in errors), 400)
+
+    def test_a_section_pages_one_list_through(self):
+        from auctions.mcp.tools import MAX_RESULT_CHARS
+
+        self.busy_week()
+        seen, offset = [], 0
+        while offset is not None:
+            result = self.call("mcp_usage", {"section": "tools", "limit": 100, "offset": offset})
+            self.assertLessEqual(len(result["content"][0]["text"]), MAX_RESULT_CHARS)
+            found = result["structuredContent"]
+            seen += [row["tool"] for row in found["by_tool"]]
+            self.assertEqual(found["showing"], len(found["by_tool"]))
+            offset = found.get("next_offset")
+        self.assertEqual(len(seen), found["count"])
+        self.assertEqual(len(set(seen)), len(seen))
+        stories = self.call("mcp_usage", {"section": "conversations", "limit": 2})["structuredContent"]
+        self.assertEqual(stories["showing"], 2)
+        self.assertEqual(stories["next_offset"], 2)
+
+    def test_an_unknown_section_is_refused(self):
+        result = self.call("mcp_usage", {"section": "everything"})
+        self.assertTrue(result["isError"])
+        self.assertIn("failures", result["content"][0]["text"])
+
     def test_identical_calls_in_a_row_are_one_step_with_a_count(self):
         from auctions.mcp import usage
 
