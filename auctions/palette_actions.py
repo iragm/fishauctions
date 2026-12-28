@@ -261,13 +261,14 @@ def _page(request) -> dict[str, Any]:
 RECENT_AUCTION_DAYS = 120
 
 
-def live_auctions(user, limit: int = AMBIGUOUS_LIMIT + 1) -> list:
+def live_auctions(user, limit: int = AMBIGUOUS_LIMIT + 1, unlisted_too: bool = False) -> list:
     """The user's auctions still worth acting on, soonest first: a date window in SQL, then
-    ``pretty_much_over`` in Python.
+    ``pretty_much_over`` in Python. ``unlisted_too`` keeps club auctions not listed for them yet.
     """
     window = timezone.now() - timezone.timedelta(days=RECENT_AUCTION_DAYS)
+    joined = command_palette._joined_auctions(user)
     candidates = (
-        command_palette._joined_auctions(user)
+        (joined if unlisted_too else command_palette._listed(joined, user))
         .filter(date_start__gte=window)
         .select_related("club")
         .order_by("date_start")[: limit * 4]
@@ -290,9 +291,9 @@ def _closest_auctions(user, hint: str) -> str:
     from difflib import SequenceMatcher
 
     wanted = re.sub(r"[_\s-]+", " ", hint or "").strip().lower()
-    reachable = command_palette._joined_auctions(user) | command_palette._visible_auctions(user).filter(
-        promote_this_auction=True
-    )
+    reachable = command_palette._listed(
+        command_palette._joined_auctions(user), user
+    ) | command_palette._visible_auctions(user).filter(promote_this_auction=True)
     candidates = list(reachable.order_by("-date_start").values_list("title", "slug").distinct()[:300])
 
     def likeness(candidate) -> float:
@@ -400,6 +401,11 @@ def resolve_auction(user, hint: str = "", page: dict[str, Any] | None = None, ig
         )
     # Nothing running or current: the pointer again, unguarded.
     auction = joined.filter(pk=getattr(command_palette._last_auction(user, pinned=True), "pk", None)).first()
+    if not auction:
+        # A club meeting they're on the roster for but that isn't listed for them yet, if it's the only one.
+        unlisted = [a for a in live_auctions(user, unlisted_too=True) if a not in live]
+        if len(unlisted) == 1:
+            auction = unlisted[0]
     if not auction:
         return None, (
             "I don't know which auction you mean, and you haven't got one running. Tell me the "
@@ -5751,15 +5757,16 @@ MAX_SEARCH_MILES = 3000
 
 def _my_auctions(user, limit: int = LIST_LIMIT) -> list:
     """Every unfinished auction this person is in, however: including their clubs' auctions and unlisted
-    ones, at any distance.
+    ones, at any distance. A club-managed one they haven't joined shows once it's promoted
+    (``auction_listing``).
     """
     from .models import Auction
 
     window = timezone.now() - timezone.timedelta(days=RECENT_AUCTION_DAYS)
     club_ids = list(ClubMember.objects.filter(user=user, is_deleted=False).values_list("club_id", flat=True))
-    related = Q(pk__in=command_palette._joined_auctions(user).values("pk"))
+    related = Q(pk__in=command_palette._listed(command_palette._joined_auctions(user), user).values("pk"))
     if club_ids:
-        related |= Q(club_id__in=club_ids)
+        related |= Q(club_id__in=club_ids, manage_users_through_club="")
     candidates = (
         Auction.objects.exclude(is_deleted=True)
         .filter(related)

@@ -40,6 +40,7 @@ from rest_framework.views import APIView
 from webpush.models import PushInformation
 
 from auctions import blockers
+from auctions.auction_listing import listed_rows
 from auctions.bidding import place_bid_and_broadcast
 from auctions.filters import (
     AuctionTOSFilter,
@@ -570,10 +571,15 @@ class BuyingRedirect(RedirectView):
 
 
 def _recent_auctions(user, limit=10):
-    """The auctions ``user`` joined most recently, newest first."""
+    """The auctions ``user`` joined most recently, newest first. A club roster row alone counts once the
+    auction is promoted (``auction_listing``), or once they've bid or won there: it's their record."""
+    bought = Exists(Lot.objects.filter(auctiontos_winner=OuterRef("pk"), is_deleted=False)) | Exists(
+        Bid.objects.filter(user=user, lot_number__auction=OuterRef("auction"), is_deleted=False)
+    )
     auctions = []
     for tos in (
         AuctionTOS.objects.filter(user=user, auction__is_deleted=False)
+        .filter(Q(pk__in=listed_rows(user).values("pk")) | bought)
         .select_related("auction")
         .order_by("-createdon")[: limit * 2]
     ):
@@ -608,7 +614,8 @@ def _share_my_lots_url(request):
 def _last_joined_auction_taking_lots(user):
     """The auction ``user`` joined most recently of those they can add a lot to now, or None."""
     tos = (
-        AuctionTOS.objects.filter(user=user, auction__in=user.userdata.available_auctions_to_submit_lots)
+        listed_rows(user)
+        .filter(auction__in=user.userdata.available_auctions_to_submit_lots)
         .select_related("auction")
         .order_by("-createdon", "-pk")
         .first()

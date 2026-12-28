@@ -31,6 +31,7 @@ from django.views.generic.edit import (
 )
 
 from auctions import auction_survey, club_sites
+from auctions.auction_listing import is_roster_only
 from auctions.form_friction import FormFrictionMixin
 from auctions.forms import (
     AuctionJoin,
@@ -1057,8 +1058,9 @@ class AuctionInfo(FormFrictionMixin, FormMixin, DetailView, AuctionViewMixin):
         if self.request.user.is_authenticated:
             tos = AuctionTOS.objects.filter(user=self.request.user, auction=self.auction).first()
             existing_club_member = _find_club_member(self.auction.club, self.request.user, self.request.user.email)
-            if tos and tos.needs_pickup_location:
-                # The club added them; joining is picking a location, so the page asks as it would anyone.
+            if tos and (tos.needs_pickup_location or is_roster_only(tos)):
+                # The club added them; the page offers Join as it would anyone, and only that lists the
+                # auction for them (auction_listing).
                 tos = None
             if tos:
                 existingTos = tos.pickup_location

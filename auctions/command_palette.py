@@ -19,6 +19,7 @@ from django.db.models import F, Q
 from django.urls import reverse
 from django.utils import timezone
 
+from .auction_listing import listed_q
 from .auction_survey import survey_url, wants_answer
 from .models import (
     Auction,
@@ -170,6 +171,15 @@ def _joined_auctions(user):
     if not user.is_authenticated:
         return qs.none()
     return qs.filter(_auction_membership_filter(user)).distinct()
+
+
+def _listed(auctions, user):
+    """Narrow ``auctions`` to the ones that belong in the user's lists (``auction_listing``): in a
+    club-managed auction, a roster row alone counts only once it's promoted. Resolving an auction the
+    user names never goes through this."""
+    if user.is_superuser or not user.is_authenticated:
+        return auctions
+    return auctions.filter(listed_q(user) | Q(promote_this_auction=True) | Q(manage_users_through_club=""))
 
 
 def _own_auctions(user):
@@ -1629,7 +1639,13 @@ def search(request, q, *, app_deep_links=True, path=""):
     if card_items:
         groups.append({"label": "Membership card", "items": card_items})
 
-    auctions = _visible_auctions(user).filter(Q(title__icontains=q) | Q(club__name__icontains=q)).select_related("club")
+    # The exact title finds an auction they're in even unlisted, as naming it would.
+    auctions = (
+        (_listed(_visible_auctions(user), user) | _visible_auctions(user).filter(title__iexact=q))
+        .filter(Q(title__icontains=q) | Q(club__name__icontains=q))
+        .select_related("club")
+        .distinct()
+    )
     auctions = auctions.order_by("-date_posted")[:RESULT_LIMIT]
     auction_items = [
         _item("auction", a.title, a.get_absolute_url(), "bi-hammer", a.club.name if a.club else "", a.pk)
@@ -1641,7 +1657,11 @@ def search(request, q, *, app_deep_links=True, path=""):
     lots = (
         Lot.objects.exclude(is_deleted=True)
         .exclude(auction__is_deleted=True)
-        .filter(auction__in=_joined_auctions(user))
+        .filter(
+            Q(auction__in=_listed(_joined_auctions(user), user))
+            | Q(user=user, auction__in=_joined_auctions(user))
+            | Q(auctiontos_winner__user=user)
+        )
         .filter(Q(lot_name__icontains=q) | Q(summernote_description__icontains=q))
         .select_related("auction")
         .order_by("-date_posted")[:RESULT_LIMIT]

@@ -32,6 +32,7 @@ from django.utils import timezone
 
 from auctions.helper_functions import cookie_coordinates
 
+from .auction_listing import listed_rows
 from .models import (
     Auction,
     AuctionHistory,
@@ -723,7 +724,7 @@ class LotFilter(django_filters.FilterSet):
         self.possibleAuctions = Auction.objects.exclude(is_deleted=True).order_by("title")
         if self.user.is_authenticated:
             self.possibleAuctions = self.possibleAuctions.filter(
-                Q(auctiontos__user=self.user) | specialAuctions
+                Q(pk__in=listed_rows(self.user).values("auction_id")) | specialAuctions
             ).distinct()
         else:
             self.possibleAuctions = self.possibleAuctions.filter(specialAuctions)

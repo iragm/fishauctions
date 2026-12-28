@@ -41,6 +41,7 @@ from django.views.generic.edit import (
 )
 
 from auctions import blockers, help_guides, help_stats
+from auctions.auction_listing import listed_q
 from auctions.filters import (
     AuctionFilter,
     LotFilter,
@@ -604,11 +605,7 @@ class AllAuctions(LocationMixin, HTMxTableView):
                 auction=OuterRef("pk"),
             )
         )
-        qs = (
-            qs.filter(Q(auctiontos__user=self.request.user) | Q(created_by=self.request.user) | standard_filter)
-            .annotate(joined=joined_subquery)
-            .distinct()
-        )
+        qs = qs.filter(listed_q(self.request.user) | standard_filter).annotate(joined=joined_subquery).distinct()
         # Apply the nearby filter with a location, the preference on, and no nearby=false.
         self.nearby_filter_active = False
         userdata = self.request.user.userdata

@@ -81,6 +81,9 @@ this only quotes its opening sentence.
 - **`auction_form_layout.py`** (226 lines)
   The layout of ``AuctionEditForm``: what an organizer sees first, and what is behind *Advanced*.
   `build_layout`, `advanced_fields_in_use`
+- **`auction_listing.py`** (65 lines)
+  Which auctions show up in a user's lists and pickers.
+  `roster_only_q`, `is_roster_only`, `officer_club_ids`, `listed_rows`, `listed_q`
 - **`auction_nav.py`** (235 lines)
   The auction admin menu: the ribbon's tabs, and the page its **More** tab opens.
   `Row`, `Group`, `groups_for`
@@ -136,7 +139,7 @@ this only quotes its opening sentence.
   The URLconf a club website's host is answered with (``ClubSiteHostMiddleware`` picks it).
 - **`club_sites.py`** (2005 lines)
   Club websites: a club's own site, served by this app on the club's domain.
-- **`command_palette.py`** (1726 lines)
+- **`command_palette.py`** (1746 lines)
   Shared logic for the command palette, behind the JSON views.
   `resolve_page`, `app_destinations_for_prompt`, `app_deep_link_by_name`, `page_verb_items`, `default_items`, `search`, `with_ask_ai`, `log_search`
 - **`consumers.py`** (513 lines)
@@ -178,7 +181,7 @@ this only quotes its opening sentence.
 - **`field_adoption.py`** (230 lines)
   Which settings has anybody ever changed, reconstructed from the rows rather than a changelog.
   `FieldAdoption`, `model_field_default`, `form_field_names`, `history_edit_counts`, `field_adoption`, `auction_field_adoption`
-- **`filters.py`** (2134 lines)
+- **`filters.py`** (2135 lines)
   The search and filter boxes above every table.
 - **`fish_usernames.py`** (307 lines)
   The username a new account starts with when nobody chose one: ``adjective-noun-1234``.
@@ -189,7 +192,7 @@ this only quotes its opening sentence.
 - **`form_friction.py`** (177 lines)
   The view mixin that writes :class:`auctions.friction_models.FormFailure` rows.
   `error_codes`, `abandon_token`, `read_abandon_token`, `record_form_failure`, `FormFrictionMixin`
-- **`forms.py`** (6866 lines)
+- **`forms.py`** (6886 lines)
   Every form on the site.
 - **`free_text_usage.py`** (212 lines)
   What clubs type into invoice adjustment notes and custom lot fields, grouped by common terms.
@@ -243,7 +246,7 @@ this only quotes its opening sentence.
 - **`model_caching.py`** (79 lines)
   ``@cached_property`` on a model, and the invalidation that makes it safe.
   `InvalidatesRelatedCache`, `CachedPropertiesMixin`
-- **`models.py`** (17117 lines)
+- **`models.py`** (17125 lines)
   The database: 80 models, mostly in one file because 29 of them form a single dependency cycle
 - **`moderation_admin.py`** (175 lines)
   The Django admin for the moderation queue: reports, copyright notices, strikes, and library documents.
@@ -263,7 +266,7 @@ this only quotes its opening sentence.
 - **`notifications.py`** (386 lines)
   Email to mobile-push routing.
   `push_configured`, `user_prefers_push`, `user_has_app_push`, `notify_user`, `hold_emails`, `held_emails_already_went`, `settle_held_emails`, `notify_running_total`, `send_fcm_message`, `send_fcm_data_message`
-- **`palette_actions.py`** (19488 lines)
+- **`palette_actions.py`** (19495 lines)
   The things the command palette's assist, and ``/mcp/``, are allowed to do.
 - **`palette_assist.py`** (2319 lines)
   Natural-language orchestration for the command palette.
@@ -415,6 +418,9 @@ this only quotes its opening sentence.
 - **`test_auction_links.py`** (690 lines)
   Auction join links, the lot list's behaviour, and the Cloudflare image pipeline.
   `AuctionJoinLinksUserTests`, `AuctionTOSEmailChangeGuardTests`, `LinkAccountsCommandTests`, `LotListUXTests`, `CloudflareImagesTests`
+- **`test_auction_listing.py`** (211 lines)
+  Club-managed auctions: a roster row alone lists the auction only once it's promoted (auction_listing).
+  `RosterOnlyListingTests`
 - **`test_auction_misc.py`** (603 lines)
   Tests for the smaller auction surfaces: pickup locations, stats, bulk pages, watching, images.
 - **`test_auction_nav.py`** (182 lines)
@@ -1342,14 +1348,14 @@ Every view on the site, split by the part of it the view belongs to.
   Setting an auction up and running the room: pickup locations, users, check-in.
 - **`auction_extras.py`** (768 lines)
   The rest of an auction's admin surface: label config, bulk printing, no-shows, chat.
-- **`auction_pages.py`** (1280 lines)
+- **`auction_pages.py`** (1282 lines)
   The auction as a thing you join: the TOS, creating one, and the auction's own page.
   `AuctionTOSDelete`, `AuctionTOSAdmin`, `AuctionConfirmView`, `AuctionCreateView`, `AuctionPageAction`, `creator_club_admin_offer`, `AuctionInfo`, `AuctionLeave`, `AuctionSurvey`
 - **`bap.py`** (638 lines)
   The breeder award program: settings, overrides, awards and the lots behind them.
 - **`base.py`** (1352 lines)
   Shared view machinery: the mixins that decide who may see a page.
-- **`browse.py`** (1021 lines)
+- **`browse.py`** (1028 lines)
   The lot lists people browse, and what they do to a lot without opening it.
 - **`bulk_actions.py`** (514 lines)
   The bulk buttons on the auction admin pages: mark paid, set won, enable bidding.
@@ -1418,11 +1424,11 @@ Every view on the site, split by the part of it the view belongs to.
 - **`printing.py`** (535 lines)
   Labels: what gets drawn on them, and getting them to a printer.
   `LotLabelView`, `UnprintedLotLabelsView`, `SingleLotLabelView`, `RemotePrintJobMixin`, `RemotePrintJobStatusView`, `RemotePrintJobRetryView`, `RemotePrintJobCancelView`
-- **`selling.py`** (1175 lines)
+- **`selling.py`** (1180 lines)
   Auction night: setting winners, the lot queue, and volunteers.
 - **`site_admin.py`** (516 lines)
   The superuser's dashboard: traffic, signups, referrers, the user map.
-- **`site_pages.py`** (889 lines)
+- **`site_pages.py`** (886 lines)
   Pages that belong to the site rather than to an auction or club: the FAQ, support, requests, the promo site,
 - **`speakers.py`** (835 lines)
   The speaker directory: who will come and talk to a club, and what about.
