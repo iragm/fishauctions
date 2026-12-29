@@ -14078,8 +14078,14 @@ register(
             ),
             "bidder": "string, optional, ADMINS ONLY. Bidder number or name to add the lot for.",
             "reserve_price": "number, optional. The minimum bid; omit for the auction's minimum.",
-            "buy_now_price": "number, optional.",
-            "donation": "boolean, optional.",
+            "buy_now_price": (
+                "number, optional. The lot sells at once, with no bidding, to whoever pays this. Only "
+                "in auctions that allow buy now."
+            ),
+            "donation": (
+                "boolean, optional. True when everything this lot sells for goes to the club. An "
+                "auction with a donation threshold also makes any lot that sells at or under it a donation."
+            ),
             "i_bred_this_fish": (
                 "boolean, optional. True when the seller bred or grew this themselves — 'I bred "
                 "these', 'these are mine'. This is what earns breeder award points, so never drop it."
@@ -14145,8 +14151,14 @@ register(
             "auction": "string, optional. Auction slug or title. See my_context.",
             "quantity": "integer, optional. How many are in this one lot — one lot number, one label.",
             "reserve_price": "number, optional. The minimum bid.",
-            "buy_now_price": "number, optional.",
-            "donation": "boolean, optional.",
+            "buy_now_price": (
+                "number, optional. The lot sells at once, with no bidding, to whoever pays this. Only "
+                "in auctions that allow buy now."
+            ),
+            "donation": (
+                "boolean, optional. True when everything this lot sells for goes to the club. An "
+                "auction with a donation threshold also makes any lot that sells at or under it a donation."
+            ),
             "i_bred_this_fish": (
                 "boolean, optional. True when the seller bred or grew this themselves — 'I bred "
                 "these'. This is what earns breeder award points, so never drop it."
@@ -14683,10 +14695,16 @@ register(
             "lot": "string, optional. Lot number or name. Required unless the user is on that lot's page.",
             "auction": "string, optional. Auction slug or title, to say which auction the lot is in. See my_context.",
             "new_name": "string, optional. A new name for the lot.",
-            "quantity": "integer, optional.",
+            "quantity": "integer, optional. How many are in this one lot — one lot number, one label.",
             "reserve_price": "number, optional. The minimum bid.",
-            "buy_now_price": "number, optional.",
-            "donation": "boolean, optional.",
+            "buy_now_price": (
+                "number, optional. The lot sells at once, with no bidding, to whoever pays this. Only "
+                "in auctions that allow buy now."
+            ),
+            "donation": (
+                "boolean, optional. True when everything this lot sells for goes to the club. An "
+                "auction with a donation threshold also makes any lot that sells at or under it a donation."
+            ),
             "i_bred_this_fish": "boolean, optional. Whether the seller bred this themselves (breeder award points).",
             "custom_checkbox": (
                 "boolean, optional. Only for auctions using a custom checkbox; its label is in "
@@ -14965,7 +14983,7 @@ register(
             "email": "string, optional.",
             "phone_number": "string, optional.",
             "address": "string, optional.",
-            "new_name": "string, optional.",
+            "new_name": "string, optional. A corrected spelling of their name.",
             "memo": "string, optional. An admin-only note about them.",
         },
         danger=DANGER_CONFIRM,
@@ -16247,7 +16265,7 @@ register(
         ),
         params={
             "lot": "string, required. Lot number or name.",
-            "auction": "string, optional.",
+            "auction": "string, optional. Auction slug or title. See my_context.",
         },
         danger=DANGER_SAFE,
         resolver=describe_lot,
