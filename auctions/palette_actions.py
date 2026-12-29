@@ -14078,8 +14078,14 @@ register(
             ),
             "bidder": "string, optional, ADMINS ONLY. Bidder number or name to add the lot for.",
             "reserve_price": "number, optional. The minimum bid; omit for the auction's minimum.",
-            "buy_now_price": "number, optional. A price anyone can pay to win the lot at once, without bidding.",
-            "donation": "boolean, optional. True when everything this lot sells for goes to the club.",
+            "buy_now_price": (
+                "number, optional. The lot sells at once, with no bidding, to whoever pays this. Only "
+                "in auctions that allow buy now."
+            ),
+            "donation": (
+                "boolean, optional. True when everything this lot sells for goes to the club. An "
+                "auction with a donation threshold also makes any lot that sells at or under it a donation."
+            ),
             "i_bred_this_fish": (
                 "boolean, optional. True when the seller bred or grew this themselves — 'I bred "
                 "these', 'these are mine'. This is what earns breeder award points, so never drop it."
@@ -14145,8 +14151,14 @@ register(
             "auction": "string, optional. Auction slug or title. See my_context.",
             "quantity": "integer, optional. How many are in this one lot — one lot number, one label.",
             "reserve_price": "number, optional. The minimum bid.",
-            "buy_now_price": "number, optional. A price anyone can pay to win the lot at once, without bidding.",
-            "donation": "boolean, optional. True when everything this lot sells for goes to the club.",
+            "buy_now_price": (
+                "number, optional. The lot sells at once, with no bidding, to whoever pays this. Only "
+                "in auctions that allow buy now."
+            ),
+            "donation": (
+                "boolean, optional. True when everything this lot sells for goes to the club. An "
+                "auction with a donation threshold also makes any lot that sells at or under it a donation."
+            ),
             "i_bred_this_fish": (
                 "boolean, optional. True when the seller bred or grew this themselves — 'I bred "
                 "these'. This is what earns breeder award points, so never drop it."
@@ -14685,8 +14697,14 @@ register(
             "new_name": "string, optional. A new name for the lot.",
             "quantity": "integer, optional. How many are in this one lot — one lot number, one label.",
             "reserve_price": "number, optional. The minimum bid.",
-            "buy_now_price": "number, optional. A price anyone can pay to win the lot at once, without bidding.",
-            "donation": "boolean, optional. True when everything this lot sells for goes to the club.",
+            "buy_now_price": (
+                "number, optional. The lot sells at once, with no bidding, to whoever pays this. Only "
+                "in auctions that allow buy now."
+            ),
+            "donation": (
+                "boolean, optional. True when everything this lot sells for goes to the club. An "
+                "auction with a donation threshold also makes any lot that sells at or under it a donation."
+            ),
             "i_bred_this_fish": "boolean, optional. Whether the seller bred this themselves (breeder award points).",
             "custom_checkbox": (
                 "boolean, optional. Only for auctions using a custom checkbox; its label is in "
