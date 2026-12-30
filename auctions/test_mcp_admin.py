@@ -2546,6 +2546,7 @@ class OSPatchesTests(AdminEndpointCase):
             reboot_required_since=since.isoformat(),
             reboot_required_packages=["linux-base"],
             newest_installed_kernel="6.8.0-51-generic",
+            kernel_newer_installed=True,
         )
         facts, text = self.health()
         self.assertIn("is running until a reboot, waiting 9 days.", text)
@@ -2555,14 +2556,23 @@ class OSPatchesTests(AdminEndpointCase):
         self.assertIn("os", self.health(brief=True)[0])
 
     def test_a_newer_kernel_on_disk_is_said_at_once(self):
-        self.write(newest_installed_kernel="6.8.0-163-generic", running_kernel="6.8.0-155-generic")
+        kernels = {"newest_installed_kernel": "6.8.0-163-generic", "running_kernel": "6.8.0-155-generic"}
+        self.write(**kernels)  # a different name alone: the provider's kernel, or another flavour in /boot
+        self.assertEqual(self.health()[0]["os"]["problems"], [])
+        self.write(**kernels, kernel_newer_installed=True, reboot_required_days="soon")
         facts, text = self.health()
         self.assertIn("kernel 6.8.0-163-generic is installed but 6.8.0-155-generic is running until a reboot", text)
         self.assertEqual(facts["os"]["problem_keys"], ["kernel"])
 
     def test_a_kernel_name_from_the_file_must_look_like_one(self):
-        self.write(newest_installed_kernel="6.8; sudo reboot", running_kernel="6.8.0-155-generic")
+        self.write(
+            newest_installed_kernel="6.8; sudo reboot", running_kernel="6.8.0-155-generic", kernel_newer_installed=True
+        )
         self.assertEqual(self.health()[0]["os"]["problems"], [])
+
+    def test_apt_that_cannot_simulate_is_its_own_problem(self):
+        self.write(apt_failed=True)
+        self.assertEqual(self.health()[0]["os"]["problem_keys"], ["apt"])
 
     def test_security_upgrades_stuck_for_days_are_flagged(self):
         self.write(security_upgrades=4, security_upgrades_since=timezone.now().isoformat())

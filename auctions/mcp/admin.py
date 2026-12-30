@@ -1360,6 +1360,8 @@ def _os_patches() -> dict[str, Any]:
     if written is None or now - written > OS_PATCHES_STALE:
         found["stale"] = f"patch state last written {written.isoformat(timespec='minutes') if written else 'never'}"
     since = _iso(state.get("reboot_required_since"))
+    days = None
+    state.pop("reboot_required_days", None)  # only ever the figure worked out here
     if since:
         days = (now - since).total_seconds() / 86400
         state["reboot_required_days"] = round(days, 1)
@@ -1369,10 +1371,15 @@ def _os_patches() -> dict[str, Any]:
     state["kernel_behind"] = bool(newest and running and newest != running)
     # A newer kernel on disk is nearly always a security release, and only a reboot by hand loads it, so
     # it is said at once and replaces the week-old reboot reminder, which is for everything else.
-    if state["kernel_behind"] and all(isinstance(k, str) and KERNEL_NAME.fullmatch(k) for k in (newest, running)):
+    # The host decides "newer" (same flavour, sorts later): a different name alone is also true of a kernel
+    # the provider boots from outside, which no reboot changes.
+    named = all(isinstance(k, str) and KERNEL_NAME.fullmatch(k) for k in (newest, running))
+    if state.get("kernel_newer_installed") is True and named:
         found.pop("reboot", None)
-        waited = f", waiting {int(state['reboot_required_days'])} days" if state.get("reboot_required_days") else ""
+        waited = f", waiting {int(days)} days" if days is not None and days >= 1 else ""
         found["kernel"] = f"kernel {newest} is installed but {running} is running until a reboot{waited}"
+    if state.get("apt_failed") is True:
+        found["apt"] = "apt can't work out what to upgrade, so nothing installs (`sudo apt-get check` says why)"
     # Security upgrades the automatic updates should have installed by now: they are stuck or held back.
     stuck_since = _iso(state.get("security_upgrades_since"))
     count = state.get("security_upgrades")
