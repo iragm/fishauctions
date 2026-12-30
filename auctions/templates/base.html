@@ -87,7 +87,13 @@
         {# First and not deferred, so it hears every later script's errors. See auctions/blockers.py. #}
         <script type="text/javascript" src="{% static 'js/script_errors.js' %}" data-url="{% url 'script_error' %}" data-csrf="{{ csrf_token }}"></script>
         <script type="text/javascript" src="{% static 'js/vendor/jquery.min.js' %}"></script>
-        {# 3.5.1 needed for focus to go to select2 dropdowns https://github.com/select2/select2/issues/5993 #}
+        {# jQuery 3.6.0 stopped Select2 4.0 focusing its search box on open (select2#5993); 3.8 doesn't, but this keeps it so. #}
+        <script type="text/javascript">
+          jQuery(document).on('select2:open', function () {
+            var search = document.querySelector('.select2-container--open .select2-search__field');
+            if (search) { search.focus(); }
+          });
+        </script>
         <script type="text/javascript" src="{% static 'js/vendor/bootstrap.bundle.min.js' %}" defer></script>
         {# Bootstrap bundle includes Popper.js, no need to load separately #}
         <script type="text/javascript" src="{% static 'js/htmx_modal.js' %}"></script>
