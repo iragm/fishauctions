@@ -1,6 +1,10 @@
 #!/bin/bash
 # Fetch the vendored JS and CSS this site serves itself instead of from a CDN. Run it when setting
 # the project up, or to update a library.
+#
+# Every file fetched is checked against vendor.sha256, so a CDN that starts serving something else
+# under the same version fails here instead of reaching a browser. After changing a version below on
+# purpose, run with --update-hashes and commit vendor.sha256 with the files.
 
 set -e  # Exit on error
 
@@ -23,15 +27,15 @@ curl -L -o auctions/static/js/vendor/jquery.min.js \
 echo "✓ jquery.min.js downloaded"
 
 echo ""
-echo "2. Downloading Bootstrap 5.3.3 bundle (includes Popper)..."
+echo "2. Downloading Bootstrap 5.3.9 bundle (includes Popper)..."
 curl -L -o auctions/static/js/vendor/bootstrap.bundle.min.js \
-  "https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"
+  "https://cdn.jsdelivr.net/npm/bootstrap@5.3.9/dist/js/bootstrap.bundle.min.js"
 echo "✓ bootstrap.bundle.min.js downloaded"
 
 echo ""
 echo "3. Downloading Bootstrap Darkly theme CSS..."
 curl -L -o auctions/static/css/vendor/bootstrap.min.css \
-  "https://cdn.jsdelivr.net/npm/bootswatch@5.3.3/dist/darkly/bootstrap.min.css"
+  "https://cdn.jsdelivr.net/npm/bootswatch@5.3.8/dist/darkly/bootstrap.min.css"
 echo "✓ bootstrap.min.css downloaded"
 
 echo ""
@@ -81,9 +85,9 @@ curl -L -o auctions/static/css/vendor/select2-bootstrap.min.css \
 echo "✓ select2-bootstrap.min.css downloaded"
 
 echo ""
-echo "9. Downloading Chart.js 2.9.3..."
+echo "9. Downloading Chart.js 2.9.4..."
 curl -L -o auctions/static/js/vendor/Chart.min.js \
-  "https://cdn.jsdelivr.net/npm/chart.js@2.9.3/dist/Chart.min.js"
+  "https://cdn.jsdelivr.net/npm/chart.js@2.9.4/dist/Chart.min.js"
 echo "✓ Chart.min.js downloaded"
 
 echo ""
@@ -104,6 +108,22 @@ curl -L -o auctions/static/fonts/BarlowCondensed-OFL.txt "$BARLOW/OFL.txt"
 echo "✓ BarlowCondensed-Bold.ttf downloaded"
 
 # Popper is in the Bootstrap bundle above, so it is not fetched separately.
+
+echo ""
+echo "12. Checking every file against vendor.sha256..."
+# Sortable.min.js was vendored by hand and is checked too, so an edit to any vendored file shows.
+VENDORED=$(git ls-files auctions/static/js/vendor auctions/static/css/vendor auctions/static/fonts | LC_ALL=C sort)
+if [ "${1:-}" = "--update-hashes" ]; then
+  # shellcheck disable=SC2086
+  sha256sum $VENDORED > vendor.sha256
+  echo "✓ vendor.sha256 rewritten; review the diff before committing"
+elif ! sha256sum --check --quiet vendor.sha256; then
+  echo "A vendored file is not what vendor.sha256 expects. If you changed a version above, re-run" >&2
+  echo "with --update-hashes; otherwise the CDN served something new under an old version: stop." >&2
+  exit 1
+else
+  echo "✓ all vendored files match"
+fi
 
 echo ""
 echo "======================================================================"

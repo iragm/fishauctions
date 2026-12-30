@@ -119,7 +119,9 @@ RUN pip install pip-tools
 
 COPY --from=builder /usr/src/app/wheels /wheels
 COPY --from=builder /usr/src/app/requirements.txt .
-RUN pip install --upgrade pip && \
+# setuptools and wheel come with the base image at whatever version it was built with, and nothing
+# else would ever move them.
+RUN pip install --upgrade pip setuptools wheel && \
     pip install --no-cache /wheels/*
 
 # No `COPY . $APP_HOME`: this deploy bind-mounts the repo into every service (see

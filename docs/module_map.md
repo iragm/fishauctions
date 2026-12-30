@@ -218,6 +218,9 @@ this only quotes its opening sentence.
 - **`history.py`** (148 lines)
   What an edit changed, in a form a query can answer.
   `is_secret_field`, `jsonable`, `truncate`, `changed_field_summary`, `record_club_history`, `field_label`
+- **`host_status.py`** (150 lines)
+  A warning before the hosting company restarts the server.
+  `watch`
 - **`html_sanitize.py`** (245 lines)
   Sanitizing the rich text people paste into Summernote.
   `sanitize_summernote_html`, `remove_html_color_tags`
@@ -361,7 +364,7 @@ this only quotes its opening sentence.
   `script_tag`, `club_url`, `auction_summary`, `auction_description`, `auction_event`, `club_events`
 - **`tables.py`** (1836 lines)
   The ``django_tables2`` tables behind every list on the site.
-- **`tasks.py`** (2295 lines)
+- **`tasks.py`** (2303 lines)
   Celery tasks for the auctions app. Many wrap the management command of the same name.
 - **`template_a11y.py`** (93 lines)
   Two accessibility rules a template cannot break twice, checked against template source.
@@ -607,6 +610,9 @@ this only quotes its opening sentence.
   `HistoryToolTests`
 - **`test_holiday_effects.py`** (49 lines)
   `HolidayEffectsOnOurPagesTests`, `HolidayEffectsOnClubSitesTests`
+- **`test_host_status.py`** (139 lines)
+  The warning before the hosting company restarts the server: which announcements earn an email, and only once.
+  `incident`, `page`, `WatchTests`, `FetchTests`
 - **`test_image_links.py`** (208 lines)
   A picture added by link is fetched once and refused unless it comes back as one (:mod:`auctions.image_links`).
   `answer`, `ImageLinkTests`, `PinnedConnectionTests`, `UnchangedLinkTests`
@@ -1459,7 +1465,7 @@ This will make sure the app is always imported when
   `parse_bool_env`, `require_secure_prod_secrets`, `env_has_real_value`
 - **`asgi.py`** (117 lines)
   `LogWebsocketExceptions`, `ClubSiteOriginValidator`
-- **`celery.py`** (359 lines)
+- **`celery.py`** (365 lines)
   Celery configuration: the app, its beat schedule, and the self-scheduling tasks started at boot.
   `use_django_logging`, `start_auction_stats_task`, `record_container_start`, `debug_task`
 - **`custom_scheduler.py`** (53 lines)
@@ -1471,7 +1477,7 @@ This will make sure the app is always imported when
 - **`retired_models.py`** (23 lines)
   OpenAI's retired model ids and the replacements it names, so a .env naming an old model keeps working.
   `current_openai_model`
-- **`settings.py`** (1385 lines)
+- **`settings.py`** (1389 lines)
   Django settings for fishauctions. Reads .env; variables are documented in .env.example.
 - **`static_storage.py`** (52 lines)
   Content-hashed names for `/static/`, tolerant of the two things that would break a deploy.

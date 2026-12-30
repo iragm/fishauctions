@@ -26,8 +26,22 @@ if command -v apt-get >/dev/null 2>&1; then
     pending=$(apt-get -s -o Debug::NoLocking=1 dist-upgrade 2>/dev/null | grep -c '^Inst ' || true)
 fi
 
+# Docker's own packages come from Docker's apt repository, which Ubuntu's automatic security updates
+# leave alone unless it was added to them, so say what is installed and whether an upgrade waits.
+docker_engine=$(dpkg-query -W -f '${Version}' docker-ce 2>/dev/null || true)
+docker_waiting=""
+if command -v apt-get >/dev/null 2>&1; then
+    docker_waiting=$(apt-get -s -o Debug::NoLocking=1 dist-upgrade 2>/dev/null |
+        awk '$1 == "Inst" && $2 ~ /^(docker|containerd)/ {print $2}' | sort -u | tr '\n' ' ' || true)
+fi
+docker_auto=false
+if grep -rqsE '^[^/#]*(Docker|download\.docker\.com)' /etc/apt/apt.conf.d/*unattended-upgrades* 2>/dev/null; then
+    docker_auto=true
+fi
+
 RUNNING="$running" NEWEST="$newest" REBOOT_SINCE="$reboot_since" REBOOT_PKGS="$reboot_pkgs" \
-LIVEPATCH="$livepatch" PENDING="$pending" OUT="$out" python3 -I - <<'PY'
+LIVEPATCH="$livepatch" PENDING="$pending" OUT="$out" \
+DOCKER_ENGINE="$docker_engine" DOCKER_WAITING="$docker_waiting" DOCKER_AUTO="$docker_auto" python3 -I - <<'PY'
 import json, os, time
 from datetime import datetime, timezone
 
@@ -58,6 +72,11 @@ state = {
     "reboot_required_packages": env["REBOOT_PKGS"].split(),
     "livepatch": livepatch,
     "pending_upgrades": int(env["PENDING"]) if env["PENDING"].isdigit() else None,
+    "docker": {
+        "engine": env["DOCKER_ENGINE"] or None,
+        "upgrades_waiting": env["DOCKER_WAITING"].split(),
+        "updated_automatically": env["DOCKER_AUTO"] == "true",
+    },
 }
 tmp = env["OUT"] + ".tmp"
 with open(tmp, "w") as handle:

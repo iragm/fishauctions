@@ -30,7 +30,7 @@ jobs:
     outputs:
       skip: ${{ steps.check.outputs.skip }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           fetch-depth: 0
@@ -58,8 +58,8 @@ jobs:
     if: ${{ !cancelled() && needs.already-tested.outputs.skip != 'true' }}
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
       - uses: pre-commit/action@v3.0.1
 
   django-tests:
@@ -68,14 +68,14 @@ jobs:
     if: ${{ !cancelled() && needs.already-tested.outputs.skip != 'true' }}
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: ./.github/scripts/prepare-ci.sh --force
-      - uses: docker/setup-buildx-action@v3
+      - uses: docker/setup-buildx-action@v4
       - name: Build the app image
         # mysqlclient and pyheif publish no wheels, so a cold build compiles them and pip-wheels
         # 160-odd other packages every run. The scope is shared by both test jobs deliberately:
         # they build the same image, so the second is a cache hit.
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
           context: .
           load: true
@@ -132,14 +132,14 @@ jobs:
       # tests reach nginx inside the compose network, so the host port only has to be free.
       SSL_PORT: "8443"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: ./.github/scripts/prepare-ci.sh --force
-      - uses: docker/setup-buildx-action@v3
+      - uses: docker/setup-buildx-action@v4
       - name: Build the app image
         # mysqlclient and pyheif publish no wheels, so a cold build compiles them and pip-wheels
         # 160-odd other packages every run. The scope is shared by both test jobs deliberately:
         # they build the same image, so the second is a cache hit.
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
           context: .
           load: true

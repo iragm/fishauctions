@@ -153,6 +153,12 @@ app.conf.beat_schedule = {
         "task": "auctions.tasks.agent_checks_github",
         "schedule": 3600.0,  # Run every hour
     },
+    # A warning before the hosting company restarts the server (auctions/host_status.py). Does nothing
+    # unless HOST_STATUS_URL is set.
+    "watch_host_status": {
+        "task": "auctions.tasks.watch_host_status",
+        "schedule": 600.0,  # Run every 10 minutes
+    },
     # Send notifications about unread chats - every 24 hours
     "email_unseen_chats": {
         "task": "auctions.tasks.email_unseen_chats",
