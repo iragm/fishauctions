@@ -1311,7 +1311,10 @@ REBOOT_WARN_DAYS = 7
 #: A patch-state file older than this means the timer stopped.
 OS_PATCHES_STALE = timedelta(days=2)
 #: Livepatch states that need nothing done.
-DEB_NAME = re.compile(r"[a-z0-9][a-z0-9.+-]{1,40}")  # the file is the host's, but its words become a command
+# Only Docker's own packages, and never a name ending in - or +, which apt reads as "remove" or "install".
+DOCKER_PACKAGE = re.compile(r"(?=.{1,40}$)(?:docker|containerd)(?:[a-z0-9.+-]*[a-z0-9])?")
+DOCKER_NAMES_FIT = 90
+LIVEPATCH_WORD = re.compile(r"[a-z][a-z -]{0,30}")
 # "none-loaded" is the host script reading the kernel because the client wouldn't answer it: no patch is
 # loaded, which is every kernel until its first patch is published.
 LIVEPATCH_OK = {"applied", "nothing-to-apply", "none-loaded"}
@@ -1335,40 +1338,57 @@ def _os_patches() -> dict[str, Any]:
             "reported": False,
             "note": f"No {OS_PATCHES_FILE}; the host's patch timer isn't installed.",
             "problems": [],
+            "problem_keys": [],
         }
     except (OSError, ValueError) as exc:
         return {
             "reported": False,
             "error": f"{type(exc).__name__}: {exc}",
             "problems": [f"{OS_PATCHES_FILE} unreadable"],
+            "problem_keys": ["unreadable"],
         }
     if not isinstance(state, dict):
-        return {"reported": False, "problems": [f"{OS_PATCHES_FILE} unreadable"]}
-    problems = []
+        return {"reported": False, "problems": [f"{OS_PATCHES_FILE} unreadable"], "problem_keys": ["unreadable"]}
+    # Each problem has a name of its own, so the hourly check can tell one from another as they come and go.
+    found: dict[str, str] = {}
     now = timezone.now()
     written = _iso(state.get("written_at"))
+    # The file sits in a directory every container can write, and these words reach a person next to a
+    # command to run as root: nothing from it is repeated unless it has the shape it should.
     if written is None or now - written > OS_PATCHES_STALE:
-        problems.append(f"patch state last written {state.get('written_at') or 'never'}")
+        found["stale"] = f"patch state last written {written.isoformat(timespec='minutes') if written else 'never'}"
     since = _iso(state.get("reboot_required_since"))
     if since:
         days = (now - since).total_seconds() / 86400
         state["reboot_required_days"] = round(days, 1)
         if days > REBOOT_WARN_DAYS:
-            problems.append(f"reboot pending {int(days)} days")
+            found["reboot"] = f"reboot pending {int(days)} days"
     newest, running = state.get("newest_installed_kernel"), state.get("running_kernel")
     state["kernel_behind"] = bool(newest and running and newest != running)
     livepatch = state.get("livepatch")
     if isinstance(livepatch, dict) and livepatch.get("state") not in LIVEPATCH_OK:
-        problems.append(f"livepatch {livepatch.get('state')}")
+        said = livepatch.get("state")
+        found["livepatch"] = (
+            f"livepatch {said if isinstance(said, str) and LIVEPATCH_WORD.fullmatch(said) else 'unreadable'}"
+        )
     # Docker's packages aren't in the host's automatic updates (a daemon upgrade restarts every
     # container), so a waiting one is raised with the command instead of being left to memory.
     docker = state.get("docker") if isinstance(state.get("docker"), dict) else {}
     waiting = docker.get("upgrades_waiting") if isinstance(docker.get("upgrades_waiting"), list) else []
-    names = " ".join(name for name in waiting[:8] if isinstance(name, str) and DEB_NAME.fullmatch(name))
-    if names:
-        problems.append(
-            f"Docker update waiting. Quiet time, snapshot, then: sudo apt-get install --only-upgrade {names}"
+    names = [name for name in waiting if isinstance(name, str) and DOCKER_PACKAGE.fullmatch(name)]
+    if names and docker.get("updated_automatically") is not True:
+        # The hourly check stores 200 characters. Whole names are dropped to fit, never part of one: a cut
+        # name is a different package, and the ones left out are still waiting tomorrow.
+        fits: list[str] = []
+        for name in names:
+            if len(" ".join([*fits, name])) > DOCKER_NAMES_FIT:
+                break
+            fits.append(name)
+        found["docker"] = (
+            f"Docker update waiting: `sudo apt-get install --only-upgrade -- {' '.join(fits)}` (when quiet, snapshot first)"
         )
+    problems = list(found.values())
+    state["problem_keys"] = list(found)
     return {"reported": True, **state, "problems": problems}
 
 

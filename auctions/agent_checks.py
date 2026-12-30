@@ -143,8 +143,11 @@ def check_health(now: datetime) -> list[Item]:
         problem("backups_configured", "Offsite backups aren't set up.")
     elif admin._backup_outcome().get("failing"):
         problem("backups", "The last offsite backup failed.")
-    for index, text in enumerate(admin._os_patches()["problems"]):
-        problem(f"os:{index}", f"Server OS: {text[:150]}")
+    os_state = admin._os_patches()
+    for name, text in zip(os_state["problem_keys"], os_state["problems"]):
+        problem(
+            f"os:{name}", f"Server OS: {text[:189]}"
+        )  # AgentCheck.what holds 200; _os_patches fits its command in that
     stuck = site_checks.invariants(now - ERROR_WINDOW)
     if stuck.get("problems"):
         problem("stuck", "Rows stuck in a state they shouldn't stay in.", kinds=len(stuck["problems"]))
