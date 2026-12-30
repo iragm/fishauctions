@@ -218,7 +218,7 @@ this only quotes its opening sentence.
 - **`history.py`** (148 lines)
   What an edit changed, in a form a query can answer.
   `is_secret_field`, `jsonable`, `truncate`, `changed_field_summary`, `record_club_history`, `field_label`
-- **`host_status.py`** (150 lines)
+- **`host_status.py`** (161 lines)
   A warning before the hosting company restarts the server.
   `watch`
 - **`html_sanitize.py`** (245 lines)
@@ -610,7 +610,7 @@ this only quotes its opening sentence.
   `HistoryToolTests`
 - **`test_holiday_effects.py`** (49 lines)
   `HolidayEffectsOnOurPagesTests`, `HolidayEffectsOnClubSitesTests`
-- **`test_host_status.py`** (139 lines)
+- **`test_host_status.py`** (175 lines)
   The warning before the hosting company restarts the server: which announcements earn an email, and only once.
   `incident`, `page`, `WatchTests`, `FetchTests`
 - **`test_image_links.py`** (208 lines)
@@ -1190,7 +1190,7 @@ The library: documents people upload, read into text, and searched from ``/libra
 
 The site's Model Context Protocol server, and the tool catalogue behind it.
 
-- **`admin.py`** (4478 lines)
+- **`admin.py`** (4480 lines)
   ``/mcp/admin/``: the site as its superusers' agents read it, and the changes they may only propose.
 - **`admin_checks.py`** (173 lines)
   ``agent_checks`` on ``/mcp/admin/``: the one read the owner's hourly agent makes, and muting an item.

@@ -22,35 +22,35 @@ mkdir -p auctions/static/fonts
 
 echo ""
 echo "1. Downloading jQuery 3.5.1..."
-curl -L -o auctions/static/js/vendor/jquery.min.js \
+curl --fail -L -o auctions/static/js/vendor/jquery.min.js \
   "https://ajax.googleapis.com/ajax/libs/jquery/3.5.1/jquery.min.js"
 echo "✓ jquery.min.js downloaded"
 
 echo ""
 echo "2. Downloading Bootstrap 5.3.9 bundle (includes Popper)..."
-curl -L -o auctions/static/js/vendor/bootstrap.bundle.min.js \
+curl --fail -L -o auctions/static/js/vendor/bootstrap.bundle.min.js \
   "https://cdn.jsdelivr.net/npm/bootstrap@5.3.9/dist/js/bootstrap.bundle.min.js"
 echo "✓ bootstrap.bundle.min.js downloaded"
 
 echo ""
 echo "3. Downloading Bootstrap Darkly theme CSS..."
-curl -L -o auctions/static/css/vendor/bootstrap.min.css \
+curl --fail -L -o auctions/static/css/vendor/bootstrap.min.css \
   "https://cdn.jsdelivr.net/npm/bootswatch@5.3.8/dist/darkly/bootstrap.min.css"
 echo "✓ bootstrap.min.css downloaded"
 
 echo ""
 echo "4. Downloading Bootstrap Icons CSS..."
-curl -L -o auctions/static/css/vendor/bootstrap-icons.min.css \
+curl --fail -L -o auctions/static/css/vendor/bootstrap-icons.min.css \
   "https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css"
 echo "✓ bootstrap-icons.min.css downloaded"
 
 echo ""
 echo "5. Downloading Bootstrap Icons fonts..."
-curl -L -o auctions/static/fonts/bootstrap-icons.woff2 \
+curl --fail -L -o auctions/static/fonts/bootstrap-icons.woff2 \
   "https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/fonts/bootstrap-icons.woff2"
 echo "✓ bootstrap-icons.woff2 downloaded"
 
-curl -L -o auctions/static/fonts/bootstrap-icons.woff \
+curl --fail -L -o auctions/static/fonts/bootstrap-icons.woff \
   "https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/fonts/bootstrap-icons.woff"
 echo "✓ bootstrap-icons.woff downloaded"
 
@@ -70,23 +70,23 @@ echo "✓ Font paths updated"
 
 echo ""
 echo "7. Downloading Select2 4.0.13..."
-curl -L -o auctions/static/css/vendor/select2.min.css \
+curl --fail -L -o auctions/static/css/vendor/select2.min.css \
   "https://cdnjs.cloudflare.com/ajax/libs/select2/4.0.13/css/select2.min.css"
 echo "✓ select2.min.css downloaded"
 
-curl -L -o auctions/static/js/vendor/select2.min.js \
+curl --fail -L -o auctions/static/js/vendor/select2.min.js \
   "https://cdnjs.cloudflare.com/ajax/libs/select2/4.0.13/js/select2.min.js"
 echo "✓ select2.min.js downloaded"
 
 echo ""
 echo "8. Downloading Select2 Bootstrap theme..."
-curl -L -o auctions/static/css/vendor/select2-bootstrap.min.css \
+curl --fail -L -o auctions/static/css/vendor/select2-bootstrap.min.css \
   "https://cdnjs.cloudflare.com/ajax/libs/select2-bootstrap-theme/0.1.0-beta.10/select2-bootstrap.min.css"
 echo "✓ select2-bootstrap.min.css downloaded"
 
 echo ""
 echo "9. Downloading Chart.js 2.9.4..."
-curl -L -o auctions/static/js/vendor/Chart.min.js \
+curl --fail -L -o auctions/static/js/vendor/Chart.min.js \
   "https://cdn.jsdelivr.net/npm/chart.js@2.9.4/dist/Chart.min.js"
 echo "✓ Chart.min.js downloaded"
 
@@ -94,7 +94,7 @@ echo ""
 echo "10. Downloading ZXing 0.21.3..."
 # Barcode decoding for browsers without a native BarcodeDetector -- which means every iPhone.
 # Loaded on demand by camera_scanner.js, so it costs nothing on pages with no camera scanner.
-curl -L -o auctions/static/js/vendor/zxing.min.js \
+curl --fail -L -o auctions/static/js/vendor/zxing.min.js \
   "https://cdn.jsdelivr.net/npm/@zxing/library@0.21.3/umd/index.min.js"
 echo "✓ zxing.min.js downloaded"
 
@@ -103,20 +103,25 @@ echo "11. Downloading Barlow Condensed Bold (SIL Open Font License)..."
 # The number on a printed bidder paddle (auctions/views/paddles.py). WeasyPrint reads it from disk, so
 # it is never served to a browser; the container's own fonts have digits too wide to read across a room.
 BARLOW="https://cdn.jsdelivr.net/gh/google/fonts@60824dce48f7dd28fe7d65559f2da1f6e04e585b/ofl/barlowcondensed"
-curl -L -o auctions/static/fonts/BarlowCondensed-Bold.ttf "$BARLOW/BarlowCondensed-Bold.ttf"
-curl -L -o auctions/static/fonts/BarlowCondensed-OFL.txt "$BARLOW/OFL.txt"
+curl --fail -L -o auctions/static/fonts/BarlowCondensed-Bold.ttf "$BARLOW/BarlowCondensed-Bold.ttf"
+curl --fail -L -o auctions/static/fonts/BarlowCondensed-OFL.txt "$BARLOW/OFL.txt"
 echo "✓ BarlowCondensed-Bold.ttf downloaded"
 
 # Popper is in the Bootstrap bundle above, so it is not fetched separately.
 
 echo ""
 echo "12. Checking every file against vendor.sha256..."
-# Sortable.min.js was vendored by hand and is checked too, so an edit to any vendored file shows.
-VENDORED=$(git ls-files auctions/static/js/vendor auctions/static/css/vendor auctions/static/fonts | LC_ALL=C sort)
+# Sortable, htmx and chart.funnel were vendored by hand and are checked too, so an edit to any
+# vendored file shows.
+VENDORED=$(find auctions/static/js/vendor auctions/static/css/vendor auctions/static/fonts \
+  auctions/static/js/htmx.min.js auctions/static/js/chart.funnel.min.js -type f | LC_ALL=C sort)
 if [ "${1:-}" = "--update-hashes" ]; then
   # shellcheck disable=SC2086
   sha256sum $VENDORED > vendor.sha256
   echo "✓ vendor.sha256 rewritten; review the diff before committing"
+elif [ "$(echo "$VENDORED" | wc -l)" != "$(wc -l < vendor.sha256)" ]; then
+  echo "The vendored files on disk are not the ones vendor.sha256 lists; a file was added or removed." >&2
+  exit 1
 elif ! sha256sum --check --quiet vendor.sha256; then
   echo "A vendored file is not what vendor.sha256 expects. If you changed a version above, re-run" >&2
   echo "with --update-hashes; otherwise the CDN served something new under an old version: stop." >&2

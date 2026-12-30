@@ -12,6 +12,7 @@ Only a notice ahead of time is worth an email: nothing here reports a restart th
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import re
@@ -29,12 +30,19 @@ REMEMBER_SECONDS = 60 * 60 * 24 * 60  # an announcement stays on the page for we
 MAX_BYTES = 2_000_000
 MAX_EMAILS_PER_RUN = 5  # a pattern that matches everything must not send a page's worth of mail
 _SEEN_KEY = "host_status:told:{}"
-_UNRESOLVED = {"scheduled", "investigating", "identified", "in_progress", "verifying", "monitoring"}
+# Not "verifying" or "monitoring": by then the work is done, and a first sighting would be news of a
+# restart that already happened.
+_AHEAD = {"scheduled", "investigating", "identified", "in_progress"}
 
 
 def _pattern() -> re.Pattern | None:
+    raw = settings.HOST_STATUS_MATCH or "VPS"
+    # A double-quoted .env value turns \b into a backspace, which compiles and then matches nothing.
+    if any(not ch.isprintable() for ch in raw):
+        logger.error("HOST_STATUS_MATCH holds a control character (single-quote it in .env); host status not watched")
+        return None
     try:
-        return re.compile(settings.HOST_STATUS_MATCH or "VPS", re.IGNORECASE)
+        return re.compile(raw, re.IGNORECASE)
     except re.error:
         logger.error("HOST_STATUS_MATCH is not a valid regular expression; host status not watched")
         return None
@@ -87,14 +95,15 @@ def _matches(row: dict, pattern: re.Pattern) -> bool:
 
 def _message(row: dict) -> tuple[str, str]:
     name = _text(row.get("name"), 120) or "Maintenance"
-    updates = [u for u in row.get("incident_updates") or [] if isinstance(u, dict)]
+    updates = row.get("incident_updates") if isinstance(row.get("incident_updates"), list) else []
+    updates = [u for u in updates if isinstance(u, dict)]
     lines = [name]
     start, end = _when(row.get("scheduled_for")), _when(row.get("scheduled_until"))
     zone = timezone.get_default_timezone()
     if start:
         window = f"Planned for {timezone.localtime(start, zone):%a %Y-%m-%d %H:%M %Z}"
         if end:
-            window += f" to {timezone.localtime(end, zone):%H:%M %Z}"
+            window += f" to {timezone.localtime(end, zone):%a %Y-%m-%d %H:%M %Z}"
         lines.append(window + ".")
     if updates:
         lines.append(_text(updates[0].get("body"), 600))
@@ -121,9 +130,16 @@ def watch() -> int:
     for feed in FEEDS:
         for row in _fetch(base, feed):
             identifier = _text(row.get("id"), 64)
-            if not identifier or row.get("status") not in _UNRESOLVED or not _matches(row, pattern):
+            status = row.get("status")
+            if not identifier or not isinstance(status, str) or status not in _AHEAD or not _matches(row, pattern):
                 continue
-            key = _SEEN_KEY.format(identifier)
+            try:
+                subject, message = _message(row)
+            except (TypeError, ValueError, OverflowError):
+                subject, message = "Server host: maintenance announced", _text(row.get("name"), 120)
+            # The window is part of what was told: one moved to another day is told again.
+            window = _text(row.get("scheduled_for"), 40) + _text(row.get("scheduled_until"), 40)
+            key = _SEEN_KEY.format(hashlib.sha256(f"{identifier}|{window}".encode()).hexdigest())
             try:
                 # add() is the claim: two workers can't both send, and a cache that is down sends nothing
                 # rather than the same email every run.
@@ -134,15 +150,10 @@ def watch() -> int:
             if sent >= MAX_EMAILS_PER_RUN:
                 cache.delete(key)
                 return sent
-            subject, message = _message(row)
             try:
-                mail.send(
-                    [settings.ADMINS[0][1]],
-                    settings.DEFAULT_FROM_EMAIL,
-                    subject=subject,
-                    message=message,
-                    priority="now",
-                )
+                # Queued, not priority "now": a send that fails at once is swallowed and never retried,
+                # while the queue goes out within the minute and retries.
+                mail.send([settings.ADMINS[0][1]], settings.DEFAULT_FROM_EMAIL, subject=subject, message=message)
             except Exception:
                 cache.delete(key)  # not told after all; the next run tries again
                 raise

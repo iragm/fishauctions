@@ -120,9 +120,10 @@ RUN pip install pip-tools
 COPY --from=builder /usr/src/app/wheels /wheels
 COPY --from=builder /usr/src/app/requirements.txt .
 # setuptools and wheel come with the base image at whatever version it was built with, and nothing
-# else would ever move them.
+# else would ever move them. --no-index: every wheel was built from a hashed line of requirements.txt,
+# so a dependency missing from /wheels fails the build here instead of being fetched unchecked.
 RUN pip install --upgrade pip setuptools wheel && \
-    pip install --no-cache /wheels/*
+    pip install --no-cache --no-index /wheels/*
 
 # No `COPY . $APP_HOME`: this deploy bind-mounts the repo into every service (see
 # docker-compose.yaml) and updates via `git pull` + restart, so app code is

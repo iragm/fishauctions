@@ -5,7 +5,7 @@ from unittest import mock
 import httpx
 from django.core.cache import cache
 from django.test import TestCase, override_settings
-from post_office.models import Email
+from post_office.models import STATUS, Email
 
 from auctions import host_status
 from auctions.test_support import isolated_cache
@@ -60,8 +60,44 @@ class WatchTests(TestCase):
             self.assertEqual(host_status.watch(), 1)
 
     def test_nothing_after_the_fact(self):
-        with page([incident(status="resolved")], [incident("m1", status="completed")]):
+        done = [incident(f"i{n}", status=status) for n, status in enumerate(("resolved", "monitoring", "verifying"))]
+        with page(done, [incident("m1", status="completed")]):
             self.assertEqual(host_status.watch(), 0)
+
+    def test_a_moved_window_is_told_again(self):
+        row = incident("m1", status="scheduled", scheduled_for="2027-01-04T16:00:00Z")
+        with page(maintenances=[row]):
+            self.assertEqual(host_status.watch(), 1)
+        with page(maintenances=[{**row, "scheduled_for": "2027-01-02T16:00:00Z"}]):
+            self.assertEqual(host_status.watch(), 1)
+            self.assertEqual(host_status.watch(), 0)
+
+    def test_a_window_over_several_days_says_so(self):
+        row = incident(
+            "m1", status="scheduled", scheduled_for="2027-01-04T16:00:00Z", scheduled_until="2027-01-07T18:00:00Z"
+        )
+        with page(maintenances=[row]):
+            host_status.watch()
+        self.assertIn("to Thu 2027-01-07", self.mails().get().message)
+
+    def test_one_broken_row_does_not_hide_the_next(self):
+        rows = [
+            incident("a", status=["scheduled"]),
+            incident("b", scheduled_for="0001-01-01T00:00:00Z", incident_updates=5),
+            incident("c"),
+        ]
+        with page(rows):
+            self.assertEqual(host_status.watch(), 2)
+
+    @override_settings(HOST_STATUS_MATCH="\x08VPS\x08")
+    def test_a_pattern_mangled_by_env_quoting_is_refused(self):
+        with page([incident()]), self.assertLogs(host_status.logger, "ERROR"):
+            self.assertEqual(host_status.watch(), 0)
+
+    def test_the_email_is_queued_so_a_failed_send_is_retried(self):
+        with page([incident()]):
+            host_status.watch()
+        self.assertEqual(self.mails().get().status, STATUS.queued)
 
     def test_planned_window_is_in_the_email(self):
         row = incident(
