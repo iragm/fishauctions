@@ -1311,6 +1311,7 @@ REBOOT_WARN_DAYS = 7
 #: A patch-state file older than this means the timer stopped.
 OS_PATCHES_STALE = timedelta(days=2)
 #: Livepatch states that need nothing done.
+DEB_NAME = re.compile(r"[a-z0-9][a-z0-9.+-]{1,40}")  # the file is the host's, but its words become a command
 # "none-loaded" is the host script reading the kernel because the client wouldn't answer it: no patch is
 # loaded, which is every kernel until its first patch is published.
 LIVEPATCH_OK = {"applied", "nothing-to-apply", "none-loaded"}
@@ -1359,6 +1360,15 @@ def _os_patches() -> dict[str, Any]:
     livepatch = state.get("livepatch")
     if isinstance(livepatch, dict) and livepatch.get("state") not in LIVEPATCH_OK:
         problems.append(f"livepatch {livepatch.get('state')}")
+    # Docker's packages aren't in the host's automatic updates (a daemon upgrade restarts every
+    # container), so a waiting one is raised with the command instead of being left to memory.
+    docker = state.get("docker") if isinstance(state.get("docker"), dict) else {}
+    waiting = docker.get("upgrades_waiting") if isinstance(docker.get("upgrades_waiting"), list) else []
+    names = " ".join(name for name in waiting[:8] if isinstance(name, str) and DEB_NAME.fullmatch(name))
+    if names:
+        problems.append(
+            f"Docker update waiting. Quiet time, snapshot, then: sudo apt-get install --only-upgrade {names}"
+        )
     return {"reported": True, **state, "problems": problems}
 
 

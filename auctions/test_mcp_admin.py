@@ -2565,6 +2565,20 @@ class OSPatchesTests(AdminEndpointCase):
         self.write(livepatch=None)  # not installed
         self.assertEqual(self.health()[0]["os"]["problems"], [])
 
+    def test_a_waiting_docker_update_comes_with_its_command(self):
+        self.write(docker={"engine": "5:29.10.2", "upgrades_waiting": ["docker-ce", "containerd.io"]})
+        self.assertIn("sudo apt-get install --only-upgrade docker-ce containerd.io", self.health()[1])
+        self.write(docker={"engine": "5:29.10.2", "upgrades_waiting": []})
+        self.assertEqual(self.health()[0]["os"]["problems"], [])
+
+    def test_a_package_name_cannot_carry_a_command(self):
+        self.write(docker={"upgrades_waiting": ["docker-ce; rm -rf /", "$(reboot)", 7, "docker-ce-cli"]})
+        problems = self.health()[0]["os"]["problems"]
+        self.assertEqual(len(problems), 1)
+        self.assertTrue(problems[0].endswith("--only-upgrade docker-ce-cli"))
+        self.write(docker="broken")
+        self.assertEqual(self.health()[0]["os"]["problems"], [])
+
     def test_a_stale_file_is_flagged(self):
         self.write(written_at=(timezone.now() - datetime.timedelta(days=3)).isoformat())
         self.assertIn("patch state last written", self.health()[1])
