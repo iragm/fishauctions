@@ -1314,6 +1314,8 @@ OS_PATCHES_STALE = timedelta(days=2)
 # Only Docker's own packages, and never a name ending in - or +, which apt reads as "remove" or "install".
 DOCKER_PACKAGE = re.compile(r"(?=.{1,40}$)(?:docker|containerd)(?:[a-z0-9.+-]*[a-z0-9])?")
 DOCKER_NAMES_FIT = 90
+KERNEL_NAME = re.compile(r"[0-9][0-9a-z.+~-]{2,60}")
+SECURITY_UPGRADES_WAIT = timedelta(days=2)
 LIVEPATCH_WORD = re.compile(r"[a-z][a-z -]{0,30}")
 # "none-loaded" is the host script reading the kernel because the client wouldn't answer it: no patch is
 # loaded, which is every kernel until its first patch is published.
@@ -1365,6 +1367,20 @@ def _os_patches() -> dict[str, Any]:
             found["reboot"] = f"reboot pending {int(days)} days"
     newest, running = state.get("newest_installed_kernel"), state.get("running_kernel")
     state["kernel_behind"] = bool(newest and running and newest != running)
+    # A newer kernel on disk is nearly always a security release, and only a reboot by hand loads it, so
+    # it is said at once and replaces the week-old reboot reminder, which is for everything else.
+    if state["kernel_behind"] and all(isinstance(k, str) and KERNEL_NAME.fullmatch(k) for k in (newest, running)):
+        found.pop("reboot", None)
+        waited = f", waiting {int(state['reboot_required_days'])} days" if state.get("reboot_required_days") else ""
+        found["kernel"] = f"kernel {newest} is installed but {running} is running until a reboot{waited}"
+    # Security upgrades the automatic updates should have installed by now: they are stuck or held back.
+    stuck_since = _iso(state.get("security_upgrades_since"))
+    count = state.get("security_upgrades")
+    if isinstance(count, int) and count > 0 and stuck_since and now - stuck_since > SECURITY_UPGRADES_WAIT:
+        found["security_upgrades"] = (
+            f"{count} security upgrade(s) not installed after {int((now - stuck_since).total_seconds() // 86400)} days;"
+            " automatic updates may be stuck (`sudo unattended-upgrade -d` says why)"
+        )
     livepatch = state.get("livepatch")
     if isinstance(livepatch, dict) and livepatch.get("state") not in LIVEPATCH_OK:
         said = livepatch.get("state")

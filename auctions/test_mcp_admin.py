@@ -2548,10 +2548,38 @@ class OSPatchesTests(AdminEndpointCase):
             newest_installed_kernel="6.8.0-51-generic",
         )
         facts, text = self.health()
-        self.assertIn("OS: reboot pending 9 days.", text)
+        self.assertIn("is running until a reboot, waiting 9 days.", text)
+        self.assertEqual(facts["os"]["problem_keys"], ["kernel"])
         self.assertTrue(facts["os"]["kernel_behind"])
         self.assertEqual(facts["os"]["reboot_required_packages"], ["linux-base"])
         self.assertIn("os", self.health(brief=True)[0])
+
+    def test_a_newer_kernel_on_disk_is_said_at_once(self):
+        self.write(newest_installed_kernel="6.8.0-163-generic", running_kernel="6.8.0-155-generic")
+        facts, text = self.health()
+        self.assertIn("kernel 6.8.0-163-generic is installed but 6.8.0-155-generic is running until a reboot", text)
+        self.assertEqual(facts["os"]["problem_keys"], ["kernel"])
+
+    def test_a_kernel_name_from_the_file_must_look_like_one(self):
+        self.write(newest_installed_kernel="6.8; sudo reboot", running_kernel="6.8.0-155-generic")
+        self.assertEqual(self.health()[0]["os"]["problems"], [])
+
+    def test_security_upgrades_stuck_for_days_are_flagged(self):
+        self.write(security_upgrades=4, security_upgrades_since=timezone.now().isoformat())
+        self.assertEqual(self.health()[0]["os"]["problems"], [])  # the nightly run hasn't had its turn
+        self.write(
+            security_upgrades=4, security_upgrades_since=(timezone.now() - datetime.timedelta(days=3)).isoformat()
+        )
+        facts, text = self.health()
+        self.assertIn("4 security upgrade(s) not installed after 3 days", text)
+        self.assertEqual(facts["os"]["problem_keys"], ["security_upgrades"])
+        self.write(security_upgrades="many", security_upgrades_since="long ago")
+        self.assertEqual(self.health()[0]["os"]["problems"], [])
+
+    def test_a_reboot_for_something_else_waits_a_week(self):
+        since = timezone.now() - datetime.timedelta(days=9)
+        self.write(reboot_required=True, reboot_required_since=since.isoformat())
+        self.assertIn("OS: reboot pending 9 days.", self.health()[1])
 
     def test_a_recent_reboot_need_is_not_flagged(self):
         self.write(

@@ -35,8 +35,13 @@ if command -v canonical-livepatch >/dev/null 2>&1; then
 fi
 
 pending=""
+security=""
 if command -v apt-get >/dev/null 2>&1; then
-    pending=$(apt-get -s -o Debug::NoLocking=1 dist-upgrade 2>/dev/null | grep -c '^Inst ' || true)
+    simulated=$(apt-get -s -o Debug::NoLocking=1 dist-upgrade 2>/dev/null || true)
+    pending=$(printf '%s\n' "$simulated" | grep -c '^Inst ' || true)
+    # The ones from a security pocket. The automatic updates install these within a day, so the reader
+    # only minds when the same count has been waiting longer (the previous file says since when).
+    security=$(printf '%s\n' "$simulated" | grep '^Inst ' | grep -ci 'security' || true)
 fi
 
 # Docker's own packages come from Docker's apt repository, which Ubuntu's automatic security updates
@@ -61,7 +66,7 @@ if grep -rqsE '^[^/#]*(Docker|download\.docker\.com)' /etc/apt/apt.conf.d/*unatt
 fi
 
 RUNNING="$running" NEWEST="$newest" REBOOT_SINCE="$reboot_since" REBOOT_PKGS="$reboot_pkgs" \
-LIVEPATCH="$livepatch" PENDING="$pending" OUT="$out" \
+LIVEPATCH="$livepatch" PENDING="$pending" SECURITY="$security" OUT="$out" \
 IMAGES="$images" DOCKER_ENGINE="$docker_engine" DOCKER_WAITING="$docker_waiting" DOCKER_AUTO="$docker_auto" python3 -I - <<'PY'
 import json, os, time
 from datetime import datetime, timezone
@@ -83,6 +88,18 @@ if env["LIVEPATCH"]:
         }
     except (ValueError, AttributeError, IndexError, TypeError):
         livepatch = {"state": "unreadable"}
+# Since when security upgrades have been waiting: carried over from the last file while any still are.
+security = int(env["SECURITY"]) if env["SECURITY"].isdigit() else None
+security_since = None
+if security:
+    try:
+        with open(env["OUT"]) as handle:
+            before = json.load(handle)
+        if before.get("security_upgrades"):
+            security_since = datetime.fromisoformat(before["security_upgrades_since"]).isoformat()
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        pass
+    security_since = security_since or datetime.now(timezone.utc).isoformat(timespec="seconds")
 state = {
     "written_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
     "running_kernel": env["RUNNING"],
@@ -93,6 +110,8 @@ state = {
     "reboot_required_packages": env["REBOOT_PKGS"].split(),
     "livepatch": livepatch,
     "pending_upgrades": int(env["PENDING"]) if env["PENDING"].isdigit() else None,
+    "security_upgrades": security,
+    "security_upgrades_since": security_since,
     "docker": {
         "engine": env["DOCKER_ENGINE"] or None,
         "upgrades_waiting": env["DOCKER_WAITING"].split(),
