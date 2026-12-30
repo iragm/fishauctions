@@ -4,50 +4,43 @@
 
 {% block title %}Contact info{% endblock %}
 
-{% block extra_css %}
-<link rel="stylesheet" href="//code.jquery.com/ui/1.12.1/themes/base/jquery-ui.css">
-{% endblock %}
 {% block extra_js %}
-<script src="https://code.jquery.com/ui/1.12.1/jquery-ui.js"></script>
 <script type="text/javascript">
-    $(document).ready(function() {
+    document.addEventListener('DOMContentLoaded', function () {
         document.getElementById('id_location_coordinates').style.display = "none";
-        var searchTimeout = null;
-        var availableTags = [];
-        $("#id_club_affiliation").autocomplete({
-            source: availableTags,
-            select:function(value, data) {
-                $('#id_club').val(data.item.id);
-                $('#id_club_affiliation').addClass('is-valid');
-            }
-        });
-        function getClub(search) {
-            //console.log('search: ' + search);
-            var data = {};
-            data.search = search;
-            $.ajax({
-                type: "POST",
-                beforeSend: function (request) {
-                    request.setRequestHeader("X-CSRFTOKEN", "{{ csrf_token }}");
-                },
-                url: "/api/clubs/",
-                data : data,
-                success : function(result) {
-                    var availableTags = [];
-                    for (var item in result) {
-                        availableTags.push({
-                            id: result[item].id,
-                            value: result[item].name + " (" + result[item].abbreviation + ")",
-                            });
-                    };
-                    $( "#id_club_affiliation" ).autocomplete( "option", "source", availableTags);
-                }
+        var input = document.getElementById('id_club_affiliation');
+        var club = document.getElementById('id_club');
+        if (!input || !club) return;
+        var list = document.createElement('datalist');
+        list.id = 'club-affiliation-options';
+        input.after(list);
+        input.setAttribute('list', list.id);
+        input.setAttribute('autocomplete', 'off');
+        // The whole listed-club list, fetched once: a static datalist filters natively in every
+        // browser, where options added while it's open don't show in Firefox or Safari.
+        var ids = {};
+        var body = new URLSearchParams();
+        body.append('search', '');
+        fetch('/api/clubs/', {
+            method: 'POST',
+            headers: {'X-CSRFTOKEN': '{{ csrf_token }}'},
+            body: body,
+        }).then(function (response) {
+            return response.ok ? response.json() : [];
+        }).then(function (result) {
+            result.forEach(function (item) {
+                var label = item.abbreviation ? item.name + " (" + item.abbreviation + ")" : item.name;
+                ids[label] = item.id;
+                ids[item.name] = item.id;
+                var option = document.createElement('option');
+                option.value = label;
+                list.appendChild(option);
             });
-        }
-
-        $('#id_club_affiliation').keyup(function(e) {
-            clearTimeout(searchTimeout);
-            searchTimeout = setTimeout(() => getClub(e.target.value), 300);
+        }).catch(function () {});
+        input.addEventListener('input', function () {
+            var match = Object.prototype.hasOwnProperty.call(ids, input.value);
+            club.value = match ? ids[input.value] : '';
+            input.classList.toggle('is-valid', match);
         });
     });
 </script>

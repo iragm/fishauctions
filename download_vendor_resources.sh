@@ -21,9 +21,9 @@ mkdir -p auctions/static/css/vendor
 mkdir -p auctions/static/fonts
 
 echo ""
-echo "1. Downloading jQuery 3.5.1..."
+echo "1. Downloading jQuery 3.8.0..."
 curl --fail -L -o auctions/static/js/vendor/jquery.min.js \
-  "https://ajax.googleapis.com/ajax/libs/jquery/3.5.1/jquery.min.js"
+  "https://code.jquery.com/jquery-3.8.0.min.js"
 echo "✓ jquery.min.js downloaded"
 
 echo ""
