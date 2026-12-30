@@ -18,7 +18,20 @@ fi
 
 livepatch=""
 if command -v canonical-livepatch >/dev/null 2>&1; then
-    livepatch=$(canonical-livepatch status --format json 2>/dev/null || echo '{"error": "status failed"}')
+    # The client only answers root, and this unit runs without it (NoNewPrivileges also stops the snap
+    # from starting). The kernel says the same thing to anyone: a patch that is loaded and enabled.
+    livepatch=$(canonical-livepatch status --format json 2>/dev/null || true)
+    if [ -z "$livepatch" ]; then
+        loaded=""
+        for patch in /sys/kernel/livepatch/*/; do
+            [ "$(cat "$patch/enabled" 2>/dev/null)" = "1" ] && loaded="$loaded $(basename "$patch")"
+        done
+        if [ -n "$loaded" ]; then
+            livepatch="{\"Status\": [{\"Livepatch\": {\"State\": \"applied\", \"Version\": \"${loaded# }\"}}]}"
+        else
+            livepatch='{"Status": [{"Livepatch": {"State": "none-loaded"}}]}'
+        fi
+    fi
 fi
 
 pending=""
@@ -26,8 +39,30 @@ if command -v apt-get >/dev/null 2>&1; then
     pending=$(apt-get -s -o Debug::NoLocking=1 dist-upgrade 2>/dev/null | grep -c '^Inst ' || true)
 fi
 
+# Docker's own packages come from Docker's apt repository, which Ubuntu's automatic security updates
+# leave alone unless it was added to them, so say what is installed and whether an upgrade waits.
+docker_engine=$(dpkg-query -W -f '${Version}' docker-ce 2>/dev/null || dpkg-query -W -f '${Version}' docker.io 2>/dev/null || true)
+# When each running container's image was built: an image scan elsewhere sees today's images, and only
+# this says how far behind the ones in use are. Empty when this user can't reach Docker.
+images=""
+if command -v docker >/dev/null 2>&1; then
+    images=$(docker ps --format '{{.Image}}' 2>/dev/null | sort -u | while read -r image; do
+        printf '%s %s\n' "$image" "$(docker image inspect --format '{{.Created}}' "$image" 2>/dev/null)"
+    done || true)
+fi
+docker_waiting=""
+if command -v apt-get >/dev/null 2>&1; then
+    docker_waiting=$(apt-get -s -o Debug::NoLocking=1 dist-upgrade 2>/dev/null |
+        awk '$1 == "Inst" && $2 ~ /^(docker|containerd)/ {print $2}' | sort -u | tr '\n' ' ' || true)
+fi
+docker_auto=false
+if grep -rqsE '^[^/#]*(Docker|download\.docker\.com)' /etc/apt/apt.conf.d/*unattended-upgrades* 2>/dev/null; then
+    docker_auto=true
+fi
+
 RUNNING="$running" NEWEST="$newest" REBOOT_SINCE="$reboot_since" REBOOT_PKGS="$reboot_pkgs" \
-LIVEPATCH="$livepatch" PENDING="$pending" OUT="$out" python3 -I - <<'PY'
+LIVEPATCH="$livepatch" PENDING="$pending" OUT="$out" \
+IMAGES="$images" DOCKER_ENGINE="$docker_engine" DOCKER_WAITING="$docker_waiting" DOCKER_AUTO="$docker_auto" python3 -I - <<'PY'
 import json, os, time
 from datetime import datetime, timezone
 
@@ -58,6 +93,12 @@ state = {
     "reboot_required_packages": env["REBOOT_PKGS"].split(),
     "livepatch": livepatch,
     "pending_upgrades": int(env["PENDING"]) if env["PENDING"].isdigit() else None,
+    "docker": {
+        "engine": env["DOCKER_ENGINE"] or None,
+        "upgrades_waiting": env["DOCKER_WAITING"].split(),
+        "updated_automatically": env["DOCKER_AUTO"] == "true",
+        "images_built": dict(line.split(" ", 1) for line in env["IMAGES"].splitlines() if " " in line.strip()),
+    },
 }
 tmp = env["OUT"] + ".tmp"
 with open(tmp, "w") as handle:

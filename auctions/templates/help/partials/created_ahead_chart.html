@@ -7,7 +7,7 @@
   <p class="mt-2 mb-0"><em>Like nearly every other graph on this site, the main conclusion to be seen here is that people who are more organized tend to run better auctions.</em></p>
 </figure>
 {{ chart.points|json_script:"created-ahead-points" }}
-<script src="{% static 'js/Chart.min.js' %}"></script>
+<script src="{% static 'js/vendor/Chart.min.js' %}"></script>
 <script>
 (function () {
   var points = JSON.parse(document.getElementById('created-ahead-points').textContent);

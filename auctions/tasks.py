@@ -2288,6 +2288,14 @@ def agent_checks(self):
 
 
 @shared_task(bind=True, ignore_result=True)
+def watch_host_status(self):
+    """Email the owner when the hosting company announces maintenance on this kind of server (auctions/host_status.py)."""
+    from auctions import host_status
+
+    _locked("lock:watch_host_status", host_status.watch)
+
+
+@shared_task(bind=True, ignore_result=True)
 def agent_checks_github(self):
     """The agent checks that read GitHub: red CI nobody owns, the rolling PR, open issues. Hourly."""
     from auctions import agent_checks as checks

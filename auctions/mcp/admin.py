@@ -1311,7 +1311,9 @@ REBOOT_WARN_DAYS = 7
 #: A patch-state file older than this means the timer stopped.
 OS_PATCHES_STALE = timedelta(days=2)
 #: Livepatch states that need nothing done.
-LIVEPATCH_OK = {"applied", "nothing-to-apply"}
+# "none-loaded" is the host script reading the kernel because the client wouldn't answer it: no patch is
+# loaded, which is every kernel until its first patch is published.
+LIVEPATCH_OK = {"applied", "nothing-to-apply", "none-loaded"}
 
 
 def _iso(stamp: Any) -> datetime | None:
