@@ -1,11 +1,7 @@
 {% extends "base.html" %}
 {% load crispy_forms_tags %}
 {% load static %}
-{% block extra_css %}
-<link rel="stylesheet" href="//code.jquery.com/ui/1.12.1/themes/base/jquery-ui.css">
-{% endblock %}
 {% block extra_js %}
-<script src="https://code.jquery.com/ui/1.12.1/jquery-ui.js"></script>
 <script src="{% static 'js/image_paste.js' %}"></script>
 <script type="text/javascript">
 {% comment %}Paste a picture anywhere on the form and it becomes the lot's image when the lot is saved (CreateLotForm.pasted_image).{% endcomment %}

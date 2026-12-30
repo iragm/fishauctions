@@ -46,10 +46,6 @@ a.ad:hover {
     background-color: #2fa4e7;
   }
 
-  .ui-autocomplete {
-    z-index: 9999;
-  }
-
   .modal {
     overflow:auto;
     z-index: 1050;
