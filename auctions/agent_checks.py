@@ -26,6 +26,7 @@ details up with the tool the item names.
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -104,6 +105,27 @@ def _restarts() -> list[datetime]:
     return _start_times(started)
 
 
+_PROBED_HOST = re.compile(r"^django\.security\.DisallowedHost\.[^ ]* Invalid HTTP_HOST header: '([^']*)'")
+
+
+def _is_host_probe(row: dict) -> bool:
+    """A request for a made-up subdomain of this site: bots scan them all day.
+
+    Each new name is a new fingerprint, so muting can't keep up, and the answer is a 400 with nothing
+    to fix; site_health still lists them. Only Django's own DisallowedHost logger counts (the start of
+    the line is the logger's name, which no visitor writes), and only for a subdomain of SITE_DOMAIN
+    other than www: a club's own domain or the main one failing is an outage, not a probe.
+    """
+    if row.get("log") != "django":
+        return False
+    found = _PROBED_HOST.match(row.get("error", "").strip("«» "))
+    if not found:
+        return False
+    host = found.group(1).lower().rsplit(":", 1)[0]
+    domain = settings.SITE_DOMAIN.lower()
+    return host.endswith("." + domain) and host != "www." + domain
+
+
 def check_health(now: datetime) -> list[Item]:
     """What the weekly server health run treated as a problem, found within the hour instead."""
     from auctions import app_crashes, backups, site_checks
@@ -160,6 +182,8 @@ def check_health(now: datetime) -> list[Item]:
     # Every kind, not site_health's ten commonest: a new 500 seen twice ranks below ten noisy ones.
     found = admin._log_problems(now - ERROR_WINDOW, set(), restarts=_restarts(), kinds=None)["errors"]
     for row in found["most_common"]:
+        if _is_host_probe(row):
+            continue
         test = "ZeroDivisionError" in row.get("exception", "") and "admin-error" in row.get("error", "")
         items.append(
             Item(
