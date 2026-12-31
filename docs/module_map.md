@@ -49,7 +49,7 @@ this only quotes its opening sentence.
 - **`ads_admin.py`** (122 lines)
   The advertising admin: campaign groups, the campaigns in one, and what they cost to show.
   `AdCampaignResponseInline`, `AdCampaignInline`, `AdCampaignAdmin`, `AdCampaignGroupAdmin`
-- **`agent_checks.py`** (650 lines)
+- **`agent_checks.py`** (674 lines)
   What the owner's hourly agent is told: the "is there anything to do?" half of every scheduled routine.
 - **`ai_page.py`** (389 lines)
   ``/ai/``: ask the site anything, answered by its cheapest model with the tools ``/mcp/`` serves.
@@ -392,7 +392,7 @@ this only quotes its opening sentence.
 - **`test_admin_performance.py`** (342 lines)
   The admin's own query counts: no dropdown over an unbounded table, and no query per inline row.
   `NoDropdownOverAnUnboundedTableTests`, `AdminChangePageGrowthTests`
-- **`test_agent_checks.py`** (370 lines)
+- **`test_agent_checks.py`** (397 lines)
   The hourly agent check: what the Celery side stores, what ``agent_checks`` hands over, and the email.
   `store`, `StoringTests`, `WeeklyTests`, `run`, `run_row`, `GitHubTests`, `ReadTests`, `MuteTests`, `WatchdogTests`
 - **`test_ai_page.py`** (419 lines)
