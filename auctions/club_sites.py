@@ -1003,8 +1003,7 @@ def leaderboards(club, viewer=None) -> list[dict]:
     all-time top ten, and the top ten of each of the club's past years. An award nobody has points in is
     left out. Rows are ``(rank, name, points, is_viewer, breeder_level)``; ``viewer``, the signed-in member looking,
     also sees their own row where they're below the top ten."""
-    from .models import ClubMember
-    from .views.base import _bap_leaderboard, _bap_past_years
+    from .views.base import _bap_leaderboard, _bap_past_years, with_levels
 
     past_years = _bap_past_years(club, viewer)
 
@@ -1017,11 +1016,9 @@ def leaderboards(club, viewer=None) -> list[dict]:
     for key, title, field in awards:
         periods = []
         for period, period_field in (("ytd", f"{field}_ytd"), ("all", field)):
-            board = _bap_leaderboard(club, period_field, viewer)
-            ClubMember.prime_bap_levels(club, [member for _rank, member, _me in board])
             rows = [
-                (rank, _public_name(member, me), getattr(member, period_field), me, member.bap_level)
-                for rank, member, me in board
+                (rank, _public_name(member, me), getattr(member, period_field), me, level)
+                for rank, member, me, level in with_levels(club, key, _bap_leaderboard(club, period_field, viewer))
             ]
             canvas = f"{key}-chart-{period}"
             periods.append(
@@ -1033,13 +1030,12 @@ def leaderboards(club, viewer=None) -> list[dict]:
                     "data_id": f"{canvas}-data",
                 }
             )
-        ClubMember.prime_bap_levels(club, [entry[1] for board in past_years.get(key, []) for entry in board["entries"]])
         past = [
             {
                 "year": board["year"],
                 "rows": [
-                    (rank, _public_name(member, me), points, me, member.bap_level)
-                    for rank, member, me, points in board["entries"]
+                    (rank, _public_name(member, me), points, me, level)
+                    for rank, member, me, points, level in with_levels(club, key, board["entries"])
                 ],
             }
             for board in past_years.get(key, [])

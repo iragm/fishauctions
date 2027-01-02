@@ -2041,19 +2041,21 @@ class ClubMember(CachedPropertiesMixin, ContactRecord):
         return level.role_name if level else ""
 
     @staticmethod
-    def prime_bap_levels(club, members):
-        """Fill in ``bap_level`` for many of one club's members with one query, for a leaderboard."""
-        levels = []
-        if club.enable_breeder_award_program:
-            levels = list(
-                club.discord_roles.filter(bap_points_for_role__gt=0)
-                .order_by("-bap_points_for_role")
-                .values_list("bap_points_for_role", "role_name")
-            )
-        for member in members:
-            points = member.bap_points or 0
-            member.__dict__["bap_level"] = next((name for need, name in levels if points and need <= points), "")
-        return members
+    def award_levels(club, award="bap"):
+        """``[(points needed, level name)]``, highest first: the club's breeder levels (``bap``) or
+        horticultural ones (``hap``), the Discord roles with a threshold, as ``bap_level`` reads them.
+        Culture points have no levels."""
+        field = {"bap": "bap_points_for_role", "hap": "hap_points_for_role"}.get(award)
+        if not field or not club.enable_breeder_award_program:
+            return []
+        return list(
+            club.discord_roles.filter(**{f"{field}__gt": 0}).order_by(f"-{field}").values_list(field, "role_name")
+        )
+
+    @staticmethod
+    def level_for(levels, points):
+        """The highest of ``award_levels`` that ``points`` reach, or ""."""
+        return next((name for need, name in levels if points and need <= points), "")
 
     @cached_property
     def discord_role(self):

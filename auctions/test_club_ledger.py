@@ -1066,15 +1066,30 @@ class BapLevelFlairTests(TestCase):
         self.assertIn("Master Breeder", html)
         self.assertNotIn("> Breeder<", html)
 
-    def test_the_level_is_primed_with_one_query(self):
-        members = list(ClubMember.objects.filter(club=self.club))
+    def test_levels_come_from_one_query_and_match_the_lot_pages(self):
+        from auctions.views.base import with_levels
+
+        members = list(ClubMember.objects.filter(club=self.club).select_related("club"))
         with self.assertNumQueries(1):
-            ClubMember.prime_bap_levels(self.club, members)
-            levels = {m.pk: m.bap_level for m in members}
+            rows = with_levels(self.club, "bap", [(1, m, False) for m in members])
+        levels = {m.pk: level for _rank, m, _me, level in rows}
         self.assertEqual(levels[self.bob.pk], "Master Breeder")
         self.assertEqual(levels[self.alice.pk], "")
-        for member in ClubMember.objects.filter(club=self.club):
+        for member in members:
             self.assertEqual(levels[member.pk], member.bap_level)
+
+    def test_horticultural_boards_use_horticultural_levels(self):
+        from auctions import club_sites
+
+        Club.objects.filter(pk=self.club.pk).update(separate_hap=True, separate_cap=True)
+        ClubDiscordRole.objects.create(club=self.club, role_id="h1", role_name="Green Thumb", hap_points_for_role=20)
+        self._award(self.bob, 0, hap_points=25, cap_points=5)
+        self.club.refresh_from_db()
+        awards = {award["key"]: award for award in club_sites.leaderboards(self.club)}
+        hap_levels = {row[4] for board in awards["hap"]["boards"] for row in board["rows"]}
+        cap_levels = {row[4] for board in awards["culture"]["boards"] for row in board["rows"]}
+        self.assertEqual(hap_levels, {"Green Thumb"})
+        self.assertEqual(cap_levels, {""})
 
     def test_the_club_website_rows_carry_the_level(self):
         from auctions import club_sites

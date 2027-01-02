@@ -71,6 +71,7 @@ from .base import (
     club_from_url,
     public_member_name,
     safe_next_url,
+    with_levels,
 )
 
 logger = logging.getLogger(__name__)
@@ -193,11 +194,12 @@ class ClubDetailView(ClubViewMixin, TemplateView):
             if club.separate_cap:
                 available_tabs.add("culture")
             context["bap_past_years"] = _bap_past_years(club, member)
-            ClubMember.prime_bap_levels(
-                club,
-                [entry[1] for key in _BOARD_KEYS for entry in context.get(key) or []]
-                + [entry[1] for boards in context["bap_past_years"].values() for b in boards for entry in b["entries"]],
-            )
+            for key in _BOARD_KEYS:
+                if context.get(key):
+                    context[key] = with_levels(club, key.split("_")[0], context[key])
+            for award, boards in context["bap_past_years"].items():
+                for board in boards:
+                    board["entries"] = with_levels(club, award, board["entries"])
             context["can_manage_bap"] = self.user_has_club_permission("permission_manage_bap")
             context["my_bap_awards"] = None
             context["my_points_chart_data"] = None
