@@ -913,13 +913,21 @@ def _bap_leaderboard(club, field, current_member):
     """Leaderboard ``(rank, member, is_current_user)`` tuples: top 10 with points, plus the current member
     at their rank if lower.
     """
-    qs = ClubMember.objects.filter(club=club, is_deleted=False, **{f"{field}__gt": 0}).order_by(f"-{field}")
+    qs = ClubMember.objects.filter(club=club, is_deleted=False, **{f"{field}__gt": 0}).order_by(f"-{field}", "pk")
     top10 = list(qs[:10])
     result = [(i + 1, m, m == current_member) for i, m in enumerate(top10)]
-    if current_member and current_member not in top10 and getattr(current_member, field, 0) > 0:
-        rank = qs.filter(**{f"{field}__gt": getattr(current_member, field)}).count() + 1
-        result.append((rank, current_member, True))
+    points = getattr(current_member, field, 0) if current_member else 0
+    if current_member and current_member not in top10 and points > 0:
+        # By position, ties broken by pk as the list is, so a rank is never shown twice.
+        ahead = Q(**{f"{field}__gt": points}) | Q(**{field: points, "pk__lt": current_member.pk})
+        result.append((qs.filter(ahead).count() + 1, current_member, True))
     return result
+
+
+def public_member_name(member, is_viewer=False) -> str:
+    """How a leaderboard names a member: never the email ``ClubMember.__str__`` falls back to, because
+    leaderboards are public."""
+    return member.name or ("You" if is_viewer else "A member")
 
 
 #: The award a leaderboard counts, by the ClubMember total it ranks: BapAward column for each.

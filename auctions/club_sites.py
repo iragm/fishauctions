@@ -1043,8 +1043,9 @@ def leaderboards(club, viewer=None) -> list[dict]:
 
 
 def _public_name(member, is_viewer=False) -> str:
-    """A name, never the email a member without one would otherwise show as: this page is public."""
-    return member.name or ("You" if is_viewer else "A member")
+    from .views.base import public_member_name
+
+    return public_member_name(member, is_viewer)
 
 
 def _points_chart(club, field, viewer=None):

@@ -234,7 +234,7 @@ regulars" from "put this on the front page". See auctions/announcements.py.{% en
     <h5>BAP Points</h5>
     <ol>
       {% for m in bap_leaderboard %}
-      <li>{{ m }} &mdash; {{ m.bap_points }} pts</li>
+      <li>{{ m.name|default:"A member" }} &mdash; {{ m.bap_points }} pts</li>
       {% endfor %}
     </ol>
   </div>
@@ -244,7 +244,7 @@ regulars" from "put this on the front page". See auctions/announcements.py.{% en
     <h5>HAP Points</h5>
     <ol>
       {% for m in hap_leaderboard %}
-      <li>{{ m }} &mdash; {{ m.hap_points }} pts</li>
+      <li>{{ m.name|default:"A member" }} &mdash; {{ m.hap_points }} pts</li>
       {% endfor %}
     </ol>
   </div>

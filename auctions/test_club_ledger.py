@@ -1007,6 +1007,25 @@ class BapPastYearsTests(TestCase):
         (anonymous,) = club_sites.leaderboards(self.club)
         self.assertNotIn("Alice Breeder", str(anonymous))
 
+    def test_the_club_page_never_shows_a_nameless_members_email(self):
+        nameless = ClubMember.objects.create(club=self.club, email="nameless-page@example.com")
+        self._award(nameless, 1, points=3)
+        self._award(nameless, 0, points=3)
+        response = Client().get(reverse("club_detail_tab", kwargs={"slug": self.club.slug, "tab": "bap"}))
+        self.assertEqual(response.status_code, 200)
+        self.assertNotContains(response, "nameless-page@example.com")
+        self.assertContains(response, "A member")
+
+    def test_a_tie_never_shows_one_rank_twice(self):
+        from auctions.views.base import _bap_leaderboard
+
+        for i in range(10):
+            self._award(self._member(f"Tied {i}", f"tied{i}"), 0, points=20)
+        self._award(self.alice, 0, points=20)
+        self.alice.refresh_from_db()
+        ranks = [rank for rank, _m, _me in _bap_leaderboard(self.club, "bap_points_ytd", self.alice)]
+        self.assertEqual(len(ranks), len(set(ranks)))
+
     def test_bap_settings_set_the_count_and_keep_it_when_left_off(self):
         ClubMember.objects.filter(pk=self.alice.pk).update(permission_manage_bap=True)
         client = Client()
