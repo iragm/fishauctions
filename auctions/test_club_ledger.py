@@ -14,6 +14,7 @@ from auctions.models import (
     AuctionTOS,
     BapAward,
     Club,
+    ClubDiscordRole,
     ClubMember,
     ClubMoney,
     Invoice,
@@ -986,7 +987,7 @@ class BapPastYearsTests(TestCase):
         (award,) = club_sites.leaderboards(self.club)
         self.assertEqual(
             award["past"],
-            [{"year": self.this_year - 1, "rows": [(1, "Bob Breeder", 9, False), (2, "A member", 3, False)]}],
+            [{"year": self.this_year - 1, "rows": [(1, "Bob Breeder", 9, False, ""), (2, "A member", 3, False, "")]}],
         )
 
     def test_the_club_website_shows_the_viewer_their_own_row(self):
@@ -1002,8 +1003,8 @@ class BapPastYearsTests(TestCase):
         self.alice.refresh_from_db()
         (award,) = club_sites.leaderboards(self.club, self.alice)
         ytd = next(board for board in award["boards"] if board["period"] == "ytd")
-        self.assertEqual(ytd["rows"][-1], (11, "Alice Breeder", 1, True))
-        self.assertEqual(award["past"][0]["rows"][-1], (11, "Alice Breeder", 2, True))
+        self.assertEqual(ytd["rows"][-1], (11, "Alice Breeder", 1, True, ""))
+        self.assertEqual(award["past"][0]["rows"][-1], (11, "Alice Breeder", 2, True, ""))
         (anonymous,) = club_sites.leaderboards(self.club)
         self.assertNotIn("Alice Breeder", str(anonymous))
 
@@ -1040,6 +1041,76 @@ class BapPastYearsTests(TestCase):
         self.club.refresh_from_db()
         self.assertEqual(self.club.bap_past_years, 5)
         self.assertEqual(client.post(url, base | {"bap_past_years": 99}).status_code, 200)
+
+
+class BapLevelFlairTests(TestCase):
+    """The breeder level a lot shows beside its seller, on every leaderboard and the member modal."""
+
+    _member = BapPastYearsTests._member
+    _award = BapPastYearsTests._award
+
+    def setUp(self):
+        BapPastYearsTests.setUp(self)
+        ClubDiscordRole.objects.create(club=self.club, role_id="b1", role_name="Breeder", bap_points_for_role=5)
+        ClubDiscordRole.objects.create(club=self.club, role_id="b2", role_name="Master Breeder", bap_points_for_role=50)
+        self._award(self.bob, 1, points=60)
+        self._award(self.bob, 0, points=1)
+        self._award(self.alice, 0, points=2)
+
+    def test_club_page_boards_show_each_members_level(self):
+        client = Client()
+        client.force_login(self.alice.user)
+        response = client.get(reverse("club_detail_tab", kwargs={"slug": self.club.slug, "tab": "bap"}))
+        html = response.content.decode()
+        # Alice has 2 points, under every threshold: no badge for her.
+        self.assertIn("Master Breeder", html)
+        self.assertNotIn("> Breeder<", html)
+
+    def test_levels_come_from_one_query_and_match_the_lot_pages(self):
+        from auctions.views.base import with_levels
+
+        members = list(ClubMember.objects.filter(club=self.club).select_related("club"))
+        with self.assertNumQueries(1):
+            rows = with_levels(self.club, "bap", [(1, m, False) for m in members])
+        levels = {m.pk: level for _rank, m, _me, level in rows}
+        self.assertEqual(levels[self.bob.pk], "Master Breeder")
+        self.assertEqual(levels[self.alice.pk], "")
+        for member in members:
+            self.assertEqual(levels[member.pk], member.bap_level)
+
+    def test_horticultural_boards_use_horticultural_levels(self):
+        from auctions import club_sites
+
+        Club.objects.filter(pk=self.club.pk).update(separate_hap=True, separate_cap=True)
+        ClubDiscordRole.objects.create(club=self.club, role_id="h1", role_name="Green Thumb", hap_points_for_role=20)
+        self._award(self.bob, 0, hap_points=25, cap_points=5)
+        self.club.refresh_from_db()
+        awards = {award["key"]: award for award in club_sites.leaderboards(self.club)}
+        hap_levels = {row[4] for board in awards["hap"]["boards"] for row in board["rows"]}
+        cap_levels = {row[4] for board in awards["culture"]["boards"] for row in board["rows"]}
+        self.assertEqual(hap_levels, {"Green Thumb"})
+        self.assertEqual(cap_levels, {""})
+
+    def test_the_club_website_rows_carry_the_level(self):
+        from auctions import club_sites
+
+        self.club.refresh_from_db()
+        (award,) = club_sites.leaderboards(self.club)
+        rows = [row for board in award["boards"] for row in board["rows"]]
+        rows += [row for board in award["past"] for row in board["rows"]]
+        self.assertIn((1, "Bob Breeder", 61, False, "Master Breeder"), rows)
+        self.assertIn((1, "Bob Breeder", 60, False, "Master Breeder"), rows)
+
+    def test_the_member_modal_shows_the_level_after_the_number(self):
+        Club.objects.filter(pk=self.club.pk).update(show_member_barcode=True)
+        ClubMember.objects.filter(pk=self.alice.pk).update(permission_admin=True)
+        self.bob.refresh_from_db()
+        client = Client()
+        client.force_login(self.alice.user)
+        response = client.get(reverse("clubmember_admin", kwargs={"pk": self.bob.pk}))
+        html = response.content.decode()
+        number = html.index(f"#{self.bob.membership_number}")
+        self.assertLess(number, html.index("Master Breeder"))
 
 
 class ClubTreasurerReportViewTests(TestCase):

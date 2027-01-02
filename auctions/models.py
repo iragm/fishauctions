@@ -2040,6 +2040,23 @@ class ClubMember(CachedPropertiesMixin, ContactRecord):
         )
         return level.role_name if level else ""
 
+    @staticmethod
+    def award_levels(club, award="bap"):
+        """``[(points needed, level name)]``, highest first: the club's breeder levels (``bap``) or
+        horticultural ones (``hap``), the Discord roles with a threshold, as ``bap_level`` reads them.
+        Culture points have no levels."""
+        field = {"bap": "bap_points_for_role", "hap": "hap_points_for_role"}.get(award)
+        if not field or not club.enable_breeder_award_program:
+            return []
+        return list(
+            club.discord_roles.filter(**{f"{field}__gt": 0}).order_by(f"-{field}").values_list(field, "role_name")
+        )
+
+    @staticmethod
+    def level_for(levels, points):
+        """The highest of ``award_levels`` that ``points`` reach, or ""."""
+        return next((name for need, name in levels if points and need <= points), "")
+
     @cached_property
     def discord_role(self):
         """The ClubDiscordRole this member should have: manual override > None if unconfigured > unpaid role

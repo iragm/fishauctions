@@ -238,9 +238,13 @@ class ClubMemberAdminView(APIView):
         validation_url = reverse("clubmember_validation", kwargs={"slug": member.club.slug})
         extra_script = self._get_validation_script(request, pk=member.pk, validation_url=validation_url)
         # "{name} - {member_number}" when the club uses membership numbers.
-        title = str(member)
+        title = format_html("{}", member)
         if member.club.show_member_barcode and member.membership_number:
-            title = f"{member} — #{member.membership_number}"
+            title = format_html("{} — #{}", member, member.membership_number)
+        # The breeder level the lot page shows, right after the number.
+        title = format_html(
+            "{}{}", title, render_to_string("partials/bap_level_badge.html", {"level": member.bap_level})
+        )
         ctx = {
             "club": member.club,
             "club_member": member,
@@ -256,7 +260,7 @@ class ClubMemberAdminView(APIView):
         if auctiontos:
             try:
                 invoice = auctiontos.invoice
-                ctx["modal_title"] = f"{title} {invoice.invoice_summary_short}"
+                ctx["modal_title"] = format_html("{} {}", title, invoice.invoice_summary_short)
                 ctx["top_buttons"] = render_to_string("invoice_buttons.html", {"invoice": invoice})
                 ctx["unsold_lot_warning"] = invoice.unsold_lot_warning
                 ctx["square_payment_hint"] = invoice.square_payment_hint
