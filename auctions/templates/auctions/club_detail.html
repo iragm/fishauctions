@@ -139,6 +139,7 @@ regulars" from "put this on the front page". See auctions/announcements.py.{% en
       {% endif %}
       {% include "partials/bap_leaderboard.html" with entries=bap_leaderboard points_attr="bap_points" %}
     </div>
+    {% include "partials/bap_past_years.html" with years=bap_past_years.bap %}
   </div>
 
   {% if club.separate_hap %}
@@ -164,6 +165,7 @@ regulars" from "put this on the front page". See auctions/announcements.py.{% en
       {% endif %}
       {% include "partials/bap_leaderboard.html" with entries=hap_leaderboard points_attr="hap_points" %}
     </div>
+    {% include "partials/bap_past_years.html" with years=bap_past_years.hap %}
   </div>
   {% endif %}
 
@@ -190,6 +192,7 @@ regulars" from "put this on the front page". See auctions/announcements.py.{% en
       {% endif %}
       {% include "partials/bap_leaderboard.html" with entries=culture_leaderboard points_attr="culture_points" %}
     </div>
+    {% include "partials/bap_past_years.html" with years=bap_past_years.culture %}
   </div>
   {% endif %}
 

@@ -41,9 +41,13 @@
     <div data-period="{{ board.period }}"{% if board.period == "all" %} hidden{% endif %}>
       {% if board.rows %}
       <div class="bap-chart" style="position:relative;height:320px"><canvas id="{{ board.canvas_id }}" data-palette></canvas></div>{{ board.chart|json_script:board.data_id }}
-      <ol class="site-list site-leaderboard">{% for rank, name, points in board.rows %}<li><span class="site-muted">{{ rank }}.</span> {{ name }} <span class="site-muted">{{ points }} point{{ points|pluralize }}</span></li>{% endfor %}</ol>
+      <ol class="site-list site-leaderboard">{% for rank, name, points, me in board.rows %}<li><span class="site-muted">{{ rank }}.</span> {% if me %}<strong>{{ name }}</strong>{% else %}{{ name }}{% endif %} <span class="site-muted">{{ points }} point{{ points|pluralize }}</span></li>{% endfor %}</ol>
       {% else %}<p class="site-muted">No points yet this year.</p>{% endif %}
     </div>
+    {% endfor %}
+    {% for board in award.past %}
+    <h2>{{ board.year }}</h2>
+    <ol class="site-list site-leaderboard">{% for rank, name, points, me in board.rows %}<li><span class="site-muted">{{ rank }}.</span> {% if me %}<strong>{{ name }}</strong>{% else %}{{ name }}{% endif %} <span class="site-muted">{{ points }} point{{ points|pluralize }}</span></li>{% endfor %}</ol>
     {% endfor %}
   </section>
   {% endfor %}

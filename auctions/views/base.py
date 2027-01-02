@@ -922,6 +922,59 @@ def _bap_leaderboard(club, field, current_member):
     return result
 
 
+#: The award a leaderboard counts, by the ClubMember total it ranks: BapAward column for each.
+PAST_YEAR_AWARD_FIELDS = {"bap": "points", "hap": "hap_points", "culture": "cap_points"}
+
+
+def _bap_past_years(club, current_member=None, limit=10):
+    """Earlier calendar years' standings, ``{award: [{"year", "entries"}]}`` newest first, for the last
+    ``club.bap_past_years`` years. ``entries`` are ``(rank, member, is_current_user, points)``: the top
+    ``limit``, plus the current member at their rank if lower. A year nobody scored in is left out.
+
+    Counted from BapAward the way ``recalculate_member_points`` counts, so a deleted or banned lot's
+    points drop out here too.
+    """
+    years_back = min(club.bap_past_years or 0, 20)
+    if not years_back:
+        return {}
+    this_year = timezone.localdate().year
+    first_year = this_year - years_back
+    sums = (
+        BapAward.objects.filter(
+            club_member__club=club,
+            club_member__is_deleted=False,
+            date__gte=date_type(first_year, 1, 1),
+            date__lt=date_type(this_year, 1, 1),
+        )
+        .filter(Q(lot__isnull=True) | Q(lot__is_deleted=False, lot__banned=False))
+        .values("club_member_id", "date__year")
+        .annotate(**{award: Sum(column) for award, column in PAST_YEAR_AWARD_FIELDS.items()})
+        .order_by()
+    )
+    by_award = collections.defaultdict(lambda: collections.defaultdict(list))
+    for row in sums:
+        for award in PAST_YEAR_AWARD_FIELDS:
+            if row[award] and row[award] > 0:
+                by_award[award][row["date__year"]].append((row["club_member_id"], row[award]))
+    if not by_award:
+        return {}
+    member_ids = {pk for years in by_award.values() for rows in years.values() for pk, _points in rows}
+    members = ClubMember.objects.in_bulk(member_ids)
+    result = {}
+    for award, years in by_award.items():
+        boards = []
+        for year in sorted(years, reverse=True):
+            ranked = sorted(years[year], key=lambda row: (-row[1], row[0]))
+            entries = []
+            for rank, (pk, points) in enumerate(ranked, start=1):
+                is_me = bool(current_member) and pk == current_member.pk
+                if rank <= limit or is_me:
+                    entries.append((rank, members[pk], is_me, points))
+            boards.append({"year": year, "entries": entries})
+        result[award] = boards
+    return result
+
+
 def _last_n_month_starts(count):
     month = timezone.localdate().replace(day=1)
     months = []

@@ -849,8 +849,10 @@ class BapTop10ChartTests(TestCase):
         self.current.refresh_from_db()
         data = self._chart_data(current_member=self.current, is_ytd=True)
         by_label = {d["label"]: d for d in data["datasets"]}
-        # YTD total for current user is 15 + 10 = 25, not 125.
-        self.assertEqual(by_label["Current User"]["data"][-1], 25)
+        # Only this year's points: 25 most of the year, less in January and February, when the
+        # setUp awards a month or two back land last year. Never the 100 from last year.
+        self.assertEqual(by_label["Current User"]["data"][-1], self.current.bap_points_ytd)
+        self.assertLess(self.current.bap_points_ytd, 100)
 
     def test_all_time_includes_prior_years(self):
         self._award(self.current, points=100, year=self.this_year - 1, month_offset=0)
@@ -895,6 +897,130 @@ class BapTop10ChartTests(TestCase):
         self.assertIn('id="bap-top10-chart-ytd"', html)
         self.assertIn('id="bap-top10-chart-ytd-data"', html)
         self.assertIsNotNone(response.context.get("bap_top10_chart_ytd"))
+
+
+class BapPastYearsTests(TestCase):
+    """Earlier years' standings under each leaderboard, as many years back as the club asks for."""
+
+    def setUp(self):
+        self.club = Club.objects.create(name="Past Club", slug="pastclub", enable_breeder_award_program=True)
+        self.this_year = timezone.localdate().year
+        self.alice = self._member("Alice Breeder", "alicepast")
+        self.bob = self._member("Bob Breeder", "bobpast")
+
+    def _member(self, name, user_name):
+        user = User.objects.create_user(user_name, f"{user_name}@example.com", "pw")
+        return ClubMember.objects.create(club=self.club, user=user, name=name)
+
+    def _award(self, member, years_ago, **points):
+        return BapAward.objects.create(
+            club_member=member, date=datetime.date(self.this_year - years_ago, 6, 1), **points
+        )
+
+    def _past(self, member=None):
+        from auctions.views.base import _bap_past_years
+
+        self.club.refresh_from_db()
+        return _bap_past_years(self.club, member)
+
+    def test_each_year_ranks_its_own_points_newest_first(self):
+        self._award(self.alice, 1, points=5)
+        self._award(self.bob, 1, points=9)
+        self._award(self.alice, 2, points=4, hap_points=2)
+        self._award(self.alice, 0, points=100)  # this year: the year-to-date board's, not a past year's
+        self._award(self.bob, 4, points=50)  # older than the default three years
+        past = self._past()
+        bap = past["bap"]
+        self.assertEqual([board["year"] for board in bap], [self.this_year - 1, self.this_year - 2])
+        self.assertEqual(
+            [(rank, m.pk, points) for rank, m, _me, points in bap[0]["entries"]],
+            [(1, self.bob.pk, 9), (2, self.alice.pk, 5)],
+        )
+        self.assertEqual(past["hap"][0]["year"], self.this_year - 2)
+        self.assertNotIn("culture", past)
+
+    def test_zero_years_hides_them(self):
+        self._award(self.alice, 1, points=5)
+        Club.objects.filter(pk=self.club.pk).update(bap_past_years=0)
+        self.assertEqual(self._past(), {})
+
+    def test_a_deleted_lots_points_drop_out(self):
+        auction = Auction.objects.create(
+            title="Old auction",
+            is_online=True,
+            date_start=timezone.now() - datetime.timedelta(days=400),
+            date_end=timezone.now() - datetime.timedelta(days=399),
+            club=self.club,
+        )
+        lot = Lot.objects.create(lot_name="Deleted lot", auction=auction, quantity=1, is_deleted=True)
+        self._award(self.alice, 1, points=5, lot=lot)
+        self._award(self.bob, 1, points=2)
+        entries = self._past()["bap"][0]["entries"]
+        self.assertEqual([m.pk for _rank, m, _me, _points in entries], [self.bob.pk])
+
+    def test_the_viewer_shows_at_their_rank_below_the_top_ten(self):
+        for i in range(10):
+            self._award(self._member(f"Member {i}", f"pastmember{i}"), 1, points=20 + i)
+        self._award(self.alice, 1, points=1)
+        entries = self._past(self.alice)["bap"][0]["entries"]
+        self.assertEqual(len(entries), 11)
+        self.assertEqual(entries[-1][:3], (11, self.alice, True))
+        self.assertEqual(len(self._past()["bap"][0]["entries"]), 10)
+
+    def test_the_bap_tab_shows_past_years(self):
+        self._award(self.bob, 1, points=9)
+        client = Client()
+        client.force_login(self.alice.user)
+        response = client.get(reverse("club_detail_tab", kwargs={"slug": self.club.slug, "tab": "bap"}))
+        self.assertContains(response, f'<h6 class="text-muted">{self.this_year - 1}</h6>')
+        self.assertContains(response, "Bob Breeder")
+
+    def test_the_club_website_lists_past_years_by_name_only(self):
+        from auctions import club_sites
+
+        self._award(self.bob, 1, points=9)
+        ClubMember.objects.create(club=self.club, email="nameless-past@example.com")
+        nameless = ClubMember.objects.get(email="nameless-past@example.com")
+        self._award(nameless, 1, points=3)
+        self.club.refresh_from_db()
+        (award,) = club_sites.leaderboards(self.club)
+        self.assertEqual(
+            award["past"],
+            [{"year": self.this_year - 1, "rows": [(1, "Bob Breeder", 9, False), (2, "A member", 3, False)]}],
+        )
+
+    def test_the_club_website_shows_the_viewer_their_own_row(self):
+        from auctions import club_sites
+
+        for i in range(10):
+            member = self._member(f"Member {i}", f"sitemember{i}")
+            self._award(member, 0, points=20 + i)
+            self._award(member, 1, points=20 + i)
+        self._award(self.alice, 0, points=1)
+        self._award(self.alice, 1, points=2)
+        self.club.refresh_from_db()
+        self.alice.refresh_from_db()
+        (award,) = club_sites.leaderboards(self.club, self.alice)
+        ytd = next(board for board in award["boards"] if board["period"] == "ytd")
+        self.assertEqual(ytd["rows"][-1], (11, "Alice Breeder", 1, True))
+        self.assertEqual(award["past"][0]["rows"][-1], (11, "Alice Breeder", 2, True))
+        (anonymous,) = club_sites.leaderboards(self.club)
+        self.assertNotIn("Alice Breeder", str(anonymous))
+
+    def test_bap_settings_set_the_count_and_keep_it_when_left_off(self):
+        ClubMember.objects.filter(pk=self.alice.pk).update(permission_manage_bap=True)
+        client = Client()
+        client.force_login(self.alice.user)
+        url = reverse("club_bap_settings", kwargs={"slug": self.club.slug})
+        base = {"auto_add_points": True, "min_quantity": 5, "days_between_same_name_lots": 0}
+        base |= {"days_between_same_species_lots": 0, "points_for_custom_checkbox": 0}
+        self.assertEqual(client.post(url, base | {"bap_past_years": 5}).status_code, 302)
+        self.club.refresh_from_db()
+        self.assertEqual(self.club.bap_past_years, 5)
+        client.post(url, base)
+        self.club.refresh_from_db()
+        self.assertEqual(self.club.bap_past_years, 5)
+        self.assertEqual(client.post(url, base | {"bap_past_years": 99}).status_code, 200)
 
 
 class ClubTreasurerReportViewTests(TestCase):

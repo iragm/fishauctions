@@ -895,6 +895,12 @@ class Club(CachedPropertiesMixin, CloudflareImageMixin, models.Model):
         ),
         verbose_name="Separate Live Food Culture Award Program (CAP)",
     )
+    bap_past_years = models.PositiveSmallIntegerField(
+        default=3,
+        validators=[MaxValueValidator(20)],
+        verbose_name="Past years to show",
+        help_text="How many earlier years' standings the club page shows under each leaderboard. 0 hides them.",
+    )
     auto_add_points = models.BooleanField(
         default=True,
         help_text="Automatically award BAP points when a lot sells. Uncheck to require admin approval before awarding points.",

@@ -3814,6 +3814,7 @@ _CLUB_BAP_SETTINGS = (
     "only_active_members_can_participate",
     "separate_hap",
     "separate_cap",
+    "bap_past_years",
 )
 
 #: Auction settings people ask about. The alternate-fee fields are here because without them the

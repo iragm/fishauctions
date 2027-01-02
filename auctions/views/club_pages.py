@@ -59,6 +59,7 @@ from .base import (
     ClubViewMixin,
     HTMxTableView,
     _bap_leaderboard,
+    _bap_past_years,
     _club_points_chart_data,
     _club_top10_chart_data,
     _get_or_create_membership_invoice,
@@ -178,6 +179,7 @@ class ClubDetailView(ClubViewMixin, TemplateView):
             )
             if club.separate_cap:
                 available_tabs.add("culture")
+            context["bap_past_years"] = _bap_past_years(club, member)
             context["can_manage_bap"] = self.user_has_club_permission("permission_manage_bap")
             context["my_bap_awards"] = None
             context["my_points_chart_data"] = None
