@@ -1001,9 +1001,9 @@ def leaderboards(club, viewer=None) -> list[dict]:
     """The club's award leaderboards, as the club's page here shows them: one entry per award (breeder,
     and horticultural and culture where the club counts them apart), each with its year-to-date and its
     all-time top ten, and the top ten of each of the club's past years. An award nobody has points in is
-    left out. Rows are ``(rank, name, points, is_viewer)``; ``viewer``, the signed-in member looking,
+    left out. Rows are ``(rank, name, points, is_viewer, breeder_level)``; ``viewer``, the signed-in member looking,
     also sees their own row where they're below the top ten."""
-    from .views.base import _bap_leaderboard, _bap_past_years
+    from .views.base import _bap_leaderboard, _bap_past_years, with_levels
 
     past_years = _bap_past_years(club, viewer)
 
@@ -1017,8 +1017,8 @@ def leaderboards(club, viewer=None) -> list[dict]:
         periods = []
         for period, period_field in (("ytd", f"{field}_ytd"), ("all", field)):
             rows = [
-                (rank, _public_name(member, me), getattr(member, period_field), me)
-                for rank, member, me in _bap_leaderboard(club, period_field, viewer)
+                (rank, _public_name(member, me), getattr(member, period_field), me, level)
+                for rank, member, me, level in with_levels(club, key, _bap_leaderboard(club, period_field, viewer))
             ]
             canvas = f"{key}-chart-{period}"
             periods.append(
@@ -1033,7 +1033,10 @@ def leaderboards(club, viewer=None) -> list[dict]:
         past = [
             {
                 "year": board["year"],
-                "rows": [(rank, _public_name(member, me), points, me) for rank, member, me, points in board["entries"]],
+                "rows": [
+                    (rank, _public_name(member, me), points, me, level)
+                    for rank, member, me, points, level in with_levels(club, key, board["entries"])
+                ],
             }
             for board in past_years.get(key, [])
         ]

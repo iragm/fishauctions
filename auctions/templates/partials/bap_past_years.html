@@ -1,14 +1,14 @@
-{% comment %}years: [{"year", "entries": [(rank, member, is_current_user, points)]}], newest first, from _bap_past_years.{% endcomment %}
+{% comment %}years: [{"year", "entries": [(rank, member, is_current_user, points, level)]}], newest first, from _bap_past_years.{% endcomment %}
 {% if years %}
 <div class="row mt-4">
   {% for board in years %}
   <div class="col-md-4 mb-3">
     <h6 class="text-muted">{{ board.year }}</h6>
     <ol class="list-unstyled mb-0">
-      {% for rank, m, is_me, points in board.entries %}
+      {% for rank, m, is_me, points, level in board.entries %}
       <li class="d-flex align-items-center py-1 {% if not forloop.last %}border-bottom{% endif %}">
         <span class="text-muted me-2" style="min-width:2em">{{ rank }}.</span>
-        <span class="flex-grow-1 {% if is_me %}text-success fw-bold{% endif %}">{% if m.name %}{{ m.name }}{% elif is_me %}You{% else %}A member{% endif %}</span>
+        <span class="flex-grow-1 {% if is_me %}text-success fw-bold{% endif %}">{% if m.name %}{{ m.name }}{% elif is_me %}You{% else %}A member{% endif %}{% include "partials/bap_level_badge.html" with level=level %}</span>
         <span class="badge {% if is_me %}bg-success{% else %}bg-secondary{% endif %} ms-2">{{ points }} pts</span>
       </li>
       {% endfor %}

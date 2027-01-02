@@ -924,6 +924,18 @@ def _bap_leaderboard(club, field, current_member):
     return result
 
 
+#: The all-time total each award's level is reached by; culture points have no levels.
+_LEVEL_POINTS = {"bap": "bap_points", "hap": "hap_points"}
+
+
+def with_levels(club, award, entries):
+    """Leaderboard rows with the member's level for that award added on the end: the badge the lot
+    page shows beside its seller. ``entries`` have the member second. One query per call."""
+    levels = ClubMember.award_levels(club, award)
+    field = _LEVEL_POINTS.get(award)
+    return [(*entry, ClubMember.level_for(levels, getattr(entry[1], field, 0) if field else 0)) for entry in entries]
+
+
 def public_member_name(member, is_viewer=False) -> str:
     """How a leaderboard names a member: never the email ``ClubMember.__str__`` falls back to, because
     leaderboards are public."""
