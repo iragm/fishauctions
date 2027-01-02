@@ -2040,6 +2040,21 @@ class ClubMember(CachedPropertiesMixin, ContactRecord):
         )
         return level.role_name if level else ""
 
+    @staticmethod
+    def prime_bap_levels(club, members):
+        """Fill in ``bap_level`` for many of one club's members with one query, for a leaderboard."""
+        levels = []
+        if club.enable_breeder_award_program:
+            levels = list(
+                club.discord_roles.filter(bap_points_for_role__gt=0)
+                .order_by("-bap_points_for_role")
+                .values_list("bap_points_for_role", "role_name")
+            )
+        for member in members:
+            points = member.bap_points or 0
+            member.__dict__["bap_level"] = next((name for need, name in levels if points and need <= points), "")
+        return members
+
     @cached_property
     def discord_role(self):
         """The ClubDiscordRole this member should have: manual override > None if unconfigured > unpaid role

@@ -137,7 +137,7 @@ this only quotes its opening sentence.
   Forms for a club's website: its settings and its pages. The rules live in ``club_sites``.
 - **`club_site_urls.py`** (35 lines)
   The URLconf a club website's host is answered with (``ClubSiteHostMiddleware`` picks it).
-- **`club_sites.py`** (2023 lines)
+- **`club_sites.py`** (2030 lines)
   Club websites: a club's own site, served by this app on the club's domain.
 - **`command_palette.py`** (1746 lines)
   Shared logic for the command palette, behind the JSON views.
@@ -249,7 +249,7 @@ this only quotes its opening sentence.
 - **`model_caching.py`** (79 lines)
   ``@cached_property`` on a model, and the invalidation that makes it safe.
   `InvalidatesRelatedCache`, `CachedPropertiesMixin`
-- **`models.py`** (17131 lines)
+- **`models.py`** (17146 lines)
   The database: 80 models, mostly in one file because 29 of them form a single dependency cycle
 - **`moderation_admin.py`** (175 lines)
   The Django admin for the moderation queue: reports, copyright notices, strikes, and library documents.
@@ -508,9 +508,8 @@ this only quotes its opening sentence.
 - **`test_club_interests.py`** (111 lines)
   Clubs that keep something other than fish: what their interests change.
   `ClubInterestTests`
-- **`test_club_ledger.py`** (1313 lines)
+- **`test_club_ledger.py`** (1369 lines)
   The club ledger on a cash basis: what a paid invoice freezes, and how dues reverse.
-  `ClubMoneyLedgerCashBasisTests`, `PaidInvoiceFreezeTests`, `InvoiceAbsorbLedgerTests`, `ClubMembershipDuesReversalTests`, `MakeClubAdminAssignsAuctionsTests`, `BapTop10ChartTests`, `BapPastYearsTests`, `ClubTreasurerReportViewTests`, `ClubTreasurerReportPromptTests`, `ClubTreasurerOutstandingInvoiceTests`
 - **`test_club_linking.py`** (602 lines)
   The gate before creating an auction, and the repair queue for the auctions created before it.
   `MissingContactInfoTests`, `AuctionCreationGateTests`, `ClubNameMatchingTests`, `SuggestClubsTests`, `UnlinkedAuctionsPageTests`, `MakeClubAdminButtonTests`, `SuggestionShapeTests`
@@ -1384,9 +1383,9 @@ Every view on the site, split by the part of it the view belongs to.
   `ClubFinderView`, `ClubAddView`
 - **`club_integrations.py`** (1342 lines)
   The outside accounts a club connects: Mailchimp, Brevo, Google Calendar, Square links.
-- **`club_members.py`** (1112 lines)
+- **`club_members.py`** (1116 lines)
   The club's list of people: joining, renewing, permissions, cards.
-- **`club_pages.py`** (733 lines)
+- **`club_pages.py`** (750 lines)
   A club's public page, the two links that identify a member on it, and the answer link in a club email.
   `ClubDetailView`, `ClubLeave`, `club_website`, `ClubMemberByUUIDView`, `ClubMemberByNumberView`, `ClubAdminView`, `ClubCadenceAnswerView`
 - **`club_reports.py`** (882 lines)

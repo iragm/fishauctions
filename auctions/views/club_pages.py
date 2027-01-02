@@ -86,6 +86,18 @@ def _is_uuid(value):
 
 
 # Club management views
+
+#: The leaderboards the club page's award tabs list, each (rank, member, is_current_user) rows.
+_BOARD_KEYS = (
+    "bap_leaderboard",
+    "bap_leaderboard_ytd",
+    "hap_leaderboard",
+    "hap_leaderboard_ytd",
+    "culture_leaderboard",
+    "culture_leaderboard_ytd",
+)
+
+
 class ClubDetailView(ClubViewMixin, TemplateView):
     """User self-service page for a club"""
 
@@ -181,6 +193,11 @@ class ClubDetailView(ClubViewMixin, TemplateView):
             if club.separate_cap:
                 available_tabs.add("culture")
             context["bap_past_years"] = _bap_past_years(club, member)
+            ClubMember.prime_bap_levels(
+                club,
+                [entry[1] for key in _BOARD_KEYS for entry in context.get(key) or []]
+                + [entry[1] for boards in context["bap_past_years"].values() for b in boards for entry in b["entries"]],
+            )
             context["can_manage_bap"] = self.user_has_club_permission("permission_manage_bap")
             context["my_bap_awards"] = None
             context["my_points_chart_data"] = None

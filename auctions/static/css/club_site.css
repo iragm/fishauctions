@@ -141,6 +141,7 @@ iframe { max-width: 100%; }
 .site-coming-up { margin: 0 0 2rem; }
 .site-leaderboard li { display: flex; gap: .5rem; align-items: baseline; }
 .site-leaderboard li .site-muted:last-child { margin-left: auto; }
+.site-level { font-size: .8em; padding: .05em .5em; border-radius: 1em; border: 1px solid currentColor; opacity: .8; white-space: nowrap; }
 
 /* Editors only: pencils on what can be changed, shown in edit mode, and the small form they open. */
 .site-edit-button { display: none; background: var(--site-accent); color: var(--site-on-accent); border: 0; border-radius: .25rem; padding: .1rem .45rem; margin-left: .35rem; font: inherit; font-size: .85rem; cursor: pointer; }
