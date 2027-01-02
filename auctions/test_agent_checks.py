@@ -63,6 +63,33 @@ class StoringTests(TestCase):
         self.assertIsNotNone(AgentCheck.objects.get(key="check_failed:requests").cleared_at)
         self.assertIsNotNone(AgentCheck.objects.get(key="planned:4").cleared_at)
 
+    @override_settings(SITE_DOMAIN="auction.fish")
+    def test_made_up_subdomains_are_not_new_errors(self):
+        def row(fingerprint, error, log="django", exception=""):
+            return {"fingerprint": fingerprint, "log": log, "error": f"«{error}»", "exception": exception, "times": 3}
+
+        def host(name):
+            return f"django.security.DisallowedHost.log_response:293 Invalid HTTP_HOST header: '{name}'. You may need"
+
+        rows = [
+            row("probe", host("checkout.auction.fish")),
+            row("bimi", host("_bimi.AUCTION.fish") + " The domain name provided is not valid"),
+            row("port", host("test.auction.fish:443")),
+            row("www", host("www.auction.fish")),
+            row("club", host("club.example.org")),
+            row("lookalike", host("evilauction.fish")),
+            row("task", host("x.auction.fish"), log="root-celery"),
+            row("path", "django.request.log_response:241 Internal Server Error: /x/django.security.DisallowedHost/"),
+            row(
+                "text",
+                "django.request.log_response:241 Internal Server Error: /lots/",
+                exception="«ValueError: 'DisallowedHost'»",
+            ),
+        ]
+        with mock.patch.object(admin, "_log_problems", return_value={"errors": {"most_common": rows}}):
+            keys = {item.key for item in agent_checks.check_health(NOW) if item.key.startswith("error:")}
+        self.assertEqual(keys, {f"error:{name}" for name in ("www", "club", "lookalike", "task", "path", "text")})
+
     def test_feature_requests_by_status(self):
         planned = AssistantSkillRequest.objects.create(skill="a", status=AssistantSkillRequest.STATUS_PLANNED)
         new = AssistantSkillRequest.objects.create(skill="b", status=AssistantSkillRequest.STATUS_NEW)

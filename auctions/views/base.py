@@ -913,12 +913,73 @@ def _bap_leaderboard(club, field, current_member):
     """Leaderboard ``(rank, member, is_current_user)`` tuples: top 10 with points, plus the current member
     at their rank if lower.
     """
-    qs = ClubMember.objects.filter(club=club, is_deleted=False, **{f"{field}__gt": 0}).order_by(f"-{field}")
+    qs = ClubMember.objects.filter(club=club, is_deleted=False, **{f"{field}__gt": 0}).order_by(f"-{field}", "pk")
     top10 = list(qs[:10])
     result = [(i + 1, m, m == current_member) for i, m in enumerate(top10)]
-    if current_member and current_member not in top10 and getattr(current_member, field, 0) > 0:
-        rank = qs.filter(**{f"{field}__gt": getattr(current_member, field)}).count() + 1
-        result.append((rank, current_member, True))
+    points = getattr(current_member, field, 0) if current_member else 0
+    if current_member and current_member not in top10 and points > 0:
+        # By position, ties broken by pk as the list is, so a rank is never shown twice.
+        ahead = Q(**{f"{field}__gt": points}) | Q(**{field: points, "pk__lt": current_member.pk})
+        result.append((qs.filter(ahead).count() + 1, current_member, True))
+    return result
+
+
+def public_member_name(member, is_viewer=False) -> str:
+    """How a leaderboard names a member: never the email ``ClubMember.__str__`` falls back to, because
+    leaderboards are public."""
+    return member.name or ("You" if is_viewer else "A member")
+
+
+#: The award a leaderboard counts, by the ClubMember total it ranks: BapAward column for each.
+PAST_YEAR_AWARD_FIELDS = {"bap": "points", "hap": "hap_points", "culture": "cap_points"}
+
+
+def _bap_past_years(club, current_member=None, limit=10):
+    """Earlier calendar years' standings, ``{award: [{"year", "entries"}]}`` newest first, for the last
+    ``club.bap_past_years`` years. ``entries`` are ``(rank, member, is_current_user, points)``: the top
+    ``limit``, plus the current member at their rank if lower. A year nobody scored in is left out.
+
+    Counted from BapAward the way ``recalculate_member_points`` counts, so a deleted or banned lot's
+    points drop out here too.
+    """
+    years_back = min(club.bap_past_years or 0, 20)
+    if not years_back:
+        return {}
+    this_year = timezone.localdate().year
+    first_year = this_year - years_back
+    sums = (
+        BapAward.objects.filter(
+            club_member__club=club,
+            club_member__is_deleted=False,
+            date__gte=date_type(first_year, 1, 1),
+            date__lt=date_type(this_year, 1, 1),
+        )
+        .filter(Q(lot__isnull=True) | Q(lot__is_deleted=False, lot__banned=False))
+        .values("club_member_id", "date__year")
+        .annotate(**{award: Sum(column) for award, column in PAST_YEAR_AWARD_FIELDS.items()})
+        .order_by()
+    )
+    by_award = collections.defaultdict(lambda: collections.defaultdict(list))
+    for row in sums:
+        for award in PAST_YEAR_AWARD_FIELDS:
+            if row[award] and row[award] > 0:
+                by_award[award][row["date__year"]].append((row["club_member_id"], row[award]))
+    if not by_award:
+        return {}
+    member_ids = {pk for years in by_award.values() for rows in years.values() for pk, _points in rows}
+    members = ClubMember.objects.in_bulk(member_ids)
+    result = {}
+    for award, years in by_award.items():
+        boards = []
+        for year in sorted(years, reverse=True):
+            ranked = sorted(years[year], key=lambda row: (-row[1], row[0]))
+            entries = []
+            for rank, (pk, points) in enumerate(ranked, start=1):
+                is_me = bool(current_member) and pk == current_member.pk
+                if rank <= limit or is_me:
+                    entries.append((rank, members[pk], is_me, points))
+            boards.append({"year": year, "entries": entries})
+        result[award] = boards
     return result
 
 

@@ -69,6 +69,16 @@ class TemplatesNameRealFilesTests(SimpleTestCase):
         missing = sorted(name for name in names if finders.find(name) is None)
         self.assertEqual(missing, [], f"templates name static files that do not exist: {missing}")
 
+    def test_no_template_loads_jquery_from_a_cdn(self):
+        """jQuery is vendored; jQuery UI 1.12.1 (known XSS bugs) once loaded from code.jquery.com."""
+        templates = (Path(settings.BASE_DIR) / "auctions" / "templates").rglob("*.html")
+        offenders = sorted(
+            str(template.relative_to(settings.BASE_DIR))
+            for template in templates
+            if re.search(r"code\.jquery\.com|jquery-ui", template.read_text(errors="replace"))
+        )
+        self.assertEqual(offenders, [], f"templates load jQuery or jQuery UI from a CDN: {offenders}")
+
     def test_summernote_editor_scripts_are_real_files(self):
         """The editor iframe's extra scripts are hard-coded paths, so nothing else notices a 404: two
         once pointed into the gitignored summernote/ output and the style dropdown went dead."""

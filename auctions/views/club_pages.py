@@ -59,6 +59,7 @@ from .base import (
     ClubViewMixin,
     HTMxTableView,
     _bap_leaderboard,
+    _bap_past_years,
     _club_points_chart_data,
     _club_top10_chart_data,
     _get_or_create_membership_invoice,
@@ -68,6 +69,7 @@ from .base import (
     _ytd_month_starts,
     can_view_club_members,
     club_from_url,
+    public_member_name,
     safe_next_url,
 )
 
@@ -178,6 +180,7 @@ class ClubDetailView(ClubViewMixin, TemplateView):
             )
             if club.separate_cap:
                 available_tabs.add("culture")
+            context["bap_past_years"] = _bap_past_years(club, member)
             context["can_manage_bap"] = self.user_has_club_permission("permission_manage_bap")
             context["my_bap_awards"] = None
             context["my_points_chart_data"] = None
@@ -187,23 +190,29 @@ class ClubDetailView(ClubViewMixin, TemplateView):
                 available_tabs.add("my-points")
             alltime_months = _last_n_month_starts(60)
             ytd_months = _ytd_month_starts()
-            context["bap_top10_chart"] = _club_top10_chart_data(club, "bap_points", "points", member, alltime_months)
+
+            def public_label(m, viewer=member):
+                return public_member_name(m, viewer is not None and m.pk == viewer.pk)
+
+            context["bap_top10_chart"] = _club_top10_chart_data(
+                club, "bap_points", "points", member, alltime_months, label=public_label
+            )
             context["bap_top10_chart_ytd"] = _club_top10_chart_data(
-                club, "bap_points_ytd", "points", member, ytd_months, is_ytd=True
+                club, "bap_points_ytd", "points", member, ytd_months, is_ytd=True, label=public_label
             )
             if club.separate_hap:
                 context["hap_top10_chart"] = _club_top10_chart_data(
-                    club, "hap_points", "hap_points", member, alltime_months
+                    club, "hap_points", "hap_points", member, alltime_months, label=public_label
                 )
                 context["hap_top10_chart_ytd"] = _club_top10_chart_data(
-                    club, "hap_points_ytd", "hap_points", member, ytd_months, is_ytd=True
+                    club, "hap_points_ytd", "hap_points", member, ytd_months, is_ytd=True, label=public_label
                 )
             if club.separate_cap:
                 context["cap_top10_chart"] = _club_top10_chart_data(
-                    club, "culture_points", "cap_points", member, alltime_months
+                    club, "culture_points", "cap_points", member, alltime_months, label=public_label
                 )
                 context["cap_top10_chart_ytd"] = _club_top10_chart_data(
-                    club, "culture_points_ytd", "cap_points", member, ytd_months, is_ytd=True
+                    club, "culture_points_ytd", "cap_points", member, ytd_months, is_ytd=True, label=public_label
                 )
         else:
             context["show_bap_tabs"] = False

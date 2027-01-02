@@ -96,7 +96,12 @@ def mismatch(arguments: Any, structured: Any) -> str:
 
 
 def shape(detail: str) -> str:
-    """*detail* with what varies taken out: quoted words, fenced text, slugs and numbers."""
+    """*detail* with what varies taken out: quoted words, fenced text, slugs and numbers. A refusal sent as
+    JSON is its ``error_code``: its summary varies, and was cut at a different place each time, so one
+    "result too large" became a dozen problems."""
+    code = re.search(r'"error_code"\s*:\s*"(\w{1,40})"', detail or "")
+    if code:
+        return code.group(1)
     text = re.sub(r"«[^»]*»|“[^”]*”|\"[^\"]*\"", "…", detail or "")
     text = re.sub(r"\(slug: [^)]*\)", "", text)
     text = re.sub(r"\d+", "#", text)

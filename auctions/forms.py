@@ -5435,6 +5435,7 @@ class ClubBapSettingsForm(forms.ModelForm):
             "no_min_bids",
             "separate_hap",
             "separate_cap",
+            "bap_past_years",
         ]
 
     def __init__(self, *args, **kwargs):
@@ -5457,14 +5458,23 @@ class ClubBapSettingsForm(forms.ModelForm):
                 "no_min_bids",
                 "separate_hap",
                 "separate_cap",
+                "bap_past_years",
             ),
         )
         # Left off a saved form (older clients, tests) means no bonus, not an error.
         self.fields["points_for_cares_species"].required = False
+        self.fields["bap_past_years"].required = False
         self.helper.add_input(Submit("submit", "Save BAP settings", css_class="btn-primary"))
 
     def clean_points_for_cares_species(self):
         return self.cleaned_data.get("points_for_cares_species") or 0
+
+    def clean_bap_past_years(self):
+        value = self.cleaned_data.get("bap_past_years")
+        # Left off (older clients, tests) keeps what the club has; a blank box means none.
+        if "bap_past_years" not in self.data:
+            return self.instance.bap_past_years
+        return value or 0
 
 
 class ClubBapCategoryOverrideForm(forms.ModelForm):
@@ -6684,6 +6694,12 @@ class ClubDonationSettingsForm(forms.ModelForm):
 class DonationVendorForm(forms.ModelForm):
     """Add or edit a vendor. Rendered in the modal that opens from the vendor's name."""
 
+    #: The vendor already using the address typed, when ``clean_email`` refused it.
+    email_owner = None
+
+    #: Whether a webform vendor must come with the form's address; see :meth:`clean`.
+    require_form_url = True
+
     #: A native date input: DateTimePickerInput doesn't initialize in HTMX modals.
     followup_due = forms.DateField(
         required=False,
@@ -6816,6 +6832,7 @@ class DonationVendorForm(forms.ModelForm):
             duplicates = duplicates.exclude(pk=self.instance.pk)
         existing = duplicates.first()
         if existing:
+            self.email_owner = existing
             msg = f"{existing.name} already uses this email address."
             raise forms.ValidationError(msg)
         return email
@@ -6842,10 +6859,15 @@ class DonationVendorForm(forms.ModelForm):
         return DonationVendor.CONTACT_EMAIL
 
     def clean(self):
-        """A webform vendor needs the address of the form, or the Contact button has nowhere to send anybody."""
+        """A webform vendor needs the address of the form, or the Contact button has nowhere to send anybody.
+        ``add_donation_vendor`` lets one in without it (:attr:`require_form_url`): an agent adding a list
+        often hasn't found the form yet, and refusing it cost hundreds of failed adds in one week."""
         cleaned_data = super().clean()
         method = cleaned_data.get("contact_method")
-        if method == DonationVendor.CONTACT_WEBFORM and not (cleaned_data.get("contact_url") or "").strip():
+        missing = not (cleaned_data.get("contact_url") or "").strip()
+        # One saved without it stays editable: a status or a note mustn't wait on somebody finding the form.
+        already = self.instance.pk and self.instance.contact_method == method and not self.instance.contact_url
+        if self.require_form_url and method == DonationVendor.CONTACT_WEBFORM and missing and not already:
             self.add_error("contact_url", "Which page is their request form on?")
         for name, default in self._KEPT_WHEN_ABSENT.items():
             absent = name not in self.data or (name == "show_on_site" and cleaned_data.get(name) is None)

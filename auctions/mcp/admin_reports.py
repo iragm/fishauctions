@@ -1138,7 +1138,7 @@ def read_contact_queue(request, params: dict[str, Any]) -> dict[str, Any]:
         more=more,
         next_since=next_since,
         next_seen=",".join(str(pk) for pk in next_seen),
-        note="Nothing is marked handled by reading; the owner does that in the Django admin.",
+        note="Reading marks nothing handled: propose_change with a mark_contact_handled step does.",
     )
 
 

@@ -2,7 +2,6 @@
 feature request, and whether a fix held."""
 
 import datetime
-import json
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -203,11 +202,31 @@ class CollectTests(TestCase):
 class UsageFitsTests(SimpleTestCase):
     def test_a_busy_week_is_shortened_rather_than_refused(self):
         found = {
-            "recent_searches": [{"arguments": "x" * 400} for _ in range(40)],
-            "recent_conversations": [{"calls": ["y" * 300] * 10} for _ in range(40)],
+            # Words, not one long run: redact takes a run of letters for a credential and shortens it.
+            "recent_searches": [{"arguments": "blue shrimp " * 33} for _ in range(40)],
+            "recent_conversations": [{"calls": ["find_lot(red cherry) " * 15] * 10} for _ in range(40)],
             "by_tool": [{"tool": f"t{n}"} for n in range(40)],
-            "what_went_wrong": [{"detail": "z" * 160} for _ in range(30)],
+            "what_went_wrong": [{"detail": "no lot like that " * 9} for _ in range(30)],
         }
-        admin._fit_the_answer(found)
-        self.assertLess(len(json.dumps(found)), tools.MAX_RESULT_CHARS - admin._USAGE_HEADROOM)
+        # A club name in the rows is fenced on the way out, and the fit counts it.
+        with patch("auctions.mcp.admin.club_names", return_value=["Tool Club"]):
+            found["by_tool"] = [{"tool": f"Tool Club t{n}"} for n in range(40)]
+            admin._fit_the_answer(found)
+        self.assertLess(
+            len(admin._admin_text(admin.private(admin.fence_club_names(found, ["Tool Club"])))),
+            tools.MAX_RESULT_CHARS - admin._USAGE_HEADROOM,
+        )
         self.assertIn("recent_searches", found["shortened_to_fit"])
+
+
+class ShapeTests(SimpleTestCase):
+    def test_a_refusal_sent_as_json_is_one_problem_however_it_was_cut(self):
+        from auctions.mcp.problems import shape
+
+        details = [
+            '{"status":"error","error_code":"result_too_large","error":"That result was too big","summary":"%s'
+            % ("x" * n)
+            for n in (3, 40, 120)
+        ]
+        self.assertEqual({shape(detail) for detail in details}, {"result_too_large"})
+        self.assertEqual(shape("I couldn't find “Shop 4”. Try again"), "i couldn't find …")

@@ -32,7 +32,7 @@
 {% tip %}Selling the same thing again? Open an old lot and click {% ui "Copy to new lot" %}. It fills in everything, photos included.{% endtip %}
 <h3 class="h6 mt-3" id="when">When to add them</h3>
 <p>It barely matters: a lot sells for what it's worth whenever you add it.{% if help.lot_timing.rows %} Here's how lots did, by how long before the end they went in:{% endif %}</p>
-{% if help.lot_timing.rows or help.categories.rows or help.bid_amounts.percents %}<script src="{% static 'js/Chart.min.js' %}"></script>{% endif %}
+{% if help.lot_timing.rows or help.categories.rows or help.bid_amounts.percents %}<script src="{% static 'js/vendor/Chart.min.js' %}"></script>{% endif %}
 {% include "help/partials/lot_timing_chart.html" %}
 {% tip %}Running the auction? Add a few really good lots on day one. People who look as soon as you post it and see nothing they want don't come back.{% endtip %}
 <h3 class="h6 mt-3" id="what-sells">What sells</h3>

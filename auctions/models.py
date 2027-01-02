@@ -895,6 +895,12 @@ class Club(CachedPropertiesMixin, CloudflareImageMixin, models.Model):
         ),
         verbose_name="Separate Live Food Culture Award Program (CAP)",
     )
+    bap_past_years = models.PositiveSmallIntegerField(
+        default=3,
+        validators=[MaxValueValidator(20)],
+        verbose_name="Past years to show",
+        help_text="How many earlier years' standings the club page shows under each leaderboard. 0 hides them.",
+    )
     auto_add_points = models.BooleanField(
         default=True,
         help_text="Automatically award BAP points when a lot sells. Uncheck to require admin approval before awarding points.",
@@ -17109,7 +17115,7 @@ class ContactMessage(models.Model):
 
     Kept here instead of emailed, so a stranger's text never lands in an inbox: the site owner's routine
     reads the unhandled ones on ``/mcp/admin/`` (``read_contact_queue``), fenced. ``handled`` is set in the
-    Django admin; a read never changes it. Signed-in senders are still emailed, not queued.
+    Django admin or by an approved ``mark_contact_handled`` proposal; a read never changes it. Signed-in senders are still emailed, not queued.
     """
 
     name = models.CharField(max_length=100)
