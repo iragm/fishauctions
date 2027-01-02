@@ -941,7 +941,10 @@ def section(page, user=None) -> dict:
         # Someone taken off the club's member list comes off its public board too.
         return {"officers": site.officers.exclude(member__is_deleted=True)}
     if page.kind == "bap":
-        return {"leaderboards": leaderboards(site.club)}
+        from .views.base import club_member_rows
+
+        rows = club_member_rows(user, site.club)
+        return {"leaderboards": leaderboards(site.club, rows[0] if rows else None)}
     if page.kind == "library":
         return {
             "articles": [
@@ -994,11 +997,15 @@ def public_articles(club):
     )
 
 
-def leaderboards(club) -> list[dict]:
+def leaderboards(club, viewer=None) -> list[dict]:
     """The club's award leaderboards, as the club's page here shows them: one entry per award (breeder,
     and horticultural and culture where the club counts them apart), each with its year-to-date and its
-    all-time top ten. An award nobody has points in is left out."""
-    from .views.base import _bap_leaderboard
+    all-time top ten, and the top ten of each of the club's past years. An award nobody has points in is
+    left out. Rows are ``(rank, name, points, is_viewer)``; ``viewer``, the signed-in member looking,
+    also sees their own row where they're below the top ten."""
+    from .views.base import _bap_leaderboard, _bap_past_years
+
+    past_years = _bap_past_years(club, viewer)
 
     awards = [("bap", "Breeder awards", "bap_points")]
     if club.separate_hap:
@@ -1010,26 +1017,38 @@ def leaderboards(club) -> list[dict]:
         periods = []
         for period, period_field in (("ytd", f"{field}_ytd"), ("all", field)):
             rows = [
-                # A name, never the email a member without one would otherwise show as: this page is public.
-                (rank, member.name or "A member", getattr(member, period_field))
-                for rank, member, _me in _bap_leaderboard(club, period_field, None)
+                (rank, _public_name(member, me), getattr(member, period_field), me)
+                for rank, member, me in _bap_leaderboard(club, period_field, viewer)
             ]
             canvas = f"{key}-chart-{period}"
             periods.append(
                 {
                     "period": period,
                     "rows": rows,
-                    "chart": _points_chart(club, period_field) if rows else None,
+                    "chart": _points_chart(club, period_field, viewer) if rows else None,
                     "canvas_id": canvas,
                     "data_id": f"{canvas}-data",
                 }
             )
-        if any(board["rows"] for board in periods):
-            found.append({"key": key, "title": title, "boards": periods})
+        past = [
+            {
+                "year": board["year"],
+                "rows": [(rank, _public_name(member, me), points, me) for rank, member, me, points in board["entries"]],
+            }
+            for board in past_years.get(key, [])
+        ]
+        if past or any(board["rows"] for board in periods):
+            found.append({"key": key, "title": title, "boards": periods, "past": past})
     return found
 
 
-def _points_chart(club, field):
+def _public_name(member, is_viewer=False) -> str:
+    from .views.base import public_member_name
+
+    return public_member_name(member, is_viewer)
+
+
+def _points_chart(club, field, viewer=None):
     """The points-over-time chart (Chart.js data) under a leaderboard, the same one the club's page draws."""
     from .views.base import _club_top10_chart_data, _last_n_month_starts, _ytd_month_starts
 
@@ -1039,11 +1058,10 @@ def _points_chart(club, field):
         club,
         field,
         award,
-        None,
+        viewer,
         _ytd_month_starts() if ytd else _last_n_month_starts(60),
         is_ytd=ytd,
-        # A name, never the email a member without one would otherwise show as: this page is public.
-        label=lambda member: member.name or "A member",
+        label=lambda member: _public_name(member, viewer is not None and member.pk == viewer.pk),
     )
 
 

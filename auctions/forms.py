@@ -5435,6 +5435,7 @@ class ClubBapSettingsForm(forms.ModelForm):
             "no_min_bids",
             "separate_hap",
             "separate_cap",
+            "bap_past_years",
         ]
 
     def __init__(self, *args, **kwargs):
@@ -5457,14 +5458,23 @@ class ClubBapSettingsForm(forms.ModelForm):
                 "no_min_bids",
                 "separate_hap",
                 "separate_cap",
+                "bap_past_years",
             ),
         )
         # Left off a saved form (older clients, tests) means no bonus, not an error.
         self.fields["points_for_cares_species"].required = False
+        self.fields["bap_past_years"].required = False
         self.helper.add_input(Submit("submit", "Save BAP settings", css_class="btn-primary"))
 
     def clean_points_for_cares_species(self):
         return self.cleaned_data.get("points_for_cares_species") or 0
+
+    def clean_bap_past_years(self):
+        value = self.cleaned_data.get("bap_past_years")
+        # Left off (older clients, tests) keeps what the club has; a blank box means none.
+        if "bap_past_years" not in self.data:
+            return self.instance.bap_past_years
+        return value or 0
 
 
 class ClubBapCategoryOverrideForm(forms.ModelForm):
